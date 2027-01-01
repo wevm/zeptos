@@ -476,7 +476,7 @@ fn Engine.checkpoint_size(e: Engine) -> u64 {
 
 fn Engine.write_checkpoint(mut e: Engine, size: u64) {
     // The oldest format that can hold the session, so an older engine reads it where it can.
-    let values = !e.cells.live.stored.is_empty()
+    let values = e.cells.live.stored.any({ s => core.json.valid(s.value) })
     let files = e.interrupted || values || e.requests.any({ r => !r.files.is_empty() })
     let version: u8 = if e.interrupted { CHECKPOINT_VERSION } else if values { 4 } else if files { 3 } else { 2 }
     // Room for about the whole record, so it is written without copies of history.
@@ -545,8 +545,10 @@ fn Harness.code(h: Harness) -> u8 {
     }
 }
 
+/// Writes the values that are JSON. A log that holds another resumes no more.
 fn push_values(mut out: Vec<u8>, entries: [cells.Stored]) {
     for s in entries {
+        if !core.json.valid(s.value) { continue }
         push_blob(mut out, s.hand)
         push_blob(mut out, s.key)
         push_blob(mut out, s.value)

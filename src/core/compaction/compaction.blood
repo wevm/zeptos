@@ -318,8 +318,10 @@ fn boundary(mut s: State, steers: u8, tokens: u64, logged: Logged) -> Plan {
     // the turn's first reply.
     let compact = match logged {
         .Call => false,
-        // A damaged log can hold a summary of nothing, which the journal compares with the step (J6).
-        .Compact => true,
+        .Compact => {
+            assert s.summarizable(s.anchor)
+            true
+        },
         // C18: a block that the model cannot read is summarized before any model call, whatever the
         // estimate.
         .None => s.foreign || due && s.allowed() && s.summarizable(s.anchor),
@@ -338,7 +340,7 @@ fn boundary(mut s: State, steers: u8, tokens: u64, logged: Logged) -> Plan {
 fn State.allowed(s: State) -> bool { !s.fresh && (s.rapid < RAPID_LIMIT || s.rounds >= RAPID_ROUNDS) }
 
 /// Whether something besides an earlier summary that the model can read lies before the cut (C1).
-fn State.summarizable(s: State, cut: u32) -> bool { cut > if s.summary && !s.foreign { 1 } else { 0 } }
+pub fn State.summarizable(s: State, cut: u32) -> bool { cut > if s.summary && !s.foreign { 1 } else { 0 } }
 
 fn start(mut s: State, mode: Mode, cut: u32, steers: u8) -> Plan {
     assert s.open == 0

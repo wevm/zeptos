@@ -111,6 +111,7 @@ fn Engine.cancel_cell_op(mut e: Engine, op: u64, id: u64) {
 fn Engine.store_values(mut e: Engine, entries: [cells.Stored]) {
     if !e.journaling() { return }
     assert !entries.is_empty()
+    if !entries.any({ s => core.json.valid(s.value) }) { return }
     let frame = open_frame(VALUES_RECORD, 0)
     push_values(mut frame, entries)
     let _ = e.append(move frame, .Request { ends: .None })

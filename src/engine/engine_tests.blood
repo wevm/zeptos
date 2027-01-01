@@ -572,7 +572,7 @@ test "a cancelled turn whose cell waited on a nested call ends after a restart" 
     assert again.broken.is_none()
 }
 
-test "a stored summary of nothing, which only damage writes, starts one" {
+test "a stored summary of nothing, which only damage writes, is refused" {
     let assert .Ok(e) = try opened(.Claude, false)
     let h = Host {}
     try e.command(std.bytes.of_str(COMMANDS[0]))
@@ -587,5 +587,31 @@ test "a stored summary of nothing, which only damage writes, starts one" {
     h.stored.push(move record)
     let assert .Ok((again, .Ok(_))) = try h.restart(e, .Claude)
     let _ = again.poll()
-    assert again.comp.running.is_some()
+    assert again.comp.running.is_none()
+    assert again.broken.is_some()
+}
+
+fn value_of(key: str, value: str) -> cells.Stored {
+    cells.Stored { hand: [], key: std.bytes.of_str(key).clone(), value: std.bytes.of_str(value).clone() }
+}
+
+test "the log holds the values of cells that are JSON, and no other" {
+    let assert .Ok(e) = try opened(.Codex, true)
+    let h = Host {}
+    let _ = try e.command(std.bytes.of_str(COMMANDS[0]))
+    for _ in 0..8 {
+        h.take(e)
+        if h.open.is_empty() { let _ = e.poll() }
+        if e.journaling() { break }
+    }
+    let before = e.items()
+    e.store_values([value_of("b", "{\"n:1}")])
+    assert e.items() == before
+    e.store_values([value_of("a", "1"), value_of("b", "{\"n:1}")])
+    assert e.items() == before + 1
+    let held: Vec<u8> = []
+    push_blob(mut held, b"")
+    push_blob(mut held, b"a")
+    push_blob(mut held, b"1")
+    assert e.item_payload(before)[core.journal.FRAME_BYTES..] == held[..]
 }

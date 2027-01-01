@@ -144,10 +144,7 @@ fn Cells.on_report(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, sta
     c.cells[at].now = std.num.max(c.cells[at].now, r.now)
     c.keep_answers(at, raw_of(d, r.answers), raw_of(d, r.deterministic))
     if !thawing { c.print(at, r.output) }
-    for (key, value) in r.stores {
-        // A journal that holds a value which is no JSON resumes no more.
-        if core.json.valid(d.text(value)) { put(mut c.cells[at].stores, c.hand, d.text(key), d.text(value)) }
-    }
+    for (key, value) in r.stores { put(mut c.cells[at].stores, c.hand, d.text(key), d.text(value)) }
     if status != 0 {
         let entries = std.mem.replace(mut c.cells[at].stores, [])
         if !entries.is_empty() {

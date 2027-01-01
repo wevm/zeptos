@@ -10,6 +10,8 @@ fn Engine.boundary(mut e: Engine, steers: Vec<u32>) {
     assert e.comp.state.phase != .Tools || e.comp.state.len.to_u64() == e.history.len()
     let tokens = e.steer_tokens(steers)
     let logged = e.logged_choice()
+    // Only a damaged log holds a summary of nothing. The journal refuses the model call in its place (J6).
+    if logged == .Compact && !e.comp.state.summarizable(e.comp.state.anchor) { logged = .Call }
     // The model or the provider may have changed since the log's summary was written, or the provider wrote
     // none, so the core asks as the first process did last (C16, C19).
     if logged == .Compact { e.comp.state.provider = e.logged_server() }
@@ -152,8 +154,7 @@ const UNREADABLE_HISTORY: str = "history holds a message the summary cannot read
 
 /// Starts the summary call of a compaction the core planned.
 fn Engine.start_summary(mut e: Engine, start: Start) {
-    // Only a damaged log holds a summary of nothing.
-    assert start.cut >= 1 || !e.log.records.is_empty()
+    assert start.cut >= 1
     assert start.cut.to_u64() <= e.history.len()
     assert e.comp.state.len.to_u64() == e.history.len()
     let asked = Summarizing {
