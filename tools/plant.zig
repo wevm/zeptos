@@ -313,10 +313,14 @@ const Copier = struct {
     files: std.ArrayList(File) = .empty,
     items: std.ArrayList(Item) = .empty,
     inserts: std.ArrayList(Insert) = .empty,
-    /// The type of each field, by its name and by `Struct.name`. A name has null when two structs give it different ones.
+    /// The type of each field, by its name and by `namespace.Struct.name`. A name has null when two structs give it
+    /// different ones.
     fields: std.StringHashMapUnmanaged(?[]const u8) = .empty,
     /// How many types have a method of each name.
     methods: std.StringHashMapUnmanaged(u32) = .empty,
+    /// The types that have a method, each with its namespace, such as `core.tree.State`.
+    owners: std.StringHashMapUnmanaged(void) = .empty,
+    namespaces: std.StringHashMapUnmanaged(void) = .empty,
     /// The bugs of the script that the library embeds.
     scripts: std.ArrayList(u32) = .empty,
 
@@ -492,24 +496,70 @@ const Copier = struct {
                 if (rest.len == 0) return owner.len == 0;
                 if (rest[0] == '.' and owner.len > 0 and std.mem.eql(u8, rest[1..], owner)) return true;
             }
+            // A function of another type or namespace, whose name a method shares.
+            if (std.ascii.isUpper(lastOf(named)[0])) return false;
+            if (std.mem.indexOfScalar(u8, named, '.') != null and self.namespaces.contains(named)) return false;
         }
         if (!target.isMethod()) return false;
         // A call on a value. The type of the parameter or the field before the dot decides, and a name that only one
         // type has as a method needs none.
-        const kind = self.typeBefore(item, path) orelse return self.methods.get(target.last).? == 1;
-        return std.mem.eql(u8, kind, target.owner());
+        const kind = self.typeBefore(item, text, path) orelse return self.methods.get(target.last).? == 1;
+        return self.isOwner(kind, target);
+    }
+
+    /// The type of `name` in `let (lease, name) = lend(raw)`, the last of the tuple that a function of the same
+    /// namespace returns.
+    fn lentType(self: *Copier, item: Item, name: []const u8) ?[]const u8 {
+        const text = self.textOf(item);
+        const mark = self.arena.print(", {s}) = ", .{name}) catch return null;
+        const from = (std.mem.find(u8, text, mark) orelse return null) + mark.len;
+        const open = std.mem.findScalarPos(u8, text, from, '(') orelse return null;
+        for (self.items.items) |lender| {
+            if (lender.constant or !std.mem.eql(u8, lender.name, text[from..open])) continue;
+            if (!std.mem.eql(u8, lender.namespace, item.namespace)) continue;
+            const signature = self.files.items[lender.file].text[lender.signature..lender.body];
+            const comma = std.mem.findLast(u8, signature, ", ") orelse return null;
+            return self.fullType(lender.namespace, self.arena.print(":{s}", .{signature[comma + 1 ..]}) catch return null);
+        }
+        return null;
+    }
+
+    /// The type of a declaration in `namespace`, with the namespace that its text names or else its own.
+    fn fullType(self: *Copier, namespace: []const u8, declared: []const u8) []const u8 {
+        const path = pathOf(declared);
+        if (std.mem.indexOfScalar(u8, path, '.') != null) return path;
+        return self.arena.print("{s}.{s}", .{ namespace, path }) catch path;
+    }
+
+    /// Whether `kind` is the type that `target` is a method of. Types of several namespaces share a last word, as the
+    /// `State` of each core does, so the namespace decides when `kind` is known with its own.
+    fn isOwner(self: *const Copier, kind: []const u8, target: Item) bool {
+        const owner = target.owner();
+        if (!std.mem.eql(u8, lastOf(kind), owner)) return false;
+        if (!self.owners.contains(kind)) return true;
+        return kind.len == target.namespace.len + 1 + owner.len and std.mem.startsWith(u8, kind, target.namespace);
     }
 
     /// The type of what stands before a call: a parameter of `item` or a field of one, or else a field whose name has one
-    /// type in all structs.
-    fn typeBefore(self: *Copier, item: Item, path: []const u8) ?[]const u8 {
+    /// type in all structs. A local that took the value of a field has that field's type.
+    fn typeBefore(self: *Copier, item: Item, text: []const u8, path: []const u8) ?[]const u8 {
         var words = std.mem.splitScalar(u8, path[0 .. path.len - 1], '.');
         var last = words.first();
         var kind: ?[]const u8 = for (item.params) |param| {
             const name = param[0..std.mem.indexOfScalar(u8, param, ':').?];
             const space = std.mem.findScalarLast(u8, name, ' ');
-            if (std.mem.eql(u8, name[if (space) |i| i + 1 else 0..], last)) break typeOf(param);
-        } else null;
+            if (std.mem.eql(u8, name[if (space) |i| i + 1 else 0..], last)) break self.fullType(item.namespace, param);
+        } else self.lentType(item, last);
+        for ([_][]const u8{ "replace", "take" }) |name| {
+            if (kind != null) break;
+            const taken = self.arena.print("let {s} = std.mem.{s}(mut ", .{ last, name }) catch return null;
+            const at = (std.mem.find(u8, text, taken) orelse continue) + taken.len;
+            var end = at;
+            while (end < text.len and (isWord(text[end]) or text[end] == '.')) end += 1;
+            // What it took stands at `at`, and cannot be a local that took its own value.
+            const from = self.arena.print("{s}.", .{text[at..end]}) catch return null;
+            if (!std.mem.startsWith(u8, from, last)) kind = self.typeBefore(item, "", from);
+        }
         const local = kind == null;
         while (words.next()) |word| {
             last = word;
@@ -528,12 +578,20 @@ fn isWord(char: u8) bool {
 
 /// The last word of a parameter's or a field's type, such as `Framer` for `mut f: core.sse.Framer`.
 fn typeOf(declared: []const u8) []const u8 {
+    return lastOf(pathOf(declared));
+}
+
+fn lastOf(path: []const u8) []const u8 {
+    return path[if (std.mem.lastIndexOfScalar(u8, path, '.')) |i| i + 1 else 0..];
+}
+
+/// The type of a parameter or a field as its text has it, such as `core.sse.Framer`.
+fn pathOf(declared: []const u8) []const u8 {
     const colon = std.mem.indexOfScalar(u8, declared, ':') orelse return "";
     const text = std.mem.trim(u8, declared[colon + 1 ..], " ");
     var end: usize = 0;
     while (end < text.len and (isWord(text[end]) or text[end] == '.')) end += 1;
-    const dot = std.mem.lastIndexOfScalar(u8, text[0..end], '.');
-    return text[if (dot) |i| i + 1 else 0..end];
+    return text[0..end];
 }
 
 /// Where the bracket at `open` closes. Strings, characters, and comments hold no brackets.
@@ -615,7 +673,10 @@ fn scan(copier: *Copier, index: u32) !void {
     while (at < text.len) {
         const end = std.mem.findScalarPos(u8, text, at, '\n') orelse text.len;
         const line = text[at..end];
-        if (std.mem.startsWith(u8, line, "namespace ")) namespace = std.mem.trim(u8, line[10..], " ;");
+        if (std.mem.startsWith(u8, line, "namespace ")) {
+            namespace = std.mem.trim(u8, line[10..], " ;");
+            try copier.namespaces.put(copier.arena, namespace, {});
+        }
         if (std.mem.startsWith(u8, line, "@")) {
             at = end + 1;
             continue;
@@ -632,7 +693,7 @@ fn scan(copier: *Copier, index: u32) !void {
             const from = start + "struct ".len;
             var to = from;
             while (isWord(line[to])) to += 1;
-            try readFields(copier, line[from..to], text[end + 1 ..]);
+            try readFields(copier, namespace, line[from..to], text[end + 1 ..]);
         }
         if (function or constant) {
             var item: Item = .{
@@ -652,6 +713,7 @@ fn scan(copier: *Copier, index: u32) !void {
             if (item.isMethod()) {
                 const count = try copier.methods.getOrPutValue(copier.arena, item.last, 0);
                 count.value_ptr.* += 1;
+                try copier.owners.put(copier.arena, try copier.arena.print("{s}.{s}", .{ namespace, item.owner() }), {});
             }
             stop = item.end;
         }
@@ -711,7 +773,7 @@ fn attribute(arena: Allocator, above: []const u8, item: *Item) !void {
     item.attributes = out.items;
 }
 
-fn readFields(copier: *Copier, owner: []const u8, body: []const u8) !void {
+fn readFields(copier: *Copier, namespace: []const u8, owner: []const u8, body: []const u8) !void {
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |raw| {
         if (std.mem.eql(u8, raw, "}")) return;
@@ -720,8 +782,8 @@ fn readFields(copier: *Copier, owner: []const u8, body: []const u8) !void {
         if (std.mem.startsWith(u8, line, "pub ")) line = line[4..];
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         const slot = try copier.fields.getOrPut(copier.arena, line[0..colon]);
-        const kind = typeOf(line);
-        const full = try copier.arena.print("{s}.{s}", .{ owner, line[0..colon] });
+        const kind = copier.fullType(namespace, line);
+        const full = try copier.arena.print("{s}.{s}.{s}", .{ namespace, owner, line[0..colon] });
         try copier.fields.put(copier.arena, full, kind);
         if (!slot.found_existing) slot.value_ptr.* = kind else if (slot.value_ptr.*) |known| {
             if (!std.mem.eql(u8, known, kind)) slot.value_ptr.* = null;
