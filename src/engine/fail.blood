@@ -37,7 +37,9 @@ fn is_overflow(status: u16, body: [u8]) -> bool {
 /// The host read the whole body of a response with an error status.
 fn Engine.refused(mut e: Engine) {
     let status = e.run.http_status
-    let body = std.mem.take(mut e.run.error_body)
+    // Events are JSON, whatever a proxy answers.
+    let read = std.mem.take(mut e.run.error_body)
+    let body = std.bytes.of_str(std.text.from_utf8_lossy(read))
     let head = std.mem.take(mut e.run.error_head)
     let over = is_overflow(status, body)
     if e.comp.running is .Some(s) && over {

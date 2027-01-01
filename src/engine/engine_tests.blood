@@ -476,6 +476,33 @@ test "refused settings keep what came before the member that refused them" {
     assert !e.hand.cells
 }
 
+test "a refusal that is no UTF-8 fails the run in an event that is JSON" {
+    for harness in HARNESSES {
+        let assert .Ok(e) = try opened(harness.1, false)
+        let h = Host {}
+        let _ = try e.command(std.bytes.of_str(COMMANDS[0]))
+        for _ in 0..10 {
+            h.take(e)
+            if h.open.is_empty() {
+                let _ = e.poll()
+                continue
+            }
+            let op = h.open[0]
+            let _ = try h.open.remove(0)
+            let text = b"caf\xe9"
+            let _ = match op.kind {
+                .Fetch => try e.complete(op.id, 400, b""),
+                .Read => try e.complete(op.id, 0, if h.read == 0 { text[..] } else { text[4..] }),
+                _ => try e.complete(op.id, 0, b""),
+            }
+            if op.kind == .Read { h.read = 1 }
+        }
+        assert h.read == 1
+        assert e.phase == .Idle
+        assert h.json
+    }
+}
+
 test "a cancelled turn whose cell waited on a nested call ends after a restart" {
     let assert .Ok(e) = try opened(.Codex, true)
     let h = Host {}
