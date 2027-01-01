@@ -140,6 +140,9 @@ pub const Sim = struct {
     /// Every fiber not yet destroyed, which `deinit` destroys: one killed, or one that ended
     /// with nothing awaiting it.
     fibers: std.ArrayList(*Fiber) = .empty,
+    /// The stacks of fibers that ended, which `spawn` takes first. A brain that redials for a whole
+    /// run starts thousands of tasks, and a stack for each took 5.7 GB.
+    stacks: std.ArrayList([]align(16) u8) = .empty,
     /// The task list of every group with tasks, which `deinit` frees for a killed process.
     groups: std.ArrayList(*GroupList) = .empty,
     endpoints: std.ArrayList(Endpoint) = .empty,
@@ -224,6 +227,8 @@ pub const Sim = struct {
         std.debug.assert(sim.current == &sim.main);
         while (sim.fibers.items.len > 0) sim.destroy(sim.fibers.items[sim.fibers.items.len - 1]);
         sim.fibers.deinit(sim.gpa);
+        for (sim.stacks.items) |stack| sim.gpa.free(stack);
+        sim.stacks.deinit(sim.gpa);
         for (sim.groups.items) |l| {
             l.deinit(sim.gpa);
             sim.gpa.destroy(l);
@@ -623,7 +628,9 @@ pub const Sim = struct {
             .sim = sim,
             .process = if (sim.spawning != 0) sim.spawning else sim.current.process,
         };
-        f.stack = try sim.gpa.alignedAlloc(u8, .@"16", stack_bytes);
+        // `fiberMain` returns each stack without an allocation, so room for all comes first.
+        try sim.stacks.ensureUnusedCapacity(sim.gpa, sim.fibers.items.len + 1);
+        f.stack = sim.stacks.pop() orelse try sim.gpa.alignedAlloc(u8, .@"16", stack_bytes);
         errdefer sim.gpa.free(f.stack);
         f.context_bytes = try sim.gpa.alignedAlloc(u8, .@"16", @max(context.len, 1));
         errdefer sim.gpa.free(f.context_bytes);
@@ -691,6 +698,9 @@ pub const Sim = struct {
         if (f.awaiter) |a| sim.wake(a);
         // A group's await wakes once its last task ends.
         if (f.group) |g| groupWake(sim, g);
+        // Only a later `spawn` takes the stack, after `schedule` leaves it for good.
+        sim.stacks.appendAssumeCapacity(f.stack);
+        f.stack = &.{};
         sim.schedule();
         unreachable;
     }
