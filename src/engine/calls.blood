@@ -222,7 +222,7 @@ fn Engine.push_input(e: Engine, mut out: Vec<u8>, index: u64) {
         // that are not JSON, become the source themselves, so the call is journaled as any other and the model reads the
         // cell's syntax error.
         let arguments: Vec<u8> = []
-        let _ = core.json.push_unescaped(mut arguments, escaped)
+        let _ = try e.reply.push_input(mut arguments, index)
         core.json.push_string(mut out, match core.json.text_member(arguments, b"code") {
             .Some(code) => code,
             .None => arguments,

@@ -144,15 +144,18 @@ fn Engine.emit_delta(mut e: Engine) {
     e.out.close_event(from, live)
 }
 
-/// `assistant.message`, with the reply's texts. Zig sends the first 64 text blocks of a reply, and this
-/// sends all.
+/// The most text blocks of a reply that `assistant.message` holds, as in `tookReply` of src/engine.zig. The
+/// history holds every block.
+const MESSAGE_TEXTS: u64 = 64
+
+/// `assistant.message`, with the reply's first texts.
 fn Engine.emit_message(mut e: Engine) {
     if e.reply.texts.is_empty() { return }
     let from = e.out.open_event(e.run.id, "assistant.message", false)
     e.out.bytes.push_bytes("\"model_call_index\":")
     core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
     e.out.bytes.push_bytes(NO_ITEM)
-    for text in e.reply.texts { e.out.bytes.push_bytes(e.reply.text(text)) }
+    for i in 0..std.num.min(e.reply.texts.len(), MESSAGE_TEXTS) { e.out.bytes.push_bytes(e.reply.text(e.reply.texts[i])) }
     e.out.bytes.push_bytes("\"}}")
     e.out.close_event(from, false)
 }

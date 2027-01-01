@@ -14,7 +14,7 @@ enum Kind {
     Raw
     /// An array of strings.
     Texts
-    /// An array of objects.
+    /// An array of objects, whose members are in `ENTRIES`.
     Objects
 }
 
@@ -41,20 +41,62 @@ const MEMBERS: [(str, Kind); 60] = [
     ("tools", .Objects), ("servers", .Objects), ("attachments", .Objects),
 ]
 
-/// A command whose members have the kinds of `MEMBERS`. A null member reads as an absent one.
+/// The members of each list's objects: the list, the name, the kind, and whether each object needs it. None
+/// may be null. A tool's `input_schema` and the words that a member may hold are read later.
+const ENTRIES: [(str, str, Kind, bool); 11] = [
+    ("agent_providers", "id", .Text, true), ("agent_providers", "models", .Texts, false),
+    ("tools", "name", .Text, true), ("tools", "description", .Text, false),
+    ("tools", "effect", .Text, false), ("tools", "server", .Text, false),
+    ("servers", "name", .Text, true), ("servers", "instructions", .Text, false),
+    ("attachments", "media_type", .Text, true), ("attachments", "data", .Text, true),
+    ("attachments", "name", .Text, false),
+]
+
+/// A command whose members have the kinds of `MEMBERS`. A null member reads as an absent one, and a name
+/// that no table holds may repeat.
 struct Command { doc: core.json.Doc }
 
 fn read_command(bytes: [u8]) -> Command fails { Error } {
     let .Ok(doc) = try core.json.parse(bytes) else { fail Error.InvalidCommand }
-    if doc.names_twice(core.json.ROOT) { fail Error.InvalidCommand }
-    let next = doc.first(core.json.ROOT)
-    while next is .Some(at) {
-        next = doc.next(core.json.ROOT, at)
-        for m in MEMBERS {
-            if core.harness.same(doc.key(at), m.0) && !has_kind(doc, at, m.1) { fail Error.InvalidCommand }
-        }
+    if doc.kind(core.json.ROOT) != .Object { fail Error.InvalidCommand }
+    for m in MEMBERS {
+        let .Ok(found) = try only_member(doc, core.json.ROOT, m.0) else { fail Error.InvalidCommand }
+        let .Some(at) = found else { continue }
+        if !has_kind(doc, at, m.1) { fail Error.InvalidCommand }
+        if m.1 == .Objects && doc.kind(at) == .Array && !holds_entries(doc, at, m.0) { fail Error.InvalidCommand }
     }
     Command { doc: move doc }
+}
+
+/// The member `name` of an object, refused when it is there twice.
+fn only_member(doc: core.json.Doc, holder: u32, name: str) -> Option<u32> fails { Error } {
+    let found: Option<u32> = .None
+    let next = doc.first(holder)
+    while next is .Some(at) {
+        next = doc.next(holder, at)
+        if !core.harness.same(doc.key(at), name) { continue }
+        if found.is_some() { fail Error.InvalidCommand }
+        found = .Some(at)
+    }
+    found
+}
+
+/// Whether each object of the list member `name` has what `ENTRIES` asks for.
+fn holds_entries(doc: core.json.Doc, list: u32, name: str) -> bool {
+    let next = doc.first(list)
+    while next is .Some(at) {
+        next = doc.next(list, at)
+        for m in ENTRIES {
+            if m.0 != name { continue }
+            let .Ok(found) = try only_member(doc, at, m.1) else { return false }
+            let .Some(member) = found else {
+                if m.3 { return false }
+                continue
+            }
+            if doc.kind(member) == .Null || !has_kind(doc, member, m.2) { return false }
+        }
+    }
+    true
 }
 
 fn has_kind(doc: core.json.Doc, at: u32, kind: Kind) -> bool {
@@ -74,7 +116,6 @@ fn holds_each(doc: core.json.Doc, list: u32, kind: core.json.Kind) -> bool {
     let next = doc.first(list)
     while next is .Some(at) {
         if doc.kind(at) != kind { return false }
-        if kind == .Object && doc.names_twice(at) { return false }
         next = doc.next(list, at)
     }
     true

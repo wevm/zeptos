@@ -439,3 +439,39 @@ test "the providers of agents are checked when there is only one" {
         try e.command(std.bytes.of_str("{\"type\":\"settings\",\"agent_providers\":${list}}"))
     }
 }
+
+/// What the settings with `members` answer.
+fn settle(mut e: Engine, members: str) -> Result<(), Error> { try e.command(std.bytes.of_str("{\"type\":\"settings\",${members}}")) }
+
+test "settings are read whole before the engine looks at its turn" {
+    let assert .Ok(e) = try opened(.Claude, false)
+    for (members, idle) in [
+        ("\"unknown\":1,\"unknown\":2", true), ("\"agent_providers\":[{\"id\":\"p\",\"o\":1,\"o\":2}]", true),
+        ("\"model\":\"m\",\"model\":\"m\"", false), ("\"tools\":[{\"name\":\"a\",\"description\":null,\"input_schema\":{}}]", false),
+        ("\"servers\":[{\"name\":\"s\",\"name\":\"s\"}]", false), ("\"attachments\":[{\"data\":\"\"}]", false),
+    ] {
+        assert settle(mut e, members).is_ok() == idle
+    }
+    try e.command(std.bytes.of_str(COMMANDS[0]))
+    for members in ["\"agent_providers\":[{}]", "\"servers\":[{\"name\":1}]", "\"tools\":[{\"input_schema\":{}}]", "\"note\":null"] {
+        assert settle(mut e, members) is .Err(.InvalidCommand)
+    }
+    // Only what the settings mean is left for a turn's end.
+    for members in ["\"model\":\"n\"", "\"tools\":[{\"name\":\"a\"}]", "\"permission_mode\":\"x\"", "\"servers\":[{\"name\":\"\"}]"] {
+        assert settle(mut e, members) is .Err(.Busy)
+    }
+}
+
+test "refused settings keep what came before the member that refused them" {
+    let assert .Ok(e) = try opened(.Claude, false)
+    assert settle(mut e, "\"live_deltas\":true,\"max_tokens\":5,\"agent_labels\":[\"\"]") is .Err(.InvalidCommand)
+    assert e.set.max_tokens == .Some(5)
+    assert !e.set.live_deltas
+    assert settle(mut e, "\"price\":\"1/2/0.1\",\"harness_tools\":false,\"auto_compact_token_limit\":0") is .Err(.InvalidCommand)
+    assert e.set.price.is_some()
+    assert !e.set.harness_tools
+    assert settle(mut e, "\"output_schema\":{\"type\":\"object\"},\"hand_cells\":true,\"max_depth\":1") is .Err(.InvalidCommand)
+    assert e.set.agents
+    assert e.set.output_schema.is_empty()
+    assert !e.hand.cells
+}

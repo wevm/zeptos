@@ -157,10 +157,12 @@ fn push_tools(mut out: Vec<u8>, o: Options) {
             out.push(',')
         }
         push(mut out, TOOLS_REST)
-        if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Messages) }
     } else if structured {
         push_structured(mut out, o.output_schema)
     }
+    // No accepted settings offer the agent tools without the harness's. Only a host that sends a prompt after a refused
+    // command reads what comes of it, which is Zig's.
+    if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Messages) }
     if !o.host_tools.is_empty() {
         if out.len() > list { out.push(',') }
         out.push_bytes(o.host_tools)

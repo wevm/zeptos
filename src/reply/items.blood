@@ -116,11 +116,21 @@ fn Reply.end_message(mut r: Reply) fails { Error } {
 
 /// Appends the arguments of the Responses call `index` as the model wrote them, and `{}` for empty ones, so
 /// a tool reads an object as it does from Messages. An input whose escapes `accept_responses` did not write
-/// is an `InvalidStream`, with the bytes before the fault appended.
+/// is an `InvalidStream`, with the bytes before the fault appended. In a damaged record the input may reach
+/// past its closing quote. Such a bare byte stands for itself, so the journal sees another input.
 pub fn Reply.push_input(r: Reply, mut out: Vec<u8>, index: u64) fails { Error } {
     let input = r.calls[index].input.of(r.content)
     if input.is_empty() { out.push_bytes("{}") }
-    if !core.json.push_unescaped(mut out, input) { fail .InvalidStream }
+    let from: u64 = 0
+    while from < input.len() {
+        let at = core.json.find_escape(input, from)
+        out.push_bytes(input[from..at])
+        if at == input.len() { return }
+        // `accept_responses` writes no pair of surrogates, so an escape has one of two lengths.
+        let len: u64 = if input[at] != '\\' { 1 } else if at + 1 < input.len() && input[at + 1] == 'u' { 6 } else { 2 }
+        from = std.num.min(at + len, input.len())
+        if input[at] != '\\' { out.push(input[at]) } else if !core.json.push_unescaped(mut out, input[at..from]) { fail .InvalidStream }
+    }
 }
 
 /// Appends the output item of each call, joined with commas. Each has an id of the session and the
