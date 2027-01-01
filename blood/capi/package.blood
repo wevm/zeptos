@@ -4,7 +4,7 @@
 Package {
     name: "capi"
     caps: []
-    deps: [Dep { name: "core" }, Dep { name: "mcp" }, Dep { name: "tree" }]
+    deps: [Dep { name: "core" }, Dep { name: "inbox" }, Dep { name: "mcp" }, Dep { name: "remote" }, Dep { name: "tree" }]
     ffi: Ffi {
         symbols: ["zeptos_blood_*"]
     }

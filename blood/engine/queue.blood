@@ -1,0 +1,344 @@
+// The session's requests: what a host sends, moves, edits and steers, and what the queue core
+// (specs/004-queue) makes of it.
+namespace engine
+
+/// The most bytes of a request's `meta`.
+const MAX_META: u64 = 4_096
+
+/// The digest that tells a resend from a conflict. A prompt without files keeps the digest of its text
+/// alone, which journals written before files existed hold.
+fn prompt_digest(text: [u8], files: [u8]) -> u64 {
+    let hash = std.hash.Fnv64.new()
+    hash.update(text)
+    hash.update(files)
+    hash.finish()
+}
+
+/// The files of a `send`, as the request holds them. Refuses an unknown media type, data that is not
+/// base64, a name that is not UTF-8, and more than `core.attachments.MAX_COUNT`.
+fn read_files(c: Command) -> Vec<u8> fails { Error } {
+    let .Some(list) = c.member("attachments") else { return [] }
+    if c.doc.count(list) > core.attachments.MAX_COUNT { fail Error.InvalidCommand }
+    let files: Vec<core.attachments.Attachment> = []
+    let next = c.doc.first(list)
+    while next is .Some(at) {
+        next = c.doc.next(list, at)
+        let .Some(kind) = core.attachments.kind_of(entry_text(c.doc, at, "media_type")?) else { fail Error.InvalidCommand }
+        let data = entry_text(c.doc, at, "data")?
+        let name = (entry_option(c.doc, at, "name")? ?? "")
+        if !core.attachments.valid_base64(data) || !std.bytes.is_valid_utf8(name) { fail Error.InvalidCommand }
+        files.push(core.attachments.Attachment { kind, data, name, sha256: core.attachments.digest(data) })
+    }
+    if files.is_empty() { return [] }
+    let out: Vec<u8> = []
+    core.attachments.push_blob(mut out, files)
+    out
+}
+
+/// A request's metadata: an object on one line, so the event that carries it stays one line.
+fn read_meta(c: Command) -> [u8] from { c } fails { Error } {
+    let .Some(at) = c.member("meta") else { return b"" }
+    let meta = c.doc.raw(at)
+    if c.doc.kind(at) != .Object || meta.len() > MAX_META || meta.any(|b| b < 0x20) { fail Error.InvalidCommand }
+    meta
+}
+
+fn Engine.find_request(e: Engine, id: [u8]) -> Option<u32> {
+    match e.requests.find_index(|r| r.id == id) {
+        .Some(at) => .Some(at.to_u32()),
+        .None => .None,
+    }
+}
+
+/// Whether the session holds request `id`, live or restored from the journal. An inbox owner answers a
+/// message that names one with the request it holds (specs/008-inbox, X6).
+pub fn Engine.knows(e: Engine, id: [u8]) -> bool { e.find_request(id).is_some() }
+
+/// Refuses to steer a request into a turn that runs on another hand.
+fn Engine.check_steer(e: Engine, hand: [u8]) fails { Error } {
+    if e.queue.turn != .Accepting { return }
+    if e.requests[e.queue.running.to_u64()].hand != hand { fail Error.Conflict }
+}
+
+/// Sends a request to the queue core. A new id is numbered and recorded, and a known one with the same
+/// prompt is a resend that queues nothing (Q3). A resend keeps the first metadata.
+fn Engine.send_command(mut e: Engine, c: Command) fails { Error } {
+    let text = c.need("text")?
+    let id = c.need("request_id")?
+    if text.is_empty() || id.is_empty() { fail Error.InvalidCommand }
+    let target = c.text("hand")
+    if target is .Some(h) && (h.is_empty() || e.set.default_hand.is_empty()) { fail Error.InvalidCommand }
+    let files = read_files(c)?
+    let meta = read_meta(c)?
+    let steer = c.flag("steer") ?? false
+    let digest = prompt_digest(text, files)
+    if e.find_request(id) is .Some(known) {
+        let held = e.requests[known.to_u64()]
+        if held.digest != digest { fail Error.Conflict }
+        if target is .Some(h) && held.hand != h { fail Error.Conflict }
+        if steer && held.state == .Queued { e.check_steer(held.hand)? }
+        // With `steer`, a known queued request is steered as a new one is.
+        if core.queue.step(mut e.queue, .Resend { id: known, steer }) is .Steered { e.steered(known) }
+        return
+    }
+    if steer && target is .Some(h) { e.check_steer(h)? }
+    let hand: Vec<u8> = match target {
+        .Some(h) => h.to_vec(),
+        .None => if steer && e.queue.turn == .Accepting && e.queue.taken < e.queue.steer_limit {
+            e.requests[e.queue.running.to_u64()].hand.clone()
+        } else {
+            e.set.default_hand.clone()
+        },
+    }
+    let known = e.requests.len().to_u32()
+    let plan = core.queue.step(mut e.queue, .Send { id: known, steer })
+    if plan is .QueueFull { fail Error.QueueFull }
+    let handed = !hand.is_empty()
+    e.requests.push(Request { id: id.to_vec(), hand: move hand, text: text.to_vec(), files: move files, meta: meta.to_vec(), digest })
+    if plan is .Steered {
+        e.steered(known)
+        return
+    }
+    assert plan is .None
+    // Nothing runs, so the queue was empty and this request starts. A request that starts at once sends
+    // neither `queued` nor `running`. An idle engine that a yield stops once its records are stored starts
+    // nothing, and the request waits in the journal for the engine that goes on.
+    if e.queue.turn == .Idle && !e.comp.manual && !e.yield_asked {
+        // A hand selection or a prompt hook can block before the first intent. Keep this admission ahead of
+        // later sends even if the host dies in that gap.
+        let early = e.set.journal && (handed || e.hooked(.UserPromptSubmit) || (!e.hooks.session_started && e.hooked(.SessionStart)))
+        if early { e.store_request(known) }
+        e.start_next()
+        if early { e.requests[known.to_u64()].announced = true }
+        return
+    }
+    e.requests[known.to_u64()].announced = true
+    e.out.event(id, .Queued)
+    // A waiting request is a journal record, so a restart queues it again.
+    e.store_request(known)
+}
+
+fn Engine.steer_command(mut e: Engine, c: Command) fails { Error } {
+    let .Some(known) = e.find_request(c.need("request_id")?) else { fail Error.NotQueued }
+    if e.requests[known.to_u64()].state == .Queued { e.check_steer(e.requests[known.to_u64()].hand)? }
+    match core.queue.step(mut e.queue, .Steer { id: known }) {
+        .Steered => e.steered(known),
+        // A request steered before answers `steered`, which the engine reads from its record.
+        .NotQueued => if e.requests[known.to_u64()].state != .Steered { fail Error.NotQueued },
+        .NotRunning => fail Error.NotRunning,
+        .None | .Start(_) | .Read(_) | .Complete | .Dequeued | .QueueFull => assert false,
+    }
+}
+
+/// Sets a queued request's text once for each `edit_id`. It keeps the files and emits no event.
+fn Engine.replace_command(mut e: Engine, c: Command) fails { Error } {
+    let id = c.need("request_id")?
+    let edit = c.need("edit_id")?
+    let text = c.need("text")?
+    if id.is_empty() || edit.is_empty() || text.is_empty() { fail Error.InvalidCommand }
+    let .Some(known) = e.find_request(id) else { fail Error.NotQueued }
+    let digest = prompt_digest(text, e.requests[known.to_u64()].files)
+    // An edit applied before answers by its receipt, whatever the request's state now.
+    for past in e.edits {
+        if past.request != known || past.id != edit { continue }
+        if past.digest != digest { fail Error.Conflict }
+        return
+    }
+    if e.requests[known.to_u64()].state != .Queued { fail Error.NotQueued }
+    e.requests[known.to_u64()].text = text.to_vec()
+    e.requests[known.to_u64()].digest = digest
+    e.edits.push(Edit { request: known, id: edit.to_vec(), digest })
+    e.store_queue()
+}
+
+fn Engine.move_command(mut e: Engine, c: Command) fails { Error } {
+    let .Some(known) = e.find_request(c.need("request_id")?) else { fail Error.NotQueued }
+    let before: Option<u32> = .None
+    if c.text("before") is .Some(id) {
+        before = e.find_request(id)
+        if before.is_none() { fail Error.NotQueued }
+    }
+    if core.queue.step(mut e.queue, .Move { id: known, before }) is .NotQueued { fail Error.NotQueued }
+    e.store_queue()
+}
+
+/// Starts the oldest queued request, whose run begins on the next `poll`. Called after each send while
+/// idle and after each run ends, so a queued request never waits on an idle engine.
+fn Engine.start_next(mut e: Engine) {
+    assert e.phase == .Idle
+    let .Start(known) = core.queue.step(mut e.queue, .Start) else { return }
+    let at = known.to_u64()
+    assert e.requests[at].state == .Queued
+    e.requests[at].state = .Started
+    e.run.id = e.requests[at].id.clone()
+    e.phase = .Queued
+    if e.requests[at].announced { e.out.event(e.run.id, .Running) }
+}
+
+/// The request left the queue into the running turn: the turn accepts the steer, then the request ends.
+fn Engine.steered(mut e: Engine, known: u32) {
+    let at = known.to_u64()
+    e.requests[at].state = .Steered
+    e.out.event(e.run.id, .InputAccepted {
+        session_id: e.set.session_id,
+        text: e.requests[at].text,
+        steer: .Some(e.requests[at].id),
+        files: e.requests[at].files,
+        meta: e.requests[at].meta,
+    })
+    e.store_request(known)
+    // A steer yields every observed cell at once, as Codex's `InstantInterrupt`, on by default, preempts an
+    // `exec` or `wait` observer when user input arrives (codex-rs/core/src/session/input_queue.rs:322-342
+    // and codex-rs/code-mode-protocol/src/session.rs:190-205 at openai/codex c376cf73). The cells run on, and
+    // the next model call reads the steer.
+    if e.set.code_mode { e.preempt_cells() }
+    // A hold that waits for background work ends at once, so the steer goes into the next call. The host
+    // stops waiting, and its late answer is dropped.
+    if e.phase == .Holding && e.run.waiting != 0 {
+        e.out.cancel(e.run.waiting)
+        e.run.waiting = 0
+        e.end_hold()
+    }
+}
+
+/// Stores each queued request's record again in queue order, so a restart reads the queue back in the order
+/// a move or an edit left it (J16).
+fn Engine.store_queue(mut e: Engine) {
+    for i in 0..e.queue.queue.len() { e.store_request(e.queue.queue[i]) }
+}
+
+/// Stores a record naming a request that waits in the queue, or that ended without a turn, so a resumed
+/// session queues it again or knows its id, and a resend queues nothing (Q3 across a restart). The `result`
+/// of a request that ended goes out once the record is durable, as a turn's end does (J7).
+fn Engine.store_request(mut e: Engine, known: u32) {
+    let at = known.to_u64()
+    let state = e.requests[at].state
+    if !e.set.journal || e.broken.is_some() {
+        if state != .Queued { e.report_end(known) }
+        return
+    }
+    let code: u8 = match state {
+        .Steered => 0,
+        .Dequeued => 1,
+        .Queued | .Started => 2,
+    }
+    let frame = open_frame(REQUEST_RECORD, code)
+    push_key(mut frame, Key { id: e.requests[at].id, hand: e.requests[at].hand, scope: e.set.resource_id, meta: e.requests[at].meta })
+    push_blob(mut frame, e.requests[at].text)
+    // Files follow the text only when the prompt has some, so a record without them reads as before.
+    if !e.requests[at].files.is_empty() { push_blob(mut frame, e.requests[at].files) }
+    let _ = e.append(move frame, .Request { ends: if state == .Queued { .None } else { .Some(known) } })
+}
+
+/// A request that ended outside a turn reports its `result`.
+fn Engine.report_end(mut e: Engine, known: u32) {
+    let r = e.requests[known.to_u64()]
+    assert r.state == .Steered || r.state == .Dequeued
+    e.out.event(r.id, .Result { steered: r.state == .Steered })
+}
+
+/// Reports the end of a request that the journal holds: the last finished turn's, or that of a request that
+/// ended outside a turn.
+fn Engine.report_stored(mut e: Engine, known: u32, model: [u8]) fails { Error } {
+    let r = e.requests[known.to_u64()]
+    if e.log.last_end is .Some(end) && end.known == known {
+        // The price is the engine's own model's, so another model's turn has no cost here.
+        end.report(mut e.out, r.id, model, e.set.price.is_some() && model == e.set.model)
+        return
+    }
+    if r.state != .Steered && r.state != .Dequeued { fail Error.InvalidCommand }
+    if r.failure.is_empty() {
+        e.report_end(known)
+    } else {
+        e.out.event(r.id, .RunFailed { status: .Failed, model, message: r.failure, code: .None })
+    }
+}
+
+/// Writes the steers of the next model call into history, in order, each as its own user message after the
+/// round's results and notices.
+fn Engine.read_steers(mut e: Engine, ids: Vec<u32>) {
+    for known in ids {
+        let at = known.to_u64()
+        assert e.requests[at].state == .Steered
+        assert !e.requests[at].text.is_empty()
+        let segment: Vec<u8> = []
+        e.push_steer(mut segment, e.requests[at])
+        e.push_segment(move segment)
+        e.requests[at].context.clear()
+        e.run.steers += 1
+        e.out.event(e.run.id, .RunSteered { steer_index: e.run.steers, instruction_bytes: e.requests[at].text.len(), message_id: e.requests[at].id })
+    }
+}
+
+/// Sends the turn's next model call, with the steers that arrived since the last one.
+fn Engine.next_call(mut e: Engine, steers: Vec<u32>) {
+    e.run.call_index += 1
+    e.boundary(steers)
+}
+
+/// The steers no model call read yet. A stored intent already owns its history. After a summary the first
+/// fresh call also takes input that arrived during the summary or survived only in the journal.
+fn Engine.pending_steers(mut e: Engine) -> Vec<u32> {
+    if e.queue.steers.is_empty() || e.replaying() { return [] }
+    match core.queue.step(mut e.queue, .NextCall) {
+        .Read(ids) => ids,
+        _ => [],
+    }
+}
+
+/// Takes the unread steers for `then`. UserPromptSubmit hooks answer for each first, in order (K2). Claude
+/// Code 2.1.337 asks them for a prompt sent during a turn once the round's results are in. A blocked one
+/// reaches no model, and the turn goes on without it.
+fn Engine.take_steers(mut e: Engine, then: Then) {
+    let steers = e.pending_steers()
+    if steers.is_empty() || !e.hooked(.UserPromptSubmit) {
+        e.took_steers(then, steers)
+        return
+    }
+    assert e.asked.steers.is_empty()
+    e.asked = Asked { steers: move steers, then }
+    e.ask_steer()
+}
+
+/// Asks for the steer at `asked.at`. A process that resumed this turn has not asked its SessionStart hooks
+/// yet, and they go first (K1). The next prompt holds their texts.
+fn Engine.ask_steer(mut e: Engine) {
+    assert e.asked.at < e.asked.steers.len()
+    let first = !e.hooks.session_started && e.hooked(.SessionStart)
+    e.send_turn_hook(if first { .SessionStart } else { .UserPromptSubmit })
+}
+
+/// The hooks answered for the steer at `asked.at`. A steer that came during the wait is asked about too,
+/// since the next intent counts every steer stored before it as read.
+fn Engine.on_steer_hook(mut e: Engine, outcome: core.hooks.Outcome) {
+    let at = e.asked.steers[e.asked.at].to_u64()
+    if outcome.decision == .Deny {
+        e.out.event(e.run.id, .InputBlocked { steer: e.requests[at].id, reason: outcome.reason })
+        let _ = e.asked.steers.try_remove(e.asked.at)
+    } else {
+        e.asked.at += 1
+        let context: Vec<u8> = []
+        e.push_contexts(mut context, "UserPromptSubmit", b"", outcome.contexts)
+        e.requests[at].context = move context
+    }
+    for known in e.pending_steers() { e.asked.steers.push(known) }
+    if e.asked.at < e.asked.steers.len() {
+        e.ask_steer()
+        return
+    }
+    let asked = std.mem.replace(mut e.asked, Asked {})
+    e.took_steers(asked.then, asked.steers)
+}
+
+fn Engine.took_steers(mut e: Engine, then: Then, steers: Vec<u32>) {
+    match then {
+        .Call => e.next_call(steers),
+        .Boundary => e.boundary(steers),
+        .Held => e.on_held(true, steers),
+        .Hold => {
+            if !steers.is_empty() { e.on_held(true, steers) }
+            else if !e.notices.is_empty() { e.end_hold() }
+            else { e.hold() }
+        },
+    }
+}

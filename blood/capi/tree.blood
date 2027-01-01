@@ -7,8 +7,6 @@ extern service TreeShim {
     fn kick(host: u64, node: u32) = "zeptos_blood_tree_kick"
     fn stop(host: u64, node: u32) = "zeptos_blood_tree_stop"
     fn save(host: u64, row: [u8]) = "zeptos_blood_tree_save"
-    /// Sets the numbers of the result behind `reply`.
-    fn mark(reply: u64, kind: u32, error: u32, value: u32) = "zeptos_blood_tree_mark"
 }
 
 layer TreeHost(host: u64): tree.Hooks needs { TreeShim } {
@@ -91,12 +89,10 @@ pub fn tree_call(reply: u64, raw: u64, host: u64, caller: u32, name: [u8], input
     std.hot.box_restore(move lease, move t)
     match outcome {
         .Some(.Answer { text, error }) => {
-            TreeShim.mark(reply, 0, if error { 1 } else { 0 }, 0)
-            Shim.give(reply, text)
+            Reply { error: if error { 1 } else { 0 }, text }.fill(reply)
         },
         .Some(.Interrupt(id)) => {
-            TreeShim.mark(reply, 1, 0, id)
-            Shim.give(reply, b"")
+            Reply { kind: 1, value: id }.fill(reply)
         },
         .None => 0,
     }
@@ -215,8 +211,7 @@ pub fn tree_serve(reply: u64, raw: u64, host: u64, node: u32, idle: u32) -> u32 
             out.push_bytes(command)
             out.push(0)
         }
-        TreeShim.mark(reply, if mail.cancel { 1 } else { 0 }, 0, 0)
-        Shim.give(reply, out)
+        Reply { kind: if mail.cancel { 1 } else { 0 }, text: out }.fill(reply)
     } else {
         0
     }

@@ -1,0 +1,61 @@
+// What a native host reads between two calls, past the events: the Zig SDK drives its session by it. Numbers are little endian,
+// and a text is its length in 32 bits and its bytes.
+namespace engine
+
+fn Phase.code(p: Phase) -> u8 {
+    match p {
+        .Idle => 0,
+        .Queued => 1,
+        .Fetching => 2,
+        .Streaming => 3,
+        .Retrying => 4,
+        .Holding => 5,
+        .Hooking => 6,
+        .Selecting => 7,
+        .Tools => 8,
+        .Journaling => 9,
+        .Closing => 10,
+    }
+}
+
+fn push_text(mut out: Vec<u8>, text: [u8]) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(text)
+}
+
+fn bit(on: bool, value: u8) -> u8 { if on { value } else { 0 } }
+
+/// The phase, flags (stopped 1, yielded 2, manual compaction 4, journal 8, a steer's hooks asked 16, a running turn 32,
+/// broken 64, a record to store 128), then the model, the running request's id, the effort a child inherits, the active hand, and why the session broke.
+pub fn Engine.push_view(e: Engine, mut out: Vec<u8>) {
+    out.push(e.phase.code())
+    out.push(bit(e.stopped, 1) | bit(e.yielded, 2) | bit(e.comp.manual, 4) | bit(e.set.journal, 8)
+        | bit(!e.asked.steers.is_empty(), 16) | bit(e.queue.turn != .Idle, 32) | bit(e.broken.is_some(), 64) | bit(!e.log.stores.is_empty(), 128))
+    push_text(mut out, e.set.model)
+    push_text(mut out, e.run.id)
+    let effort = e.child_effort()
+    push_text(mut out, effort)
+    push_text(mut out, e.hand.active)
+    if e.broken is .Some(why) { push_text(mut out, why) } else { push_text(mut out, []) }
+}
+
+/// Every request of the session: its standing, a byte that is 1 once it ran to an end that the journal holds, and its id. Then
+/// the indexes of the waiting ones, the next one first.
+pub fn Engine.push_requests(e: Engine, mut out: Vec<u8>) {
+    out.push_u32_le(e.requests.len().to_u32())
+    for at in 0..e.requests.len() {
+        let r = e.requests[at]
+        let last = if e.log.last_end is .Some(end) { end.known.to_u64() == at } else { false }
+        out.push(r.state.code())
+        out.push(bit(last || !r.failure.is_empty(), 1))
+        push_text(mut out, r.id)
+    }
+    out.push_u32_le(e.queue.queue.len().to_u32())
+    for id in e.queue.queue { out.push_u32_le(id) }
+}
+
+/// The standing of request `id` as `push_requests` writes it, or None when the session holds no such request, live or restored.
+pub fn Engine.standing(e: Engine, id: [u8]) -> Option<u8> {
+    for r in e.requests { if r.id[..] == id { return .Some(r.state.code()) } }
+    .None
+}

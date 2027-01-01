@@ -1,0 +1,7 @@
+/// A session's inbox and lease as rows of one log in a store.
+Package {
+    name: "inbox"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

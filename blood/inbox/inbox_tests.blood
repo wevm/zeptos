@@ -1,0 +1,37 @@
+namespace inbox
+
+/// Text that is often near a row: pieces of one in any order.
+fn near_row(mut t: std.Tape) -> Vec<u8> {
+    let pieces: [str; 16] = [
+        "{", "}", "\"lease\":", "\"until\":", "\"open\":[1,2]", "\"msg\":{}", "\"claim\":1", "\"withdraw\":1", "\"answer\":1", "\"text\":\"a\"", ",", "\"p\"", "null", "18446744073709551616", "\\", " ",
+    ]
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(12) { if t.pick(9) == 0 { out.push_bytes(t.bytes(6)) } else { out.push_bytes(pieces[t.pick(16)]) } }
+    out
+}
+
+test "any bytes take one position of the log and leave its messages in order" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let l = Log.new(b"p", 2)
+        let n = t.pick(9)
+        for _ in 0..n { l.ingest(near_row(mut t)) }
+        let ordered = true
+        for i in 1..l.messages.len() { ordered = ordered && l.messages[i - 1].seq < l.messages[i].seq }
+        ordered && l.length.to_u64() == n && l.state.is_valid()
+    }
+}
+
+test "a lease row that a process writes reads back with its name and machine" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        let (me, host) = (t.utf8(20), t.utf8(20))
+        let l = Log.new(std.bytes.of_str(me), 2)
+        l.identify(std.bytes.of_str(host), 7)
+        let other = Log.new(b"", 2)
+        let row = l.lease_row(50)
+        l.ingest(row)
+        other.identify(std.bytes.of_str(host), 8)
+        other.ingest(row)
+        let named = me != "" && host != ""
+        is_base(row) && l.holder(49) == .Mine && l.holder(50) == .Free && (!named || other.probe(49) == 7)
+    }
+}

@@ -7,7 +7,7 @@
  * UTF-8, as its encoder makes them.
  * @module
  */
-import * as Module from './internal/Module.ts'
+import type * as Module from './internal/Module.ts'
 import type * as Random from './internal/Random.ts'
 
 export const fields = ['kind', 'error', 'value']
@@ -46,8 +46,8 @@ const ends = [
   'null',
 ] as const
 
-export function* calls(random: Random.Random): Generator<Module.Call, void, string> {
-  const tree: Module.Handle = { slot: 0 }
+export function* calls(random: Random.Random): Generator<Module.Call, void, Module.Answer> {
+  const tree: Module.Handle = { handle: 'tree' }
   const word = () => random.pick(['a', 'b', 'zeta', 'alpha', 'é', '', 'a"b'])
   const prompt = () => random.pick(['Do it', 'Fix "x"\n', 'é😀', 'Read a.txt', random.text()])
   const member = (name: string, value: string) => `${JSON.stringify(name)}:${value}`
@@ -127,7 +127,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
         encoder.encode(random.chance(20) ? random.pick(['{}', '[1]', '["a"', '[{"a":1,"a":2}]']) : random.pick(['', '["a","zeta"]', '["é","a"]'])),
       ],
     }
-    if ((yield open) !== 'open') continue
+    if ((yield open).number === 0) continue
     let keys = 0
     const requests: string[] = ['missing']
     /** The nodes whose mail the host was told of and has not served. */
@@ -148,18 +148,16 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       return random.chance(2) ? one() : `[${Array.from({ length: 1 + random.below(4) }, one).join(',')}]`
     }
     /** Reads what the host was told during a call. */
-    const read = (result: string) => {
-      const [text = '', ...told] = result.split(Module.mark)
-      for (const line of told) {
-        if (line.startsWith('zt_host_post 0 ')) mailed.add(Number(line.slice('zt_host_post 0 '.length)))
-        if (!line.startsWith('zt_host_save 0 ')) continue
-        const bytes = Uint8Array.from(line.slice('zt_host_save 0 '.length), (char) => char.charCodeAt(0))
-        rows.push(bytes)
-        const row = JSON.parse(new TextDecoder().decode(bytes))
+    const read = (answer: Module.Answer) => {
+      for (const told of answer.told) {
+        if (told.name === 'zt_host_post') mailed.add(Number(told.value))
+        if (typeof told.value === 'number') continue
+        rows.push(told.value)
+        const row = JSON.parse(new TextDecoder().decode(told.value))
         const held = (nodes[row.node] ??= { journal: [], queue: [], row: undefined, turn: undefined })
         held.row = row
       }
-      return text
+      return answer
     }
     const post = () => (random.chance(50) ? 0 : 1)
     const host = (name: string, returns: 'nothing' | 'number' | 'result', ...values: Module.Value[]): Module.Call => ({
@@ -255,14 +253,14 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
     }
     const run = (id: number, bytes: Uint8Array) => host('run', 'nothing', id, bytes)
     /** Serves a node's mail, and starts a turn or steers the running one, as its engine does. */
-    function* serve(id: number): Generator<Module.Call, void, string> {
+    function* serve(id: number): Generator<Module.Call, void, Module.Answer> {
       mailed.delete(id)
       const held = nodes[id]
       const idle = held ? held.turn === undefined : true
-      const text = read(yield host('serve', 'result', id, (random.chance(40) ? !idle : idle) ? 1 : 0))
-      if (!held || !text.startsWith('kind=')) return
+      const answer = read(yield host('serve', 'result', id, (random.chance(40) ? !idle : idle) ? 1 : 0))
+      if (!held || !answer.text) return
 
-      const commands = text.slice(text.indexOf('{') < 0 ? text.length : text.indexOf('{')).split('\0').filter(Boolean)
+      const commands = new TextDecoder().decode(answer.text).split('\0').filter(Boolean)
       for (const command of commands) {
         const request = /"request_id":"([^"]*)"/.exec(command)?.[1]
         if (request === undefined) continue
@@ -276,9 +274,9 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
           read(yield run(id, event('run.steered', held.turn, `{"steer_index":1,"instruction_bytes":3,"message_id":"${request}"}`)))
         } else held.queue.push(request)
       }
-      if (text.startsWith('kind=1') && held.turn !== undefined && !random.chance(3)) yield* end(id, '{"status":"cancelled"}')
+      if (answer.fields['kind'] === 1 && held.turn !== undefined && !random.chance(3)) yield* end(id, '{"status":"cancelled"}')
     }
-    function* end(id: number, cancel?: string): Generator<Module.Call, void, string> {
+    function* end(id: number, cancel?: string): Generator<Module.Call, void, Module.Answer> {
       const held = nodes[id]
       if (held?.turn === undefined) return
       if (random.chance(3)) read(yield run(id, event('assistant.message', held.turn, random.pick(['{"text":"done"}', '{"text":"é \\"x\\""}', '{"text":1}', '{}']))))
@@ -288,7 +286,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       held.turn = held.queue.shift()
       if (held.turn !== undefined) read(yield run(id, event('run.started', held.turn, '{}')))
     }
-    function* submit(id: number): Generator<Module.Call, void, string> {
+    function* submit(id: number): Generator<Module.Call, void, Module.Answer> {
       const row = nodes[id]?.row as { schema?: string } | undefined
       const schema = (() => {
         try {
@@ -300,7 +298,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       const input = random.chance(30) ? random.pick(['{}', '[]', '{"output":1,"output":1}']) : `{"output":${output(schema)}}`
       read(yield call(id, 'submit_result', input))
     }
-    function* restore(): Generator<Module.Call, boolean, string> {
+    function* restore(): Generator<Module.Call, boolean, Module.Answer> {
       const record = (bytes: Uint8Array, id?: number) => {
         const head = new Uint8Array(id === undefined ? 4 : 8)
         const view = new DataView(head.buffer)
@@ -346,8 +344,8 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       const entries = nodes.flatMap((held, id) => held.journal.flatMap((entry) => record(encoder.encode(entry), id)))
       const cut = (from: number[]) => Uint8Array.from(random.chance(40) ? from.slice(0, random.below(from.length + 1)) : from)
       yield host('close', 'nothing')
-      if ((yield open) !== 'open') return false
-      if (read(yield host('restore', 'number', cut(bytes), cut(entries))) !== '0') return false
+      if ((yield open).number === 0) return false
+      if (read(yield host('restore', 'number', cut(bytes), cut(entries))).number !== 0) return false
 
       read(yield host('snapshot', 'result'))
       for (const [id, held] of nodes.entries()) {
@@ -385,7 +383,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       else if (kind < 83) {
         const id = idText()
         const result = read(yield call(busy, 'interrupt_agent', random.chance(30) ? '{}' : object([member('agent_id', id)])))
-        if (result.startsWith('kind=1')) {
+        if (result.fields['kind'] === 1) {
           read(yield host('interrupting', 'number', busy, Number(id)))
           if (!random.chance(4)) yield* serve(Number(id))
           read(yield host('interrupting', 'number', busy, Number(id)))

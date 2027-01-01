@@ -1,0 +1,301 @@
+// Reads one JSON text front to back into the fields a caller names, for the small events of a model's
+// stream, where a `Doc` would list every value first. It allocates nothing for a holder up to 64 levels
+// deep, and appends each text it returns to the caller's buffer.
+//
+// It follows `parse` in src/core/json.zig at 1ae7751b: a name the caller does not list is skipped, also
+// when it repeats, a listed one that repeats is `Unexpected`, `null` counts as absent, and a number is
+// plain digits. A text that breaks two rules fails for the first in the order of its bytes, as there.
+namespace core.json
+
+/// The text is JSON up to here, but not of the shape the caller reads.
+@derive(Copy)
+pub struct Unexpected {}
+
+pub struct Reader {
+    src: [u8]
+    at: u64 = 0
+    /// The last token was a member's name, so a colon comes next.
+    named: bool = false
+    /// The last token opened a holder, so its first item comes next, without a comma.
+    opened: bool = false
+}
+
+/// A reader of the value that starts at `at` in `src`.
+@inline
+pub fn Reader.at(src: [u8], at: u64) -> Reader {
+    assert src.len() <= std.u32.MAX.to_u64()
+    Reader { src, at }
+}
+
+/// Moves to the next value and returns its first byte.
+fn Reader.start(mut r: Reader) -> u8 fails { Malformed } {
+    let i = skip_space(r.src, r.at)
+    if r.named {
+        if i >= r.src.len() || r.src[i] != ':' { fail Malformed {} }
+        r.named = false
+        i = skip_space(r.src, i + 1)
+    }
+    r.at = i
+    if i >= r.src.len() { fail Malformed {} }
+    r.src[i]
+}
+
+/// Fails for the value at `at`, which has another kind than the caller reads. `whole` tells whether a
+/// string is read to its end first, as the Zig scanner does except where a holder should start.
+@cold
+fn Reader.refuse(r: Reader, whole: bool) fails { Malformed, Unexpected } {
+    let s = r.src
+    match s[r.at] {
+        '{' | '[' => {},
+        '"' => { let _ = if whole { string_end(s, r.at + 1)? } else { first_part(s, r.at + 1)? } },
+        't' => { let _ = read_word(s, r.at, "true")? },
+        'f' => { let _ = read_word(s, r.at, "false")? },
+        'n' => { let _ = read_word(s, r.at, "null")? },
+        _ => { let _ = number_end(s, r.at)? },
+    }
+    fail Unexpected {}
+}
+
+/// The end of the first part of the string at `from`: the bytes before an escape, or the character of an
+/// escape that comes first. An escape of a character by itself is the start of a part.
+fn first_part(s: [u8], from: u64) -> u64 fails { Malformed } {
+    let i = part_end(s, from)?
+    if i > from || s[i] == '"' { return i }
+    let (_, next) = escape_at(s, i)?
+    if s[i + 1] == '"' || s[i + 1] == '\\' || s[i + 1] == '/' { part_end(s, next)? } else { next }
+}
+
+/// The index of the quote or the backslash that ends the plain characters at `from`.
+fn part_end(s: [u8], from: u64) -> u64 fails { Malformed } {
+    let i = find_escape(s, from)
+    if i == s.len() || s[i] < 0x20 || !std.bytes.is_valid_utf8(s[from..i]) { fail Malformed {} }
+    i
+}
+
+/// Reads the brace that opens an object, whose members `member` returns.
+pub fn Reader.object(mut r: Reader) fails { Malformed, Unexpected } { r.open('{')? }
+
+/// Reads the bracket that opens an array, whose items `item` finds.
+pub fn Reader.array(mut r: Reader) fails { Malformed, Unexpected } { r.open('[')? }
+
+fn Reader.open(mut r: Reader, bracket: u8) fails { Malformed, Unexpected } {
+    if r.start()? != bracket { r.refuse(false)? }
+    r.at += 1
+    r.opened = true
+}
+
+/// The index in `names` of the next member, whose value the caller reads then, or none at the object's
+/// end. `seen` holds a bit for each member that came, and starts at 0. `texts` lends its room.
+pub fn Reader.member(mut r: Reader, mut texts: Vec<u8>, names: [str], mut seen: u32) -> Option<u64> fails { Malformed, Unexpected } {
+    assert names.len() <= 32
+    while true {
+        let i = skip_space(r.src, r.at)
+        if i >= r.src.len() { fail Malformed {} }
+        if r.src[i] == '}' {
+            r.at = i + 1
+            r.opened = false
+            return .None
+        }
+        if !r.opened {
+            if r.src[i] != ',' { fail Malformed {} }
+            i = skip_space(r.src, i + 1)
+        }
+        r.opened = false
+        if i >= r.src.len() || r.src[i] != '"' { fail Malformed {} }
+        r.at = i
+        let kept = texts.len()
+        let name = r.string(mut texts)?
+        let found = index_of(names, name.of(texts))
+        texts.truncate(kept)
+        r.named = true
+        if found is .Some(n) {
+            let bit: u32 = 1 << n.to_u32()
+            if seen & bit != 0 { fail Unexpected {} }
+            seen |= bit
+            return .Some(n)
+        }
+        r.skip()?
+    }
+    .None
+}
+
+fn index_of(names: [str], name: [u8]) -> Option<u64> {
+    for i in 0..names.len() { if name.eq(names[i]) { return .Some(i) } }
+    .None
+}
+
+/// Whether the array holds another item, which the caller reads then.
+pub fn Reader.item(mut r: Reader) -> bool fails { Malformed } {
+    let i = skip_space(r.src, r.at)
+    if i >= r.src.len() { fail Malformed {} }
+    let first = r.opened
+    r.opened = false
+    if r.src[i] == ']' {
+        r.at = i + 1
+        return false
+    }
+    if !first && r.src[i] != ',' { fail Malformed {} }
+    r.at = if first { i } else { i + 1 }
+    true
+}
+
+/// Reads `null` when it comes next.
+pub fn Reader.null(mut r: Reader) -> bool fails { Malformed } {
+    if r.start()? != 'n' { return false }
+    r.at = read_word(r.src, r.at, "null")?
+    true
+}
+
+/// Whether a string comes next.
+pub fn Reader.at_text(mut r: Reader) -> bool fails { Malformed } { r.start()? == '"' }
+
+/// Appends the string that comes next to `texts`.
+pub fn Reader.text(mut r: Reader, mut texts: Vec<u8>) -> core.text.Range fails { Malformed, Unexpected } {
+    if r.start()? != '"' { r.refuse(true)? }
+    r.string(mut texts)?
+}
+
+/// The same, with none for `null`.
+pub fn Reader.nullable_text(mut r: Reader, mut texts: Vec<u8>) -> Option<core.text.Range> fails { Malformed, Unexpected } {
+    if r.null()? { .None } else { .Some(r.text(mut texts)?) }
+}
+
+/// Reads the string whose quote is at `at`.
+fn Reader.string(mut r: Reader, mut texts: Vec<u8>) -> core.text.Range fails { Malformed } {
+    let s = r.src
+    let start = texts.len()
+    let run = r.at + 1
+    while true {
+        let i = part_end(s, run)?
+        texts.push_bytes(s[run..i])
+        if s[i] == '"' {
+            r.at = i + 1
+            break
+        }
+        let (c, next) = escape_at(s, i)?
+        push_scalar(mut texts, c)
+        run = next
+    }
+    core.text.Range { start: start.to_u32(), end: texts.len().to_u32() }
+}
+
+/// Reads the number that comes next, which must be plain digits and at most `most`.
+pub fn Reader.uint(mut r: Reader, most: u64) -> u64 fails { Malformed, Unexpected } {
+    let c = r.start()?
+    if c != '-' && !is_digit(c) { r.refuse(true)? }
+    let end = number_end(r.src, r.at)?
+    let .Some(v) = plain_uint(r.src[r.at..end], most) else { fail Unexpected {} }
+    r.at = end
+    v
+}
+
+/// The same, with none for `null`.
+pub fn Reader.nullable_uint(mut r: Reader, most: u64) -> Option<u64> fails { Malformed, Unexpected } {
+    if r.null()? { .None } else { .Some(r.uint(most)?) }
+}
+
+/// Reads an object, or `null`, whose members `names` are strings or `null`, into the places of `found`,
+/// and returns whether it was an object.
+pub fn Reader.texts(mut r: Reader, mut texts: Vec<u8>, names: [str], mut found: [Option<core.text.Range>]) -> bool fails { Malformed, Unexpected } {
+    assert names.len() == found.len()
+    if r.null()? { return false }
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, names, mut seen)? is .Some(n) { found[n] = r.nullable_text(mut texts)? }
+    true
+}
+
+/// Reads an object, or `null`, whose members `names` are numbers or `null`, as `texts` does.
+pub fn Reader.uints(mut r: Reader, mut texts: Vec<u8>, names: [str], mut found: [Option<u64>], most: u64) -> bool fails { Malformed, Unexpected } {
+    assert names.len() == found.len()
+    if r.null()? { return false }
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, names, mut seen)? is .Some(n) { found[n] = r.nullable_uint(most)? }
+    true
+}
+
+/// Reads past any value, and returns where its bytes lie in the source.
+pub fn Reader.raw(mut r: Reader) -> core.text.Range fails { Malformed } {
+    let _ = r.start()?
+    let start = r.at
+    r.skip()?
+    core.text.Range { start: start.to_u32(), end: r.at.to_u32() }
+}
+
+/// Reads past any value. A bit for each open holder tells an object from an array, 64 of them in `kinds`
+/// and the outer ones in `outer`.
+pub fn Reader.skip(mut r: Reader) fails { Malformed } {
+    let _ = r.start()?
+    let s = r.src
+    let i = r.at
+    let kinds: u64 = 0
+    let outer: Vec<u64> = []
+    let depth: u64 = 0
+    while true {
+        if i >= s.len() { fail Malformed {} }
+        match s[i] {
+            '{' | '[' => {
+                let object = s[i] == '{'
+                i = skip_space(s, i + 1)
+                if i >= s.len() { fail Malformed {} }
+                if s[i] != closer(object) {
+                    if depth > 0 && depth % 64 == 0 { outer.push(kinds) }
+                    kinds = kinds << 1 | (if object { 1 } else { 0 })
+                    depth += 1
+                    if object { i = skip_name(s, i)? }
+                    continue
+                }
+                i += 1
+            },
+            '"' => { i = string_end(s, i + 1)? },
+            't' => { i = read_word(s, i, "true")? },
+            'f' => { i = read_word(s, i, "false")? },
+            'n' => { i = read_word(s, i, "null")? },
+            _ => { i = number_end(s, i)? },
+        }
+        // Closes each holder that ends here, and stops at the next value of the one that does not.
+        while depth > 0 {
+            i = skip_space(s, i)
+            if i >= s.len() { fail Malformed {} }
+            let object = kinds & 1 == 1
+            if s[i] == ',' {
+                i = skip_space(s, i + 1)
+                if object { i = skip_name(s, i)? }
+                break
+            }
+            if s[i] != closer(object) { fail Malformed {} }
+            i += 1
+            depth -= 1
+            kinds = kinds >> 1
+            if depth > 0 && depth % 64 == 0 { kinds = outer.pop() ?? 0 }
+        }
+        if depth == 0 { break }
+    }
+    r.at = i
+}
+
+/// The index after the name at `at` and its colon.
+fn skip_name(s: [u8], at: u64) -> u64 fails { Malformed } {
+    if at >= s.len() || s[at] != '"' { fail Malformed {} }
+    let i = skip_space(s, string_end(s, at + 1)?)
+    if i >= s.len() || s[i] != ':' { fail Malformed {} }
+    skip_space(s, i + 1)
+}
+
+/// The index after the quote that ends the string whose first byte is `from`.
+fn string_end(s: [u8], from: u64) -> u64 fails { Malformed } {
+    let run = from
+    while true {
+        let i = part_end(s, run)?
+        if s[i] == '"' { return i + 1 }
+        let (_, next) = escape_at(s, i)?
+        run = next
+    }
+    fail Malformed {}
+}
+
+/// Fails unless the text ends after the value that was read.
+pub fn Reader.end(r: Reader) fails { Malformed } {
+    if skip_space(r.src, r.at) != r.src.len() { fail Malformed {} }
+}

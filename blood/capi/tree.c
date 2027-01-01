@@ -48,7 +48,7 @@
 
 typedef struct zt_result zt_result;
 
-struct tree { uint64_t box; };
+typedef struct zeptos_blood_handle zt_tree;
 
 #if defined(__wasm__)
 #define HOST(name) __attribute__((import_module("env"), import_name(#name))) name
@@ -65,13 +65,6 @@ uint32_t zeptos_blood_tree_post(uint64_t host, uint32_t node) { return zt_host_p
 void zeptos_blood_tree_kick(uint64_t host, uint32_t node) { zt_host_kick((uintptr_t)host, node); }
 void zeptos_blood_tree_stop(uint64_t host, uint32_t node) { zt_host_stop((uintptr_t)host, node); }
 void zeptos_blood_tree_save(uint64_t host, const uint8_t *row, size_t len) { zt_host_save((uintptr_t)host, row, (uint32_t)len); }
-
-void zeptos_blood_tree_mark(uint64_t reply, uint32_t kind, uint32_t error, uint32_t value) {
-  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
-  r->kind = kind;
-  r->error = error;
-  r->value = value;
-}
 
 uint64_t zeptos_blood_tree_open(uint32_t max_depth, uint32_t max_nodes, const uint8_t *policy, size_t policy_len, uint32_t flags, const uint8_t *labels, size_t labels_len);
 void zeptos_blood_tree_close(uint64_t raw);
@@ -103,30 +96,28 @@ FIELD(zt, value, uint32_t)
 #define CLOSED 6
 #define HANDLE ((uint64_t)(uintptr_t)t)
 
-struct tree *EXPORT(zt_open)(uint32_t max_depth, uint32_t max_nodes, const uint8_t *policy, uint32_t policy_len, uint32_t flags, const uint8_t *labels, uint32_t labels_len) {
+zt_tree *EXPORT(zt_open)(uint32_t max_depth, uint32_t max_nodes, const uint8_t *policy, uint32_t policy_len, uint32_t flags, const uint8_t *labels, uint32_t labels_len) {
   if (!given(policy, policy_len) || !given(labels, labels_len)) return NULL;
-  struct tree *t = zeptos_blood_take(sizeof *t);
-  if (t == NULL) return NULL;
-  t->box = zeptos_blood_tree_open(max_depth, max_nodes, policy, policy_len, flags, labels, labels_len);
+  uint64_t box = zeptos_blood_tree_open(max_depth, max_nodes, policy, policy_len, flags, labels, labels_len);
   CHECK();
-  if (t->box != 0) return t;
-  zeptos_blood_drop(t, sizeof *t);
-  return NULL;
+  zt_tree *t = zeptos_blood_handle_new(box);
+  if (t == NULL && box != 0) zeptos_blood_tree_close(box);
+  return t;
 }
 
-void EXPORT(zt_close)(struct tree *t) {
+void EXPORT(zt_close)(zt_tree *t) {
   if (t == NULL) return;
   zeptos_blood_tree_close(t->box);
   CHECK();
   zeptos_blood_drop(t, sizeof *t);
 }
 
-zt_result *EXPORT(zt_call)(struct tree *t, uint32_t caller, const uint8_t *name, uint32_t name_len, const uint8_t *input, uint32_t input_len, const uint8_t *model, uint32_t model_len, const uint8_t *effort, uint32_t effort_len, const uint8_t *random, const uint8_t *hand, uint32_t hand_len, const uint8_t *place, uint32_t place_len) {
+zt_result *EXPORT(zt_call)(zt_tree *t, uint32_t caller, const uint8_t *name, uint32_t name_len, const uint8_t *input, uint32_t input_len, const uint8_t *model, uint32_t model_len, const uint8_t *effort, uint32_t effort_len, const uint8_t *random, const uint8_t *hand, uint32_t hand_len, const uint8_t *place, uint32_t place_len) {
   if (t == NULL || !given(name, name_len) || !given(input, input_len) || !given(model, model_len) || !given(effort, effort_len) || random == NULL || !given(hand, hand_len) || !given(place, place_len)) return NULL;
   RESULT(zt_result, zeptos_blood_tree_call(REPLY, t->box, HANDLE, caller, name, name_len, input, input_len, model, model_len, effort, effort_len, random, 16, hand, hand_len, place, place_len));
 }
 
-int32_t EXPORT(zt_create_child)(struct tree *t, uint32_t parent, const uint8_t *input, uint32_t input_len, const uint8_t *model, uint32_t model_len, const uint8_t *effort, uint32_t effort_len, const uint8_t *random, const uint8_t *hand, uint32_t hand_len) {
+int32_t EXPORT(zt_create_child)(zt_tree *t, uint32_t parent, const uint8_t *input, uint32_t input_len, const uint8_t *model, uint32_t model_len, const uint8_t *effort, uint32_t effort_len, const uint8_t *random, const uint8_t *hand, uint32_t hand_len) {
   if (t == NULL) return -3;
   if (!given(input, input_len) || !given(model, model_len) || !given(effort, effort_len) || random == NULL || !given(hand, hand_len)) return -2;
   int32_t id = zeptos_blood_tree_create_child(t->box, HANDLE, parent, input, input_len, model, model_len, effort, effort_len, random, 16, hand, hand_len);
@@ -134,106 +125,106 @@ int32_t EXPORT(zt_create_child)(struct tree *t, uint32_t parent, const uint8_t *
   return id;
 }
 
-uint32_t EXPORT(zt_retain)(struct tree *t, uint32_t node) {
+uint32_t EXPORT(zt_retain)(zt_tree *t, uint32_t node) {
   if (t == NULL) return 1;
   uint32_t code = zeptos_blood_tree_retain(t->box, HANDLE, node);
   CHECK();
   return code;
 }
 
-zt_result *EXPORT(zt_report)(struct tree *t, uint32_t caller, uint32_t node) {
+zt_result *EXPORT(zt_report)(zt_tree *t, uint32_t caller, uint32_t node) {
   if (t == NULL) return NULL;
   RESULT(zt_result, zeptos_blood_tree_report(REPLY, t->box, caller, node));
 }
 
-zt_result *EXPORT(zt_serve)(struct tree *t, uint32_t node, uint32_t idle) {
+zt_result *EXPORT(zt_serve)(zt_tree *t, uint32_t node, uint32_t idle) {
   if (t == NULL) return NULL;
   RESULT(zt_result, zeptos_blood_tree_serve(REPLY, t->box, HANDLE, node, idle));
 }
 
-void EXPORT(zt_run)(struct tree *t, uint32_t node, const uint8_t *event, uint32_t len) {
+void EXPORT(zt_run)(zt_tree *t, uint32_t node, const uint8_t *event, uint32_t len) {
   if (t == NULL || !given(event, len)) return;
   zeptos_blood_tree_run(t->box, HANDLE, node, event, len);
   CHECK();
 }
 
-void EXPORT(zt_fail)(struct tree *t, uint32_t node, const uint8_t *text, uint32_t len) {
+void EXPORT(zt_fail)(zt_tree *t, uint32_t node, const uint8_t *text, uint32_t len) {
   if (t == NULL || !given(text, len)) return;
   zeptos_blood_tree_fail(t->box, HANDLE, node, text, len);
   CHECK();
 }
 
-zt_result *EXPORT(zt_settings)(struct tree *t, uint32_t node, const uint8_t *root, uint32_t len) {
+zt_result *EXPORT(zt_settings)(zt_tree *t, uint32_t node, const uint8_t *root, uint32_t len) {
   if (t == NULL || !given(root, len)) return NULL;
   RESULT(zt_result, zeptos_blood_tree_settings(REPLY, t->box, node, root, len));
 }
 
-uint32_t EXPORT(zt_restore)(struct tree *t, const uint8_t *rows, uint32_t rows_len, const uint8_t *journals, uint32_t journals_len) {
+uint32_t EXPORT(zt_restore)(zt_tree *t, const uint8_t *rows, uint32_t rows_len, const uint8_t *journals, uint32_t journals_len) {
   if (t == NULL || !given(rows, rows_len) || !given(journals, journals_len)) return 1;
   uint32_t code = zeptos_blood_tree_restore(t->box, HANDLE, rows, rows_len, journals, journals_len);
   CHECK();
   return code;
 }
 
-uint32_t EXPORT(zt_retask)(struct tree *t, uint32_t node) {
+uint32_t EXPORT(zt_retask)(zt_tree *t, uint32_t node) {
   if (t == NULL) return 1;
   uint32_t code = zeptos_blood_tree_retask(t->box, node);
   CHECK();
   return code;
 }
 
-void EXPORT(zt_resumed)(struct tree *t, uint32_t node) {
+void EXPORT(zt_resumed)(zt_tree *t, uint32_t node) {
   if (t == NULL) return;
   zeptos_blood_tree_resumed(t->box, HANDLE, node);
   CHECK();
 }
 
-uint32_t EXPORT(zt_close_node)(struct tree *t, uint32_t node) {
+uint32_t EXPORT(zt_close_node)(zt_tree *t, uint32_t node) {
   if (t == NULL) return 1;
   uint32_t code = zeptos_blood_tree_close_node(t->box, HANDLE, node);
   CHECK();
   return code;
 }
 
-static uint32_t submit(struct tree *t, uint32_t node, const uint8_t *prompt, uint32_t prompt_len, uint32_t steer, uint32_t named, const uint8_t *request, uint32_t request_len, const uint8_t *completion, uint32_t completion_len) {
+static uint32_t submit(zt_tree *t, uint32_t node, const uint8_t *prompt, uint32_t prompt_len, uint32_t steer, uint32_t named, const uint8_t *request, uint32_t request_len, const uint8_t *completion, uint32_t completion_len) {
   if (t == NULL || !given(prompt, prompt_len) || !given(request, request_len) || !given(completion, completion_len)) return 1;
   uint32_t code = zeptos_blood_tree_submit(t->box, HANDLE, node, prompt, prompt_len, steer, named, request, request_len, completion, completion_len);
   CHECK();
   return code;
 }
 
-uint32_t EXPORT(zt_message)(struct tree *t, uint32_t node, const uint8_t *prompt, uint32_t prompt_len, uint32_t steer) {
+uint32_t EXPORT(zt_message)(zt_tree *t, uint32_t node, const uint8_t *prompt, uint32_t prompt_len, uint32_t steer) {
   return submit(t, node, prompt, prompt_len, steer, 0, NULL, 0, NULL, 0);
 }
 
-uint32_t EXPORT(zt_submit)(struct tree *t, uint32_t node, const uint8_t *prompt, uint32_t prompt_len, uint32_t steer, const uint8_t *request, uint32_t request_len, const uint8_t *completion, uint32_t completion_len) {
+uint32_t EXPORT(zt_submit)(zt_tree *t, uint32_t node, const uint8_t *prompt, uint32_t prompt_len, uint32_t steer, const uint8_t *request, uint32_t request_len, const uint8_t *completion, uint32_t completion_len) {
   return submit(t, node, prompt, prompt_len, steer, 1, request, request_len, completion, completion_len);
 }
 
-uint32_t EXPORT(zt_withdraw)(struct tree *t, uint32_t node, const uint8_t *request, uint32_t len) {
+uint32_t EXPORT(zt_withdraw)(zt_tree *t, uint32_t node, const uint8_t *request, uint32_t len) {
   if (t == NULL || !given(request, len)) return 0;
   uint32_t found = zeptos_blood_tree_withdraw(t->box, HANDLE, node, request, len);
   CHECK();
   return found;
 }
 
-uint32_t EXPORT(zt_status)(struct tree *t, uint32_t node) {
+uint32_t EXPORT(zt_status)(zt_tree *t, uint32_t node) {
   if (t == NULL) return CLOSED;
   uint32_t status = zeptos_blood_tree_status(t->box, node);
   CHECK();
   return status;
 }
 
-uint32_t EXPORT(zt_interrupting)(struct tree *t, uint32_t caller, uint32_t node) {
+uint32_t EXPORT(zt_interrupting)(zt_tree *t, uint32_t caller, uint32_t node) {
   if (t == NULL) return 0;
   uint32_t waits = zeptos_blood_tree_interrupting(t->box, caller, node);
   CHECK();
   return waits;
 }
 
-zt_result *EXPORT(zt_page)(struct tree *t, uint32_t start, uint32_t limit, uint32_t depth) {
+zt_result *EXPORT(zt_page)(zt_tree *t, uint32_t start, uint32_t limit, uint32_t depth) {
   if (t == NULL) return NULL;
   RESULT(zt_result, zeptos_blood_tree_page(REPLY, t->box, start, limit, depth));
 }
 
-zt_result *EXPORT(zt_snapshot)(struct tree *t) { return zt_page(t, 0, UINT32_MAX, UINT32_MAX); }
+zt_result *EXPORT(zt_snapshot)(zt_tree *t) { return zt_page(t, 0, UINT32_MAX, UINT32_MAX); }

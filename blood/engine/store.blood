@@ -1,0 +1,746 @@
+// The records a session appends to its journal, and what the host's answers to them let happen
+// (specs/006-journal). A record is a 16-byte frame and a payload of plain bytes or of blobs, each a `u32`
+// length and its bytes. An engine before this one wrote the same bytes, and a later one reads them, so the
+// formats never change.
+namespace engine
+
+/// The frame type of a record that names a request which waits or ended without a turn. Its payload is the
+/// request's key and text, then its files when it has some. Its kind byte is 0 when the request was steered, 1
+/// when dequeued, 2 when it waits, and 3 when it failed before its turn stored a record, which adds the reason
+/// after the files. A later record of the same id supersedes it. The journal core never sees it.
+const REQUEST_RECORD: u8 = 4
+
+/// The frame type of a checkpoint, whose kind byte is its format. Every other byte of the frame is 0, which the
+/// host's journal reads. Its payload is blobs: a head of 31 bytes (the segments dropped u64, the prompts u32,
+/// whether history starts with a provider's block and with a summary as a byte each, the token estimate u64, the
+/// requests u32, the history segments u32, and the harness u8), the model of the block, then for each request its
+/// state, whether it was announced and its digest u64 in 10 bytes, its key, its text and, from format 3 on, its
+/// files, and then each history segment. Format 4 appends the values of the cells as a `VALUES_RECORD` holds them.
+/// Format 5 has the shape of 4, and the turn before it was cancelled.
+const CHECKPOINT_RECORD: u8 = 6
+const CHECKPOINT_VERSION: u8 = 5
+
+/// The frame type of one settled cell's writes, each a hand, a key and a JSON value as blobs.
+const VALUES_RECORD: u8 = 7
+
+/// The records since the last checkpoint reach this many bytes before the next, so a short session writes none.
+const CHECKPOINT_MIN_BYTES: u64 = 16_384
+
+/// What the host's answer to a store lets happen.
+enum Stored {
+    /// A record of the turn, which the journal core counts.
+    Turn
+    /// The result of nested call `op`, a record of the turn. Neither a hook nor the cell sees it before it is
+    /// durable (J4).
+    Nested { op: u64, ok: bool, text: Vec<u8> }
+    /// A record outside the turn. The end of request `ends` goes out once it is durable (J7).
+    Request { ends: Option<u32> }
+    /// The record of the running request's end, which goes out once it is durable.
+    RunEnd
+    /// The record itself, which the host borrows until it answers, since it holds all of history.
+    Checkpoint(Vec<u8>)
+}
+
+/// A store the host has yet to answer.
+struct Store { id: u64, what: Stored }
+
+/// The records of a session, and the turn in them.
+struct Journal {
+    state: core.journal.State
+    /// The records and payloads of the turn that a `resume` restarts, until the turn ends.
+    records: Vec<core.journal.Record> = []
+    payloads: Vec<Vec<u8>> = []
+    /// Oldest first, as the host answers them.
+    stores: Vec<Store> = []
+    /// The history segments before this index are in the journal.
+    mark: u64 = 0
+    /// A stored outcome for the next `poll`.
+    deferred: Option<Deferred> = .None
+    /// The last finished turn's end, which a resumed session may report.
+    last_end: Option<StoredEnd> = .None
+    /// The bytes appended since the last checkpoint.
+    bytes: u64 = 0
+}
+
+/// The nested calls of a turn that run at once.
+const MAX_NESTS: u16 = 32
+
+/// The most steps of one batch. A model call is a batch alone, so a host that allows no tool call needs one too.
+fn Limits.batch_width(l: Limits) -> u32 { std.num.clamp(l.tool_calls, 1, 65_535) }
+
+/// Forgets the log of a resumed turn that ended.
+fn Journal.forget_turn(mut j: Journal) {
+    if j.records.is_empty() { return }
+    j.records = []
+    j.payloads = []
+    j.state = core.journal.State.new(j.state.width, MAX_NESTS)
+}
+
+/// Whether the turn still appends to the journal.
+fn Engine.journaling(e: Engine) -> bool { e.set.journal && e.broken.is_none() && e.log.state.phase == .Running }
+
+/// A record's frame. A record of the turn fills it in when it is sent.
+fn open_frame(type: u8, code: u8) -> Vec<u8> {
+    let frame: Vec<u8> = Vec.filled(core.journal.FRAME_BYTES, 0)
+    frame[12] = type
+    frame[13] = code
+    frame
+}
+
+/// The empty payload of a record of the turn.
+fn new_record() -> Vec<u8> { open_frame(0, 0) }
+
+fn push_blob(mut out: Vec<u8>, bytes: [u8]) {
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+fn push_blobs(mut out: Vec<u8>, blobs: [Vec<u8>]) { for blob in blobs { push_blob(mut out, blob) } }
+
+/// Reads the payload of a record, whose bytes each call names. So the slices it returns outlive it.
+struct Reader { at: u64 = 0 }
+
+fn Reader.take(mut r: Reader, bytes: [u8], n: u64) -> [u8] from { bytes } fails { Error } {
+    if bytes.len() - r.at < n { fail Error.Corrupt }
+    let from = r.at
+    r.at += n
+    bytes[from..from + n]
+}
+
+fn Reader.u8(mut r: Reader, bytes: [u8]) -> u8 fails { Error } { r.take(bytes, 1)?[0] }
+fn Reader.u16(mut r: Reader, bytes: [u8]) -> u16 fails { Error } { std.bytes.load_u16_le(r.take(bytes, 2)?, 0) }
+fn Reader.u32(mut r: Reader, bytes: [u8]) -> u32 fails { Error } { std.bytes.load_u32_le(r.take(bytes, 4)?, 0) }
+fn Reader.u64(mut r: Reader, bytes: [u8]) -> u64 fails { Error } { std.bytes.load_u64_le(r.take(bytes, 8)?, 0) }
+
+fn Reader.blob(mut r: Reader, bytes: [u8]) -> [u8] from { bytes } fails { Error } {
+    let n = r.u32(bytes)?
+    r.take(bytes, n.to_u64())?
+}
+
+fn Reader.at_end(r: Reader, bytes: [u8]) -> bool { r.at == bytes.len() }
+
+/// What names a request in a record: its id, the hand it runs on, and the host's metadata. A request that waits
+/// binds the host's resource id in `scope`, and a turn's first intent the workspace and tools it ran with.
+struct Key { id: [u8], hand: [u8] = b"", scope: [u8] = b"", meta: [u8] = b"" }
+
+/// Writes the blobs of a key. A reader of an older format takes the first as the id, and refuses an empty one, so
+/// the empty blobs before a hand, a scope or metadata keep it from reading a key it does not know.
+fn push_key(mut out: Vec<u8>, key: Key) {
+    assert !key.id.is_empty()
+    assert key.meta.len() <= MAX_META
+    if !key.meta.is_empty() {
+        for _ in 0..3 { push_blob(mut out, b"") }
+        push_blob(mut out, key.meta)
+        push_blob(mut out, key.scope)
+        push_blob(mut out, key.hand)
+    } else if !key.scope.is_empty() {
+        for _ in 0..2 { push_blob(mut out, b"") }
+        push_blob(mut out, key.scope)
+        push_blob(mut out, key.hand)
+    } else if !key.hand.is_empty() {
+        push_blob(mut out, b"")
+        push_blob(mut out, key.hand)
+    }
+    push_blob(mut out, key.id)
+}
+
+fn read_key(mut r: Reader, bytes: [u8]) -> Key from { bytes } fails { Error } {
+    let first = r.blob(bytes)?
+    if !first.is_empty() { return Key { id: first } }
+    let hand = r.blob(bytes)?
+    let scope: [u8] = b""
+    let meta: [u8] = b""
+    if hand.is_empty() {
+        scope = r.blob(bytes)?
+        if scope.is_empty() {
+            meta = r.blob(bytes)?
+            if meta.is_empty() || meta.len() > MAX_META || meta[0] != '{' { fail Error.Corrupt }
+            scope = r.blob(bytes)?
+        }
+        hand = r.blob(bytes)?
+    }
+    let id = r.blob(bytes)?
+    if id.is_empty() || !std.bytes.is_valid_utf8(hand) { fail Error.Corrupt }
+    Key { id, hand, scope, meta }
+}
+
+/// A tool result: 0 when the call was ok, else 1, and its text.
+fn push_tool_result(mut out: Vec<u8>, ok: bool, text: [u8]) {
+    out.push(if ok { 0 } else { 1 })
+    out.push_bytes(text)
+}
+
+/// The codes of stop reasons in a stored reply.
+fn stop_code(reason: core.protocol.StopReason) -> u8 {
+    match reason {
+        .Stop => 0,
+        .ToolCalls => 1,
+        .Length => 2,
+        .ContentFilter => 3,
+        .Pause => 4,
+        .Other => 5,
+    }
+}
+
+const STOPS: [core.protocol.StopReason; 6] = [.Stop, .ToolCalls, .Length, .ContentFilter, .Pause, .Other]
+
+/// A model call's reply: 1, the stop reason, the usage (input, output, cache read and cache write), the provider's
+/// own reason, and the reply. A resumed turn's compaction checks need the cache tokens, which the estimate counts.
+fn push_reply(mut out: Vec<u8>, r: reply.Reply, reason: core.protocol.StopReason, raw: [u8], usage: core.protocol.Usage) {
+    out.push(1)
+    out.push(stop_code(reason))
+    for n in [usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens] { out.push_u64_le(n) }
+    push_blob(mut out, raw)
+    r.push_stored(mut out)
+}
+
+struct StoredReply { reason: core.protocol.StopReason, raw: Vec<u8>, usage: core.protocol.Usage }
+
+/// Reads what `push_reply` wrote after its first byte. The reply itself goes into `into`.
+fn read_reply(mut into: reply.Reply, bytes: [u8]) -> StoredReply fails { Error } {
+    let r = Reader { at: 1 }
+    let code = r.u8(bytes)?
+    if code.to_u64() >= STOPS.len() { fail Error.Corrupt }
+    let usage = core.protocol.Usage {
+        input_tokens: r.u64(bytes)?,
+        output_tokens: r.u64(bytes)?,
+        cache_read_tokens: r.u64(bytes)?,
+        cache_write_tokens: r.u64(bytes)?,
+    }
+    let raw = r.blob(bytes)?.to_vec()
+    if (try into.read_stored(bytes[r.at..])).is_err() { fail Error.Corrupt }
+    StoredReply { reason: STOPS[code.to_u64()], raw, usage }
+}
+
+/// A summary's result: 1, or 3 for one that does not shrink history (C19), the cut u32, the usage (input, cache
+/// read, cache write and output), and then 0 for a summary of the harness's prompt, or 2, the length u16 and the
+/// bytes of the model that owns a provider's block (C18). A 1 in place of the 2 is a block whose model is not
+/// recorded, as of a journal before C18 or of a name too long for its length. The history message ends it.
+fn Engine.push_summary_result(e: Engine, mut out: Vec<u8>, s: Summarizing, message: [u8], shrinks: bool) {
+    out.push(if shrinks { 1 } else { 3 })
+    out.push_u32_le(s.cut)
+    for n in [s.usage.input, s.usage.cache_read, s.usage.cache_write, s.usage.output] { out.push_u64_le(n) }
+    let named = s.server && e.set.model.len() <= 65_535
+    out.push(if named { 2 } else if s.server { 1 } else { 0 })
+    if named {
+        out.push_u16_le(e.set.model.len().to_u16())
+        out.push_bytes(e.set.model)
+    }
+    out.push_bytes(message)
+}
+
+struct StoredSummary {
+    cut: u32
+    usage: core.price.Usage
+    server: bool
+    /// The model of a provider's block, or empty.
+    writer: [u8]
+    message: [u8]
+}
+
+/// Reads what `push_summary_result` wrote.
+fn read_summary(bytes: [u8]) -> StoredSummary from { bytes } fails { Error } {
+    let r = Reader { at: 1 }
+    let cut = r.u32(bytes)?
+    let usage = core.price.Usage {
+        input: r.u64(bytes)?,
+        cache_read: r.u64(bytes)?,
+        cache_write: r.u64(bytes)?,
+        output: r.u64(bytes)?,
+    }
+    let server = r.u8(bytes)?
+    if server > 2 { fail Error.Corrupt }
+    let writer: [u8] = b""
+    if server == 2 {
+        let n = r.u16(bytes)?
+        if n == 0 { fail Error.Corrupt }
+        writer = r.take(bytes, n.to_u64())?
+    }
+    // C1: a summary replaces at least one segment, and its message is never empty.
+    if cut == 0 || r.at_end(bytes) { fail Error.Corrupt }
+    StoredSummary { cut, usage, server: server != 0, writer, message: bytes[r.at..] }
+}
+
+/// Sends a record as a `store` operation, whose `stream` names the nested call it ends. Returns its id.
+fn Engine.append(mut e: Engine, move frame: Vec<u8>, move what: Stored) -> u64 {
+    e.log.bytes = e.log.bytes.saturating_add(frame.len())
+    let stream = match what {
+        .Nested { op, .. } => op,
+        _ => 0,
+    }
+    let op = Op { kind: .Store, stream }
+    if what is .Checkpoint(_) {
+        let id = e.out.place(op, .Checkpoint)
+        e.log.stores.push(Store { id, what: .Checkpoint(move frame) })
+        return id
+    }
+    let id = e.out.op(op, frame)
+    e.log.stores.push(Store { id, what: move what })
+    id
+}
+
+/// Sends a record of the turn.
+fn Engine.store(mut e: Engine, record: core.journal.Record, move frame: Vec<u8>) {
+    record.write(mut frame)
+    let _ = e.append(move frame, .Turn)
+}
+
+/// Step `k` has its result, whose payload `frame` holds. It is stored with the next record.
+fn Engine.store_result(mut e: Engine, k: u32, move frame: Vec<u8>) {
+    match core.journal.step(mut e.log.state, .Result { step: k }) {
+        .Append(record) => e.store(record, move frame),
+        _ => assert false,
+    }
+}
+
+/// Starts the turn's journal: an empty one, or the stored log folded. J10: a cell that a crash cut off is gone, so
+/// each nested call it left without an outcome ends interrupted before any step begins, and a later `wait` on it
+/// reads that it was lost.
+fn Engine.open_journal(mut e: Engine, resumed: bool) {
+    e.cells.nested = Vec.filled(MAX_NESTS.to_u64(), NestOp {})
+    e.cells.stored_bytes = 0
+    let width = e.limits.batch_width()
+    if !resumed {
+        e.log.state = core.journal.State.new(width, MAX_NESTS)
+        return
+    }
+    match try core.journal.fold(e.log.records, width, MAX_NESTS) {
+        .Ok(state) => e.log.state = move state,
+        // `restore` folded it before.
+        .Err(_) => assert false,
+    }
+    if SERVES_CELLS { e.recover_cells() }
+    if e.run.crashed_out && !e.stopped { e.store_cancel() }
+}
+
+/// A resumed turn's log holds records of a step not begun yet, or a cancel before that step.
+fn Engine.replaying(e: Engine) -> bool { e.log_goes_on(true) }
+
+/// Whether the log holds a step not begun yet, or with `or_cancel` a cancel before it. Batches are stored in order, so
+/// only the last one's records can name such a step. They interleave, since parallel calls end in any order. A
+/// cancelling record names the step that comes next (J12).
+fn Engine.log_goes_on(e: Engine, or_cancel: bool) -> bool {
+    let last: Option<u32> = .None
+    let i = e.log.state.log.len()
+    while i > 0 {
+        i -= 1
+        let r = e.log.state.log[i]
+        // A nested call's records name an earlier step, the one that started its cell.
+        if r.kind == .Nested { continue }
+        if r.tag == .Cancelling {
+            if or_cancel && r.step >= e.log.state.step { return true }
+            continue
+        }
+        if r.step >= e.log.state.step { return true }
+        let first = r.step - r.offset.to_u32()
+        if last is .Some(batch) && batch != first { return false }
+        last = .Some(first)
+    }
+    false
+}
+
+/// The index in the resumed log of the first record of the step that comes next.
+fn Journal.next_record(j: Journal) -> Option<u64> { j.records.find_index({ r => r.step == j.state.step && r.kind != .Nested && r.tag != .Cancelling }) }
+
+/// Makes the cancelling record of the running turn, unless the turn has one.
+fn Engine.store_cancel(mut e: Engine) {
+    assert e.log.state.phase == .Running
+    assert e.log.state.made > 0
+    let .Append(made) = core.journal.step(mut e.log.state, .Cancel) else { return }
+    let record = made
+    // J12: a restart reads the decision here, and no fold reads this record's input.
+    record.input = if e.cancel_note { 0 } else { 1 }
+    let frame = new_record()
+    // The denials of the last batch that no intent holds, since a restart from this record asks no one again. A round
+    // that brought the structured output has no model call after it, so its denials are also due while the turn holds or
+    // its Stop hooks answer.
+    let n = e.reply.calls.len()
+    let due = e.phase == .Tools || e.phase == .Holding || e.phase == .Hooking
+    if due && e.unstored_denial(n) {
+        frame.push(0)
+        e.push_denials(mut frame, n)
+    }
+    e.store(record, move frame)
+    e.run.cancel_mark = .Some(e.log.state.made)
+}
+
+/// Whether the records of a cancelled turn say that the next prompt names the cancel.
+fn is_noted(records: [core.journal.Record]) -> bool {
+    for r in records { if r.tag == .Cancelling { return r.input == 0 } }
+    true
+}
+
+/// A run that fails while its log holds steps it has not begun leaves them. A failure in the last tool batch gives the
+/// batch's other steps their outcomes, and its finished record follows them (J7). A failure before a later model call has
+/// no history for that call, so the log stays as it is for a process that can replay it, and this engine takes no more
+/// turns.
+fn Engine.leave_log(mut e: Engine) {
+    if !e.journaling() || e.log.state.replayed() { return }
+    if e.later_call() {
+        e.broken = .Some(b"the interrupted turn ended before its stored steps replayed. Open the session again to go on")
+        return
+    }
+    let _ = core.journal.step(mut e.log.state, .Skip)
+}
+
+/// Stores the end of the running request, which waited and ends before its turn stores a record, as a dequeued
+/// request's. So a restart runs it no more, and knows why when it failed. With `alone` the run's end goes out once the
+/// record is durable. Otherwise the turn's finished record follows it and carries the end.
+fn Engine.store_run_end(mut e: Engine, end: End, alone: bool) {
+    let at = e.queue.running.to_u64()
+    assert e.requests[at].state == .Started
+    assert e.requests[at].announced
+    let failure: [u8] = match end {
+        .Failed { message, .. } => message,
+        _ => b"",
+    }
+    let frame = open_frame(REQUEST_RECORD, if failure.is_empty() { 1 } else { 3 })
+    push_key(mut frame, Key { id: e.requests[at].id, hand: e.requests[at].hand })
+    push_blob(mut frame, e.requests[at].text)
+    // A failed request's record always has files, since its reason follows them.
+    if !e.requests[at].files.is_empty() || !failure.is_empty() { push_blob(mut frame, e.requests[at].files) }
+    if !failure.is_empty() { push_blob(mut frame, failure) }
+    let _ = e.append(move frame, if alone { .RunEnd } else { .Request { ends: .None } })
+}
+
+/// Gives every step that acts the outcome the run has, then appends the finished record once every step has one. A step
+/// whose intent is not stored yet gets its outcome from `on_stored`, since an outcome follows its intent (J3).
+fn Engine.abandon_acting(mut e: Engine) {
+    for k in e.log.state.batch..e.log.state.step {
+        if e.log.state.slots[(k - e.log.state.batch).to_u64()].phase != .Act { continue }
+        e.abandon(k)
+        if e.phase != .Closing { return }
+    }
+    if e.log.state.may_finish() { e.close_journal() }
+}
+
+/// The outcome of step `k`, which acts, when the run ended: no reply, or the interrupted text.
+fn Engine.abandon(mut e: Engine, k: u32) {
+    let frame = new_record()
+    if e.log.state.slots[(k - e.log.state.batch).to_u64()].kind.is_call() {
+        frame.push(0)
+    } else {
+        push_tool_result(mut frame, false, INTERRUPTED)
+    }
+    e.store_result(k, move frame)
+}
+
+/// Appends the finished record, with the history segments added since the last record. Its input holds how the run failed,
+/// which its replies do not always show (J15), and no fold reads it.
+fn Engine.close_journal(mut e: Engine) {
+    let .Append(made) = core.journal.step(mut e.log.state, .Finish) else {
+        assert false
+        return
+    }
+    let record = made
+    record.input = match e.run.ending {
+        .Some(end) => Failure.of(end).code(),
+        .None => 0,
+    }
+    let frame = new_record()
+    push_blobs(mut frame, e.history[e.log.mark..])
+    e.store(record, move frame)
+    e.log.mark = e.history.len()
+}
+
+/// J1: stores a checkpoint, the session as every earlier record left it, once the records since the last one outweigh it. A
+/// host may then drop the records before it, and a resume reads only the checkpoint and what follows it. It goes out between
+/// turns, when the journal holds no open one. With `forgot` the engine just forgot old request ids, and the checkpoint goes
+/// out whatever its size, so no stored one holds an id that a later request may take again.
+fn Engine.checkpoint(mut e: Engine, forgot: bool) {
+    if !e.set.journal || e.broken.is_some() { return }
+    let size = e.checkpoint_size()
+    if !forgot && e.log.bytes < std.num.max(size, CHECKPOINT_MIN_BYTES) { return }
+    e.write_checkpoint(size)
+    e.log.bytes = 0
+}
+
+/// A bound on a checkpoint's bytes.
+fn Engine.checkpoint_size(e: Engine) -> u64 {
+    let size = 64 + e.comp.block_model.len()
+    for segment in e.history { size += 4 + segment.len() }
+    for s in e.cells.live.stored { size += 12 + s.hand.len() + s.key.len() + s.value.len() }
+    for r in e.requests {
+        size += 22 + r.id.len() + r.text.len() + r.files.len()
+        if !r.meta.is_empty() { size += 24 + r.meta.len() }
+        if !r.hand.is_empty() { size += 8 + r.hand.len() }
+        if r.state == .Queued && !e.set.resource_id.is_empty() { size += 16 + e.set.resource_id.len() }
+    }
+    size
+}
+
+fn Engine.write_checkpoint(mut e: Engine, size: u64) {
+    // The oldest format that can hold the session, so an older engine reads it where it can.
+    let values = !e.cells.live.stored.is_empty()
+    let files = e.interrupted || values || e.requests.any({ r => !r.files.is_empty() })
+    let version: u8 = if e.interrupted { CHECKPOINT_VERSION } else if values { 4 } else if files { 3 } else { 2 }
+    // `size` bounds the record, so it is written without a copy of history.
+    let frame: Vec<u8> = Vec.with_capacity(core.journal.FRAME_BYTES + size)
+    frame.resize_u8(core.journal.FRAME_BYTES, 0)
+    frame[12] = CHECKPOINT_RECORD
+    frame[13] = version
+    frame.push_u32_le(31)
+    frame.push_u64_le(e.comp.dropped.to_u64())
+    frame.push_u32_le(e.prompts)
+    frame.push(if e.comp.compacted { 1 } else { 0 })
+    frame.push(if e.comp.state.summary { 1 } else { 0 })
+    frame.push_u64_le(e.comp.state.estimate)
+    frame.push_u32_le(e.requests.len().to_u32())
+    frame.push_u32_le(e.history.len().to_u32())
+    frame.push(e.set.harness.code())
+    push_blob(mut frame, e.comp.block_model)
+    for r in e.requests {
+        frame.push_u32_le(10)
+        frame.push(r.state.code())
+        frame.push(if r.announced { 1 } else { 0 })
+        frame.push_u64_le(r.digest)
+        let waits = r.state == .Queued
+        push_key(mut frame, Key {
+            id: r.id,
+            hand: r.hand,
+            scope: if waits { e.set.resource_id } else { b"" },
+            meta: if waits { r.meta } else { b"" },
+        })
+        push_blob(mut frame, r.text)
+        if files { push_blob(mut frame, r.files) }
+    }
+    push_blobs(mut frame, e.history)
+    push_values(mut frame, e.cells.live.stored)
+    assert frame.len() <= core.journal.FRAME_BYTES + size
+    let _ = e.append(move frame, .Checkpoint([]))
+    // The checkpoint holds requests in send order. A queue that a move reordered goes again after it, so a restart reads the
+    // moved order (J16).
+    for i in 1..e.queue.queue.len() {
+        if e.queue.queue[i] < e.queue.queue[i - 1] {
+            e.store_queue()
+            return
+        }
+    }
+}
+
+const STANDINGS: [Standing; 4] = [.Queued, .Started, .Steered, .Dequeued]
+
+fn Standing.code(s: Standing) -> u8 {
+    match s {
+        .Queued => 0,
+        .Started => 1,
+        .Steered => 2,
+        .Dequeued => 3,
+    }
+}
+
+/// The harness's number in a checkpoint.
+fn Harness.code(h: Harness) -> u8 {
+    match h {
+        .Claude => 0,
+        .Plain => 1,
+        .Codex => 2,
+        .Generic => 3,
+        .Grok => 4,
+        .Gemini => 5,
+    }
+}
+
+fn push_values(mut out: Vec<u8>, entries: [cells.Stored]) {
+    for s in entries {
+        push_blob(mut out, s.hand)
+        push_blob(mut out, s.key)
+        push_blob(mut out, s.value)
+    }
+}
+
+/// The host answered the oldest store.
+fn Engine.on_stored(mut e: Engine, status: u32, bytes: [u8]) {
+    let .Ok(done) = try e.log.stores.remove(0) else { return }
+    if status != 0 {
+        e.store_failed(bytes)
+        return
+    }
+    match done.what {
+        .Turn | .Nested { .. } => {},
+        .RunEnd => {
+            e.report_ending(false)
+            return
+        },
+        .Request { ends } => {
+            if ends is .Some(known) { e.report_end(known) }
+            e.stop_if_done()
+            return
+        },
+        .Checkpoint(_) => {
+            e.stop_if_done()
+            return
+        },
+    }
+    // A turn that ended without its finished record, and left its log to another process, took its journal with it. Its
+    // cancelling record may still have been on its way.
+    if e.broken.is_some() { return }
+    let plan = core.journal.step(mut e.log.state, .Stored)
+    if SERVES_CELLS && e.phase != .Closing && done.what is .Nested { op, ok, text } {
+        e.answer_nested(op, if ok { 0 } else { 1 }, text)
+    }
+    if e.phase != .Closing {
+        e.carry_journal(plan)
+        // One acknowledgement can let a model call sent again and a thawed cell's nested call act together, so each goes out
+        // (J10).
+        while !(plan is .None) && !e.stopped && e.phase != .Closing {
+            plan = core.journal.step(mut e.log.state, .Pump)
+            e.carry_journal(plan)
+        }
+        return
+    }
+    if e.run.cancel_mark is .Some(mark) {
+        if e.log.state.stored < mark { return }
+        // J12: the cancelling record is stored, so the cancel holds, and its outcomes follow.
+        e.run.cancel_mark = .None
+        e.abandon_acting()
+        return
+    }
+    match plan {
+        .None => {},
+        // A step's intent is stored: its outcome follows, and the finished record once every step of the batch has one.
+        .Run { step } => {
+            e.abandon(step)
+            if e.phase == .Closing && e.log.state.may_finish() { e.close_journal() }
+        },
+        .End => {
+            let _ = core.journal.step(mut e.log.state, .Ended)
+            e.report_ending(true)
+        },
+        _ => assert false,
+    }
+}
+
+/// The run's end is durable, so it goes out, and the run is over. `finished` says its turn has a finished record.
+fn Engine.report_ending(mut e: Engine, finished: bool) {
+    let .Some(end) = std.mem.take(mut e.run.ending) else {
+        assert false
+        return
+    }
+    e.report(end)
+    e.release(end.outcome(), finished)
+}
+
+/// Carries out a journal plan while the run goes on.
+fn Engine.carry_journal(mut e: Engine, plan: core.journal.Plan) {
+    // J10: cells that a crash cut off thaw at the first step past the stored ones, so a stored result that took a cell's end
+    // is read first.
+    if SERVES_CELLS && !e.cells.thaws.is_empty() && !(plan is .None) && !(plan is .Replay { .. }) {
+        e.thaw_cells()
+        if e.stopped { return }
+    }
+    match plan {
+        .None => {},
+        // Only a step's begin appends here: its intent.
+        .Append(record) => e.store_intent(record),
+        // J3: a call runs once its own intent is stored.
+        .Run { step } => if e.phase == .Tools {
+            e.dispatch(e.call_of_step(step), .Tool)
+        } else if e.yield_asked {
+            e.yield_at(step)
+        } else if !e.log.records.is_empty() && e.set.code_mode {
+            e.log.deferred = .Some(.ResumeFetch)
+        } else {
+            e.first_attempt()
+        },
+        .RunNested { slot } => e.run_nest(slot.to_u64()),
+        // J5: the step does not act.
+        .Replay { record, at } => e.log.deferred = .Some(match record.kind {
+            .Model => .Model { at },
+            .Compact => .Compact { at },
+            .External | .Safe | .Nested => {
+                let index = e.call_of_step(record.step).to_u16()
+                if record.tag == .Interrupted { .Interrupted { index } } else { .Tool { index, at } }
+            },
+        }),
+        // J4: a tool call that a crash cut off ends interrupted and never runs, each call of a batch with its own record.
+        .Interrupted(record) => {
+            e.store(record, new_record())
+            e.log.deferred = .Some(.Interrupted { index: e.call_of_step(record.step).to_u16() })
+        },
+        // J6: the turn fails, and the log keeps it open, so nothing more is appended.
+        .Refuse => {
+            let text = std.bytes.of_str("the journal recorded step ${e.log.state.step} of this turn for other input")
+            e.broken = .Some(text.clone())
+            e.fail(text)
+        },
+        // J12: the resumed turn was cancelled before this step, so it ends cancelled.
+        .Cancel => e.cancel(),
+        .End | .Yielded => assert false,
+    }
+}
+
+/// Stores the intent of a step that began. A model call's holds the history segments no record holds yet, and the turn's first
+/// one the request, which a resume starts again. A tool call's holds what a restart cannot learn again.
+fn Engine.store_intent(mut e: Engine, record: core.journal.Record) {
+    assert record.tag == .Intent
+    let frame = new_record()
+    if record.kind.is_call() {
+        if record.step == 0 { e.push_request_head(mut frame) }
+        push_blobs(mut frame, e.history[e.log.mark..])
+        e.log.mark = e.history.len()
+    } else if e.phase == .Tools {
+        e.push_verdicts(mut frame, e.call_of_step(record.step))
+    }
+    e.store(record, move frame)
+}
+
+/// The key and the text of the running request. A manual compaction has no text.
+fn Engine.push_request_head(e: Engine, mut out: Vec<u8>) {
+    if e.comp.manual {
+        push_key(mut out, Key { id: e.run.id })
+        push_blob(mut out, b"")
+        return
+    }
+    let r = e.requests[e.queue.running.to_u64()]
+    push_key(mut out, Key { id: r.id, hand: r.hand, scope: e.hand.scope, meta: r.meta })
+    push_blob(mut out, r.text)
+}
+
+/// Model call `k` may act, and the host asked for a yield: the turn stops here if this is a safe point (J11, L11), and the call
+/// goes out otherwise. Both cores must take the yield, and each changes when it does, so the turn decides on a copy first. A
+/// compaction's reply may come before the turn's first call.
+fn Engine.yield_at(mut e: Engine, k: u32) {
+    let turn = e.run.turn
+    if !(core.turn.step(mut turn, .Yield) is .Yielded) || !(core.journal.step(mut e.log.state, .Yield { step: k, quiet: e.is_quiet() }) is .Yielded) {
+        e.first_attempt()
+        return
+    }
+    e.run.turn = turn
+    e.out.event(e.run.id, .RunYielded { call_index: e.run.call_index })
+    e.close_stream()
+    e.run.waiting = 0
+    e.stop_yielded()
+}
+
+/// Whether a stop would lose nothing: no live cell, and no unread steer, notice, or request record not yet stored.
+fn Engine.is_quiet(e: Engine) -> bool {
+    for s in e.log.stores { if !(s.what is .Turn) && !(s.what is .Nested { .. }) { return false } }
+    if !e.notices.is_empty() || !e.queue.steers.is_empty() { return false }
+    for slot in e.cells.live.state.slots { if slot.id != 0 { return false } }
+    true
+}
+
+/// After a `yield`, stops the engine once no run is open and every record is stored.
+fn Engine.stop_if_done(mut e: Engine) {
+    if !e.yield_asked || e.phase != .Idle || e.comp.manual || !e.log.stores.is_empty() { return }
+    e.stop_yielded()
+}
+
+fn Engine.stop_yielded(mut e: Engine) {
+    assert e.log.stores.is_empty()
+    e.yielded = true
+    e.stopped = true
+}
+
+/// A store failed, and the engine stops. An end reported now would come again from the session resumed from the store, which
+/// holds no finished record for it, so the request would end twice.
+fn Engine.store_failed(mut e: Engine, reason: [u8]) {
+    let text: Vec<u8> = b"the journal store failed: "
+    text.push_bytes(core.text.floor_prefix(reason, 200))
+    e.broken = .Some(move text)
+    e.log.stores.clear()
+    e.run.ending = .None
+    e.run.cancel_mark = .None
+    e.stopped = true
+}
