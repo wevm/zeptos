@@ -23,6 +23,7 @@ const Vendors = struct {
         grok: bool = false,
         base_url_env: []const u8 = "",
         key_env: ?[]const []const u8 = null,
+        models: []const []const u8 = &.{},
     },
     skip: []const struct { id: []const u8, needs: []const u8 },
 };
@@ -40,6 +41,8 @@ const Listed = struct {
     price: []const u8 = "",
     /// The list leaves out a provider that `vendors.zon` names.
     short: bool = false,
+    /// The list has a row of its own for each model that `vendors.zon` adds.
+    caught_up: bool = false,
 };
 
 /// Dollars for a million tokens, where a tier holds from `size` input tokens.
@@ -114,6 +117,11 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
         .{
             .name = "a model that a subscription pays for",
             .listed = .{ .cost = .{ .input = 0, .output = 0 } },
+            .refusal = null,
+        },
+        .{
+            .name = "a list that caught up with the models vendors.zon adds",
+            .listed = .{ .caught_up = true },
             .refusal = null,
         },
         .{
@@ -201,10 +209,23 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
             std.mem.find(u8, result.stderr, refusal) != null else result.term.success() and
             std.mem.find(u8, written, line) != null and
             std.mem.find(u8, written, model) != null and
-            std.mem.find(u8, written, interactions) != null;
+            std.mem.find(u8, written, interactions) != null and
+            try addsModels(arena, written, case.listed.caught_up);
         failures += expect(ok, case.name, result.stderr);
     }
     return failures;
+}
+
+/// Whether `written` holds each model that `vendors.zon` adds once: its line there, or the list's
+/// own row once the list has one.
+fn addsModels(arena: Allocator, written: []const u8, caught_up: bool) !bool {
+    for (vendors.own) |own| for (own.models) |line| {
+        const id = line[0..std.mem.findScalar(u8, line, ' ').?];
+        const row = if (caught_up) try arena.print("{s} 200000", .{id}) else line;
+        if (std.mem.find(u8, written, try arena.print("\\\\{s}\n", .{row})) == null) return false;
+        if (std.mem.count(u8, written, try arena.print("\\\\{s} ", .{id})) != 1) return false;
+    };
+    return true;
 }
 
 /// A list with `listed` as `acme`, and a provider for each row of `vendors.zon`.
@@ -225,19 +246,32 @@ fn listOf(arena: Allocator, listed: Listed) ![]const u8 {
             .cost = listed.cost,
         } },
     });
-    for (vendors.own) |own| try writeVendor(&json, own.id);
-    for (vendors.skip[@intFromBool(listed.short)..]) |skip| try writeVendor(&json, skip.id);
+    for (vendors.own) |own| try writeVendor(arena, &json, own.id, if (listed.caught_up) own.models else &.{});
+    for (vendors.skip[@intFromBool(listed.short)..]) |skip| try writeVendor(arena, &json, skip.id, &.{});
     try json.endObject();
     return out.written();
 }
 
-fn writeVendor(json: *std.json.Stringify, id: []const u8) !void {
+/// A provider with a row of 200,000 tokens for the model of each of `lines`.
+fn writeVendor(
+    arena: Allocator,
+    json: *std.json.Stringify,
+    id: []const u8,
+    lines: []const []const u8,
+) !void {
+    const Model = struct { id: []const u8, limit: struct { context: u32 = 200_000 } = .{} };
+    var models: std.json.ArrayHashMap(Model) = .{};
+    for (lines) |line| {
+        const name = line[0..std.mem.findScalar(u8, line, ' ').?];
+        try models.map.put(arena, name, .{ .id = name });
+    }
     try json.objectField(id);
     try json.write(.{
         .id = id,
         .name = id,
-        .npm = "@ai-sdk/openai-compatible",
+        .npm = "@ai-sdk/vendor",
         .api = "https://api.vendor.example/v1",
+        .models = models,
     });
 }
 

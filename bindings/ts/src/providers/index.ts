@@ -22262,6 +22262,7 @@ export const xai: Provider.Definition<
   | 'grok-4.5'
   | 'grok-4.6'
   | 'grok-4.7'
+  | 'grok-5-beta'
  > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://api.x.ai/v1',
   endpoints: {
@@ -22277,6 +22278,7 @@ grok-4.3 1000000 1.25/2.5/0.2>200000:2.5/5/0.4
 grok-4.5 500000 2/6/0.3>200000:4/12/0.6
 grok-4.6 500000 2/6/0.5>200000:4/12/1
 grok-4.7 500000 2/6/0.5>200000:4/12/1
+grok-5-beta 576000 2/6/0.2>255999:4/12/0.4
 `,
   protocol: 'openai-responses',
   responsesHarness: 'grok',

@@ -72,6 +72,8 @@ const Own = struct {
     grok: bool = false,
     base_url_env: []const u8 = "",
     key_env: ?[]const []const u8 = null,
+    /// Models the list leaves out, as lines of `Definition.model_lines`.
+    models: []const []const u8 = &.{},
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -250,6 +252,13 @@ fn define(
             .price = if (m.cost) |cost| try priceOf(arena, cost) else "",
         });
     }
+    if (own) |o| for (o.models) |line| {
+        const added = catalog.readModel(line) orelse return error.InvalidModel;
+        if (core.price.Price.parse(added.price) == null) return error.InvalidModel;
+        for (listed.models.map.values()) |m| {
+            if (std.mem.eql(u8, m.id, added.id)) break;
+        } else try models.append(arena, added);
+    };
     std.mem.sort(catalog.Model, models.items, {}, struct {
         fn before(_: void, a: catalog.Model, b: catalog.Model) bool {
             return std.mem.lessThan(u8, a.id, b.id);

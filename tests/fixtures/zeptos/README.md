@@ -274,6 +274,7 @@ The `generic-` scripts follow the chunk shapes of the OpenAI Chat Completions st
 - `generic-cached.json`: a Chat Completions `exec_command` call `echo two` that reports 100,000 prompt tokens, 90,000 of them cached, then `Done.`.
 - `generic-float-limit.json`: an `exec_command` call `seq 1 200` with `yield_time_ms` 10000.0 and `max_output_tokens` 50.0, the form in which `grok-4.7` wrote `yield_time_ms` on 2026-12-29, then `Done.`. Built in Python from hand-written calls.
 - `generic-reasoning-apart.json`: a reply recorded from `api.x.ai` on 2026-12-29 to `What is 17*23? Number only.` on `grok-4.7` at effort `max`. Its usage counts 1 completion token and 73 reasoning tokens apart, and `total_tokens` holds both.
+- `grok-5.json`: the streams of `grok-compact.json` on `grok-5-beta`, hand-written, with input tokens on both sides of the 256,000 where its long-context price starts and of 80% of its 576,000-token window. No request reached xAI.
 - `cost.json`: a Chat Completions `exec_command` call of 900 prompt tokens, 500 of them cached, and 50 out, then replies of 1,500 prompt tokens with 1,000 cached and 20 out, of 800 and 10, and of 500 and 10.
 - `cost-cached.json`: a Messages reply of 100 tokens in, 2,000 read from the cache, 300 written to it, and 10 out.
 - `generic-compact.json`: Chat Completions `exec_command` calls `seq 1 6000` and `echo two`, the second reporting 170,000 prompt tokens, then the generic harness's compaction notes, smaller than the first round they replace (C19), then `Done.` twice.

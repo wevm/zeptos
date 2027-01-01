@@ -12140,6 +12140,7 @@ public func xai(_ options: Provider.Options = .init()) -> Provider {
         grok-4.5 500000 2/6/0.3>200000:4/12/0.6
         grok-4.6 500000 2/6/0.5>200000:4/12/1
         grok-4.7 500000 2/6/0.5>200000:4/12/1
+        grok-5-beta 576000 2/6/0.2>255999:4/12/0.4
         """))(options)
 }
 

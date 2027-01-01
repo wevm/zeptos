@@ -5,6 +5,8 @@
 // `responses_url` adds the Responses API of a provider whose models stay on Chat Completions, for a
 // session that names the `codex` harness. `src/core/harness/codex` knows its models.
 // `.grok` marks a provider whose models run over Responses on the grok harness, not Codex CLI's.
+// `.models` holds models the list leaves out, one line each as `Definition.model_lines` has them. The
+// list's own row for a model replaces the line here.
 // `skip` names each provider that a base URL and a key do not reach, and what it needs.
 .{
     .own = .{
@@ -59,6 +61,10 @@
             .base_url = "https://api.x.ai/v1",
             .chat_url = "https://api.x.ai/v1",
             .grok = true,
+            // https://docs.grok.com/developers/grok-5-beta.md, read on 2027-01-01. The list prices, which
+            // xAI halves during the beta. Long context starts at 256,000 tokens, and a tier holds
+            // above its number.
+            .models = .{"grok-5-beta 576000 2/6/0.2>255999:4/12/0.4"},
         },
     },
     .skip = .{
