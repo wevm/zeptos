@@ -65,6 +65,6 @@ void zeptos_blood_mark(uint64_t reply, uint32_t kind, uint32_t value, uint32_t e
 struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box) {
   if (box == 0) return NULL;
   struct zeptos_blood_handle *h = zeptos_blood_take(sizeof *h);
-  if (h != NULL) h->box = box;
+  if (h != NULL) *h = (struct zeptos_blood_handle){.box = box};
   return h;
 }

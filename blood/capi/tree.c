@@ -63,7 +63,6 @@ extern void HOST(zt_host_save)(uintptr_t tree, const uint8_t *row, uint32_t len)
 
 uint32_t zeptos_blood_tree_post(uint64_t host, uint32_t node) { return zt_host_post((uintptr_t)host, node); }
 void zeptos_blood_tree_kick(uint64_t host, uint32_t node) { zt_host_kick((uintptr_t)host, node); }
-void zeptos_blood_tree_stop(uint64_t host, uint32_t node) { zt_host_stop((uintptr_t)host, node); }
 void zeptos_blood_tree_save(uint64_t host, const uint8_t *row, size_t len) { zt_host_save((uintptr_t)host, row, (uint32_t)len); }
 
 uint64_t zeptos_blood_tree_open(uint32_t max_depth, uint32_t max_nodes, const uint8_t *policy, size_t policy_len, uint32_t flags, const uint8_t *labels, size_t labels_len);
@@ -79,7 +78,10 @@ uint32_t zeptos_blood_tree_settings(uint64_t reply, uint64_t raw, uint32_t node,
 uint32_t zeptos_blood_tree_restore(uint64_t raw, uint64_t host, const uint8_t *rows, size_t rows_len, const uint8_t *journals, size_t journals_len);
 uint32_t zeptos_blood_tree_retask(uint64_t raw, uint32_t node);
 void zeptos_blood_tree_resumed(uint64_t raw, uint64_t host, uint32_t node);
-uint32_t zeptos_blood_tree_close_node(uint64_t raw, uint64_t host, uint32_t node);
+uint32_t zeptos_blood_tree_close_node(uint64_t raw, uint32_t node);
+uint32_t zeptos_blood_tree_next_stop(uint64_t raw, uint64_t host);
+void zeptos_blood_tree_stopped(uint64_t raw, uint64_t host, uint32_t node);
+uint32_t zeptos_blood_tree_closed(uint64_t reply, uint64_t raw, uint32_t caller, const uint8_t *stopped, size_t len);
 uint32_t zeptos_blood_tree_submit(uint64_t raw, uint64_t host, uint32_t node, const uint8_t *prompt, size_t prompt_len, uint32_t steer, uint32_t named, const uint8_t *request, size_t request_len, const uint8_t *completion, size_t completion_len);
 uint32_t zeptos_blood_tree_withdraw(uint64_t raw, uint64_t host, uint32_t node, const uint8_t *request, size_t len);
 uint32_t zeptos_blood_tree_status(uint64_t raw, uint32_t node);
@@ -112,9 +114,63 @@ void EXPORT(zt_close)(zt_tree *t) {
   zeptos_blood_drop(t, sizeof *t);
 }
 
+// The nodes that a close stopped, as little-endian u32.
+struct nodes {
+  uint8_t *at;
+  size_t len;
+  size_t size;
+};
+
+static uint32_t add(struct nodes *nodes, uint32_t node) {
+  if (nodes->len == nodes->size) {
+    size_t size = nodes->size == 0 ? 64 : nodes->size * 2;
+    uint8_t *grown = zeptos_blood_take(size);
+    if (grown == NULL) return 0;
+    if (nodes->len > 0) memcpy(grown, nodes->at, nodes->len);
+    zeptos_blood_drop(nodes->at, nodes->size);
+    nodes->at = grown;
+    nodes->size = size;
+  }
+  for (int i = 0; i < 4; i++) nodes->at[nodes->len++] = (uint8_t)(node >> 8 * i);
+  return 1;
+}
+
+// Goes on with a close that Blood began. No call is open while the host stops a node, so a native host may
+// call the tree from `zt_host_stop`, or let another thread do so. Returns 0 when no memory is left.
+static uint32_t stop_all(zt_tree *t, struct nodes *stopped) {
+  uint32_t kept = 1;
+  for (;;) {
+    uint32_t node = zeptos_blood_tree_next_stop(t->box, HANDLE);
+    CHECK();
+    if (node == UINT32_MAX) return kept;
+    zt_host_stop((uintptr_t)t, node);
+    zeptos_blood_tree_stopped(t->box, HANDLE, node);
+    CHECK();
+    if (stopped != NULL) kept &= add(stopped, node);
+  }
+}
+
+// What Blood returns when nodes stop before the host gets an answer (tree.blood).
+#define CLOSES 2
+#define ABANDONED (-100)
+// What `zt_create_child` returns when the host can run no more sessions: -4 and the tag of a full table.
+#define FULL (-10)
+
+// Ends the tool call whose first half returned `done`.
+static uint32_t finish(struct zeptos_blood_result *r, zt_tree *t, uint32_t caller, uint32_t done) {
+  CHECK();
+  if (done != CLOSES) return done;
+  struct nodes stopped = {0};
+  done = stop_all(t, &stopped);
+  // A spawn that the host could not run has its answer already.
+  if (done != 0 && r->text == NULL) done = zeptos_blood_tree_closed(REPLY, t->box, caller, stopped.at, stopped.len);
+  zeptos_blood_drop(stopped.at, stopped.size);
+  return done;
+}
+
 zt_result *EXPORT(zt_call)(zt_tree *t, uint32_t caller, const uint8_t *name, uint32_t name_len, const uint8_t *input, uint32_t input_len, const uint8_t *model, uint32_t model_len, const uint8_t *effort, uint32_t effort_len, const uint8_t *random, const uint8_t *hand, uint32_t hand_len, const uint8_t *place, uint32_t place_len) {
   if (t == NULL || !given(name, name_len) || !given(input, input_len) || !given(model, model_len) || !given(effort, effort_len) || random == NULL || !given(hand, hand_len) || !given(place, place_len)) return NULL;
-  RESULT(zt_result, zeptos_blood_tree_call(REPLY, t->box, HANDLE, caller, name, name_len, input, input_len, model, model_len, effort, effort_len, random, 16, hand, hand_len, place, place_len));
+  RESULT(zt_result, finish(r, t, caller, zeptos_blood_tree_call(REPLY, t->box, HANDLE, caller, name, name_len, input, input_len, model, model_len, effort, effort_len, random, 16, hand, hand_len, place, place_len)));
 }
 
 int32_t EXPORT(zt_create_child)(zt_tree *t, uint32_t parent, const uint8_t *input, uint32_t input_len, const uint8_t *model, uint32_t model_len, const uint8_t *effort, uint32_t effort_len, const uint8_t *random, const uint8_t *hand, uint32_t hand_len) {
@@ -122,7 +178,9 @@ int32_t EXPORT(zt_create_child)(zt_tree *t, uint32_t parent, const uint8_t *inpu
   if (!given(input, input_len) || !given(model, model_len) || !given(effort, effort_len) || random == NULL || !given(hand, hand_len)) return -2;
   int32_t id = zeptos_blood_tree_create_child(t->box, HANDLE, parent, input, input_len, model, model_len, effort, effort_len, random, 16, hand, hand_len);
   CHECK();
-  return id;
+  if (id != ABANDONED) return id;
+  stop_all(t, NULL);
+  return FULL;
 }
 
 uint32_t EXPORT(zt_retain)(zt_tree *t, uint32_t node) {
@@ -181,8 +239,9 @@ void EXPORT(zt_resumed)(zt_tree *t, uint32_t node) {
 
 uint32_t EXPORT(zt_close_node)(zt_tree *t, uint32_t node) {
   if (t == NULL) return 1;
-  uint32_t code = zeptos_blood_tree_close_node(t->box, HANDLE, node);
+  uint32_t code = zeptos_blood_tree_close_node(t->box, node);
   CHECK();
+  if (code == 0) stop_all(t, NULL);
   return code;
 }
 
@@ -228,3 +287,37 @@ zt_result *EXPORT(zt_page)(zt_tree *t, uint32_t start, uint32_t limit, uint32_t 
 }
 
 zt_result *EXPORT(zt_snapshot)(zt_tree *t) { return zt_page(t, 0, UINT32_MAX, UINT32_MAX); }
+
+#if !defined(__wasm__)
+// What the Zig host needs beside the calls above (bindings/zig/tree.zig). It schedules its agents by the
+// table, so it reads the table after each call, and it loads only the journals that a restore reads.
+uint32_t zeptos_blood_tree_view(uint64_t reply, uint64_t raw);
+uint32_t zeptos_blood_tree_record(uint64_t reply, uint64_t raw, uint32_t node);
+uint32_t zeptos_blood_tree_restore_rows(uint64_t raw, const uint8_t *rows, size_t len);
+uint32_t zeptos_blood_tree_wanted(uint64_t reply, uint64_t raw);
+uint32_t zeptos_blood_tree_restore_mail(uint64_t raw, uint64_t host, const uint8_t *journals, size_t len);
+void zeptos_blood_tree_tell(uint64_t raw, uint64_t host, uint32_t node, const uint8_t *command, size_t len);
+void zeptos_blood_tree_lose(uint64_t raw, uint32_t node);
+void zeptos_blood_tree_limit_unread(uint64_t raw, uint32_t unread);
+
+// Keeps `host` with the tree, and returns it from the handle that a callback names.
+void zt_set_host(zt_tree *t, void *host) { t->host = host; }
+void *zt_get_host(uintptr_t tree) { return ((zt_tree *)tree)->host; }
+
+// The nodes as they stand, and what one node keeps from its start (blood/tree/view.blood).
+zt_result *zt_view(zt_tree *t) { RESULT(zt_result, zeptos_blood_tree_view(REPLY, t->box)); }
+zt_result *zt_record(zt_tree *t, uint32_t node) { RESULT(zt_result, zeptos_blood_tree_record(REPLY, t->box, node)); }
+
+// `zt_restore` in two halves, each 0 when it is done. Between them `zt_wanted` lists the nodes, as u32,
+// whose journals the second half reads.
+uint32_t zt_restore_rows(zt_tree *t, const uint8_t *rows, size_t len) { NUMBER(1, zeptos_blood_tree_restore_rows(t->box, rows, len)); }
+zt_result *zt_wanted(zt_tree *t) { RESULT(zt_result, zeptos_blood_tree_wanted(REPLY, t->box)); }
+uint32_t zt_restore_mail(zt_tree *t, const uint8_t *journals, size_t len) { NUMBER(1, zeptos_blood_tree_restore_mail(t->box, HANDLE, journals, len)); }
+
+// Sends a command of the host's own to a node, such as the cancel of one request.
+void zt_tell(zt_tree *t, uint32_t node, const uint8_t *command, size_t len) { ACT(1, zeptos_blood_tree_tell(t->box, HANDLE, node, command, len)); }
+// No drive can run a restored node, so it is closed.
+void zt_lose(zt_tree *t, uint32_t node) { ACT(1, zeptos_blood_tree_lose(t->box, node)); }
+// The most unread messages a node holds, 64 unless a simulation lowers it.
+void zt_limit_unread(zt_tree *t, uint32_t unread) { ACT(1, zeptos_blood_tree_limit_unread(t->box, unread)); }
+#endif

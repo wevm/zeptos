@@ -1,0 +1,62 @@
+// What a native host reads of the table between two calls: the Zig host schedules its agents by it
+// (bindings/zig/tree.zig). Numbers are little endian, and a text is its length in 32 bits and its bytes.
+namespace tree
+
+fn bit(on: bool, value: u8) -> u8 { if on { value } else { 0 } }
+
+fn push_part(mut out: Vec<u8>, text: [u8]) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(text)
+}
+
+/// The number of nodes, then of each one what calls change: its core record, flags (parked 1, foreground
+/// 2, virgin 4, interrupt 8, close 16, a sent cancel 32), its usage, and its mail. An entry of the mail is
+/// the child whose completion it is, or `core.tree.NONE`.
+pub fn Table.push_view(t: Table, mut out: Vec<u8>) {
+    out.push_u32_le(t.state.count())
+    for i in 0..t.agents.len() {
+        let n = t.state.nodes[i]
+        let a = t.agents[i]
+        out.push(n.depth)
+        out.push(n.status.tag().to_u8())
+        out.push(bit(n.parked, 1) | bit(a.foreground, 2) | bit(a.virgin, 4) | bit(a.interrupt, 8) | bit(a.close, 16) | bit(a.cancel_sent, 32))
+        for count in [n.parent, n.unread, n.live, n.revision, n.routed, a.usage.turns] { out.push_u32_le(count) }
+        for count in [n.grant, n.spent, n.held, a.usage.input, a.usage.output] { out.push_u64_le(count) }
+        out.push_u32_le(a.mail.len().to_u32())
+        for m in a.mail { out.push_u32_le(if m is .Completion(child) { child } else { core.tree.NONE }) }
+    }
+}
+
+/// What node `id` keeps from its start: session, task, model, provider, hand and label, then its harness
+/// as its tag plus one, 0 on the root's provider. Then the result of its last revision, empty for none.
+pub fn Table.push_record(t: Table, id: u32, mut out: Vec<u8>) {
+    let a = t.agents[id.to_u64()]
+    push_part(mut out, a.session)
+    push_part(mut out, a.task)
+    push_part(mut out, a.model)
+    push_part(mut out, a.provider)
+    push_part(mut out, a.hand)
+    push_part(mut out, a.label)
+    out.push(if a.harness is .Some(h) { h.tag().to_u8() + 1 } else { 0 })
+    if a.result is .Some(text) { push_part(mut out, text) } else { push_part(mut out, []) }
+}
+
+/// The nodes whose journals `Table.restore_mail` may read.
+pub fn Table.wanted(t: Table) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for i in 1..t.agents.len() {
+        let n = t.state.nodes[i]
+        for r in t.agents[i].reports { if r.text.is_some() { for to in r.targets { if t.has(to) { add_id(mut ids, to) } } } }
+        if n.status != .Closed && n.revision > t.agents[i].waited { add_id(mut ids, n.parent) }
+    }
+    ids
+}
+
+/// Appends a command of the host's own to node `id`'s mail.
+pub fn Table.tell(mut t: Table, id: u32, command: [u8]) needs { Hooks } { let _ = t.post(id, .Command(command.to_vec())) }
+
+/// The host can run node `id` no more, and nobody waits for its session.
+pub fn Table.lose(mut t: Table, id: u32) { t.state.nodes[id.to_u64()].status = .Closed }
+
+/// Sets the most unread messages that a node holds.
+pub fn Table.limit_unread(mut t: Table, unread: u32) { t.state.limits.unread = unread }

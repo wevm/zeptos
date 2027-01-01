@@ -4,7 +4,11 @@
 namespace tree
 
 /// A call that the tree refused, and what the model reads.
-struct Rejected { text: Vec<u8> }
+struct Rejected {
+    text: Vec<u8>
+    /// The host stops nodes before it answers.
+    closes: bool = false
+}
 
 fn rejected(text: str) -> Rejected { Rejected { text: std.bytes.of_str(text) } }
 
@@ -18,12 +22,17 @@ pub enum Outcome {
     Answer { text: Vec<u8>, error: bool }
     /// The call waits until node `id` no longer runs or its session stopped, and `Table.report` answers.
     Interrupt { id: u32 }
+    /// The host stops the nodes that `Table.next_stop` names, and `Table.closed` answers.
+    Close
+    /// The host stops those nodes and answers with the error `text`.
+    Abandon { text: Vec<u8> }
 }
 
 /// Answers a call of the agent tool `name` by node `caller`, with `input` the JSON that the model sent.
 pub fn Table.call(mut t: Table, caller: u32, name: [u8], input: [u8], context: Context) -> Outcome needs { Hooks } {
     t.run_tool(caller, name, input, context) catch {
-        Rejected { text } => .Answer { text: text.clone(), error: true },
+        Rejected { text, closes: true } => .Abandon(text.clone()),
+        Rejected { text, closes: false } => .Answer { text: text.clone(), error: true },
     }
 }
 
@@ -43,6 +52,7 @@ fn Table.run_tool(mut t: Table, caller: u32, name: [u8], input: [u8], context: C
         return .Interrupt(t.interrupt(caller, d)?)
     } else if name == b"close_agent" {
         t.close(caller, d)?
+        return .Close
     } else {
         fail rejected("unknown agent tool")
     }
@@ -253,42 +263,7 @@ fn Table.interrupt(mut t: Table, caller: u32, d: core.json.Doc) -> u32 needs { H
     id
 }
 
-fn Table.close(mut t: Table, caller: u32, d: core.json.Doc) -> Vec<u8> needs { Hooks } fails { Rejected } {
+fn Table.close(mut t: Table, caller: u32, d: core.json.Doc) fails { Rejected } {
     let id = uint_field(d, core.json.ROOT, "agent_id") ?? fail rejected("close_agent needs agent_id")
-    let stopped = t.close_subtree(caller, id) catch {
-        r => fail Rejected { text: refusal_text(r, id) },
-    }
-    t.entries(caller, stopped, false)
-}
-
-/// Closes the subtree of `id` for `caller`, leaves first (E5), and returns the nodes in the order that
-/// they stopped.
-pub fn Table.close_subtree(mut t: Table, caller: u32, id: u32) -> Vec<u32> needs { Hooks } fails { core.tree.Refusal } {
-    // Only the host removes a child that it keeps, also through a close of an ancestor.
-    if caller != core.tree.HOST && t.has(id) {
-        for i in 1..t.agents.len() {
-            if t.agents[i].create_id.is_empty() || t.state.nodes[i].status == .Closed { continue }
-            if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { fail core.tree.Refusal.Unauthorized }
-        }
-    }
-    if t.state.step(.Close { caller, node: id }) is .Refused(r) { fail r }
-    // Every node of the subtree is told before the first one stops, so a parent whose interrupt ends on a
-    // child that stops does not go on to finish a turn.
-    for i in 1..t.agents.len() { if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { t.agents[i].close = true } }
-    let stopped: Vec<u32> = []
-    // Each pass closes a node, so the size of the table bounds the passes.
-    while t.state.step(.StopNext) is .Stop(leaf) {
-        assert t.state.node(leaf).live == 0
-        t.agents[leaf.to_u64()].close = true
-        Hooks.stop(leaf)
-        // A closed node runs no more turns, so it keeps only its record. Nobody hears of its dropped
-        // messages, since a send is answered before its delivery.
-        t.agents[leaf.to_u64()].mail = []
-        t.agents[leaf.to_u64()].steered = []
-        t.state.step(.Stopped { node: leaf })
-        t.save(leaf)
-        stopped.push(leaf)
-    }
-    t.resume_reports()
-    stopped
+    t.begin_close(caller, id) catch { r => fail Rejected { text: refusal_text(r, id) } }
 }

@@ -54,7 +54,7 @@ pub struct Child {
 pub enum Creation {
     Created { id: u32 }
     Refused { reason: core.tree.Refusal }
-    /// The host cannot run another session.
+    /// The host cannot run another session. It stops the nodes that `Table.next_stop` names.
     Failed
 }
 
@@ -210,7 +210,7 @@ fn Table.start_child(mut t: Table, parent: u32, move start: Start) -> Creation n
     if !hosted { t.save(id) }
     if posted { return .Created(id) }
     // No drive runs and none starts, so the node closes before anyone sees it run.
-    let _ = try t.close_subtree(core.tree.HOST, id)
+    let _ = try t.begin_close(core.tree.HOST, id)
     .Failed
 }
 
@@ -280,7 +280,7 @@ fn Table.spawn(mut t: Table, caller: u32, d: core.json.Doc, context: Context) ->
     match t.start_child(caller, start) {
         .Created(id) => t.start_receipt(id),
         .Refused(reason) => fail Rejected { text: refusal_text(reason, caller) },
-        .Failed => fail rejected("the host cannot start another agent session"),
+        .Failed => fail Rejected { text: b"the host cannot start another agent session", closes: true },
     }
 }
 
