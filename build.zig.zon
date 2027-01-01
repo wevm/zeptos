@@ -5,7 +5,7 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zembed = .{
-            .url = "https://github.com/wevm/zembed/archive/df880b35664349230eafbf6160dd59e58f6261d9.tar.gz",
+            .url = "https://github.com/wevm/zembed/archive/66ee044ff05454c917ac4f497e432035f1d2efd5.tar.gz",
             .hash = "zembed-0.0.0-85koY7MsBAC5JlUXj1ixcV6nv9nvYSxBR4wKItr4G5us",
         },
     },
