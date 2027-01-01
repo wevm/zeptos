@@ -303,7 +303,7 @@ fn advance(m: Turn, w: World, act: Act) -> Option<World> {
                 if !w.cell { for i in 0..w.begun_nests() { if !w.nest_done(i) { n.broken = 10 } } }
             }
             let plan = mutant(m.bug, mut n.s, event)
-            if event == .Stored { 
+            if event == .Stored {
                 n.store.push(n.queue[0])
                 n.queue.drop_front(1)
              }
