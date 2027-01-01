@@ -297,7 +297,8 @@ pub const Engine = struct {
         const why = from.text();
         self.broken = if (flags & 64 != 0) why else null;
         std.debug.assert(from.bytes.len == 0);
-        if (trace_dir != null) try self.takeTrace();
+        // A record that is lost would let the check pass on less than the engine did.
+        if (trace_dir != null) self.takeTrace() catch @panic("out of memory for a trace");
     }
 
     fn takeTrace(self: *Engine) error{OutOfMemory}!void {
