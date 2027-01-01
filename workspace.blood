@@ -1,5 +1,5 @@
 /// Zeptos's kernel and its programs. AGENTS.md, Blood rules, holds the conventions.
 Workspace {
     members: ["blood/core", "blood/cells", "blood/claude_code", "blood/engine", "blood/hand", "blood/inbox", "blood/mcp", "blood/remote", "blood/reply", "blood/schema", "blood/tree", "blood/voice", "blood/workspace", "blood/capi"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
 }

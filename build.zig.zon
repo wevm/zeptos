@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zembed = .{
-            .url = "https://github.com/wevm/zembed/archive/87067b87eef2d11e01eb5e77684a213333a32296.tar.gz",
-            .hash = "zembed-0.46.2-85koY9X-JgK0az1m-fRy6PLdurfvNuH9vsbj1_QmOrF4",
+            .url = "https://github.com/wevm/zembed/archive/df880b35664349230eafbf6160dd59e58f6261d9.tar.gz",
+            .hash = "zembed-0.0.0-85koY7MsBAC5JlUXj1ixcV6nv9nvYSxBR4wKItr4G5us",
         },
     },
     // A consumer's build runs build.zig, which reads each chapter's tables in specs while

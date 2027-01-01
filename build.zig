@@ -297,6 +297,7 @@ pub fn build(b: *std.Build) void {
     // The engine composes the cores behind the boundary. The C ABI wraps it.
     // Blood's C library (tools/library.sh) serves every module that bindings/zig has when `-Dlibrary`
     // names one.
+    zembed_libraries = b.option(std.Build.LazyPath, "zembed-libraries", "Directory of Zembed's C libraries, in place of its release's");
     const library_path = b.option([]const u8, "library", "The absolute path of the C library that tools/library.sh built, which serves the modules of bindings/zig in place of src");
     const library: ?std.Build.LazyPath = if (library_path) |path| .{ .cwd_relative = path } else null;
     const engine = b.addModule("zeptos-engine", .{
@@ -2109,11 +2110,23 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
 
 /// The sandbox runtime of `zeptos`, on Zembed's default image, with its files, shell and Python.
 fn zeptosSandbox(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, host: *std.Build.Module) *std.Build.Module {
-    const zembed = b.dependency("zembed", .{ .target = target, .optimize = optimize }).module("sdk");
-    return b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host }, .{ .name = "zembed", .module = zembed } } });
+    return b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host }, .{ .name = "zembed", .module = zembedModule(b, target, optimize, .esnext) } } });
 }
 
 /// Preserve the SDK's web image independently of the CLI's default image.
 fn zembedSdk(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = .web }).module("sdk");
+    return zembedModule(b, target, optimize, .web);
 }
+
+/// Zembed's Zig binding, which links the C library of its release for `target` and the image `lib`, or the one in
+/// `-Dzembed-libraries`.
+fn zembedModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, lib: enum { esnext, web }) *std.Build.Module {
+    const package = if (zembed_libraries) |libraries|
+        b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = lib, .libraries = libraries })
+    else
+        b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = lib });
+    return package.module("sdk");
+}
+
+/// A directory with Zembed's C libraries, in place of those its release pins.
+var zembed_libraries: ?std.Build.LazyPath = null;
