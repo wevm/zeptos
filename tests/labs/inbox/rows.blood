@@ -47,10 +47,10 @@ pub fn row_cases() -> lean.Lines {
     for start in starts {
         for a in rows { for b in rows { for c in rows { for d in rows {
             let case = begin_log(mut lines, start, 2)
-            case.step(mut lines, a)
-            case.step(mut lines, b)
-            case.step(mut lines, c)
-            case.step(mut lines, d)
+            case.read_row(mut lines, a)
+            case.read_row(mut lines, b)
+            case.read_row(mut lines, c)
+            case.read_row(mut lines, d)
             lines.end_case()
         } } } }
     }
@@ -60,10 +60,10 @@ pub fn row_cases() -> lean.Lines {
         let case = begin_log(mut lines, start, start.to_u64() + 1 + rng.below(6))
         for _ in 0..rng.below(200) + 1 {
             if rng.below(8) == 0 {
-                case.step(mut lines, rows[rng.below(rows.len())])
+                case.read_row(mut lines, rows[rng.below(rows.len())])
             } else {
                 let row = case.likely(mut rng)
-                case.step(mut lines, row)
+                case.read_row(mut lines, row)
             }
         }
         lines.end_case()
@@ -81,7 +81,7 @@ fn begin_log(mut lines: lean.Lines, start: u32, mine: u64) -> Case {
 }
 
 /// The log reads the row. Writes the row and how the log stands in the model's form.
-fn Case.step(mut c: Case, mut lines: lean.Lines, row: Row) {
+fn Case.read_row(mut c: Case, mut lines: lean.Lines, row: Row) {
     let text: Vec<u8> = []
     match row {
         .Lease { owner, until, open } => {

@@ -1,5 +1,7 @@
 // The session inbox behind `zi_*` (inbox.c). A log lives in a box of `std.hot` between calls, and each
 // call takes it out and puts it back. A handle that names no log reads as 0.
+//
+// `tools/plant.zig` finds a call by its name, so a method whose name another type shares has its full name here.
 namespace capi
 
 // The box holds a list of one log, since a call that moves the log itself copies every field twice. That
@@ -41,7 +43,7 @@ pub fn inbox_identify(log: u64, host: [u8], pid: u32) -> u64 {
 @export("zeptos_blood_inbox_begin")
 pub fn inbox_begin(log: u64, position: u32) -> u64 {
     with_log(log) { mut l =>
-        l.begin(position)
+        inbox.Log.begin(mut l, position)
         1
     }
 }
@@ -55,7 +57,7 @@ pub fn inbox_length(log: u64) -> u64 { with_log(log) { l => l.length.to_u64() } 
 @export("zeptos_blood_inbox_ingest")
 pub fn inbox_ingest(log: u64, row: [u8]) -> u64 {
     with_log(log) { mut l =>
-        l.ingest(row)
+        inbox.Log.ingest(mut l, row)
         1
     }
 }
@@ -72,7 +74,7 @@ pub fn inbox_holder(log: u64, now: u64) -> u64 {
 }
 
 @export("zeptos_blood_inbox_probe")
-pub fn inbox_probe(log: u64, now: u64) -> u64 { with_log(log) { l => l.probe(now).to_u64() } }
+pub fn inbox_probe(log: u64, now: u64) -> u64 { with_log(log) { l => inbox.Log.probe(l, now).to_u64() } }
 
 @export("zeptos_blood_inbox_may_lease")
 pub fn inbox_may_lease(log: u64, now: u64, dead: u32) -> u64 { with_log(log) { l => bit(l.may_lease(now, dead == 1)) } }
@@ -90,7 +92,7 @@ pub fn inbox_crashes(log: u64) -> u64 { with_log(log) { l => l.crashes().to_u64(
 pub fn inbox_storing(log: u64, head: [u8]) -> u64 { with_log(log) { mut l => bit(l.storing(head)) } }
 
 @export("zeptos_blood_inbox_next")
-pub fn inbox_next(log: u64) -> u64 { with_log(log) { l => l.next() ?? 0 } }
+pub fn inbox_next(log: u64) -> u64 { with_log(log) { l => inbox.Log.next(l) ?? 0 } }
 
 @export("zeptos_blood_inbox_claim_row")
 pub fn inbox_claim_row(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } { reply_log(reply, log) { mut l => Reply { text: l.claim_row(seq) } } }
@@ -98,7 +100,7 @@ pub fn inbox_claim_row(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } { r
 @export("zeptos_blood_inbox_claimed")
 pub fn inbox_claimed(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } {
     reply_log(reply, log) { mut l =>
-        match l.claimed(seq) {
+        match inbox.Log.claimed(mut l, seq) {
             .Some(command) => Reply { text: command },
             .None => Reply { kind: 1 },
         }
@@ -117,7 +119,7 @@ pub fn inbox_answer_row(reply: u64, seq: u64, text: [u8]) -> u32 needs { Shim } 
 @export("zeptos_blood_inbox_answered")
 pub fn inbox_answered(log: u64) -> u64 {
     with_log(log) { mut l =>
-        l.answered()
+        inbox.Log.answered(mut l)
         1
     }
 }
@@ -129,7 +131,7 @@ pub fn inbox_quiet(log: u64) -> u64 { with_log(log) { mut l => bit(l.quiet()) } 
 pub fn inbox_send(reply: u64, log: u64, command: [u8], now: u64) -> u32 needs { Shim } {
     let refused = false
     let done = reply_log(reply, log) { mut l =>
-        let .Some(next) = l.send(command, now) else {
+        let .Some(next) = inbox.Log.send(mut l, command, now) else {
             refused = true
             return Reply {}
         }
@@ -170,7 +172,7 @@ pub fn inbox_look(reply: u64, log: u64) -> u32 needs { Shim } {
     let _ = with_log(log) { l =>
         until = l.until()
         length = l.length
-        role = role_number(l.role())
+        role = role_number(inbox.Log.role(l))
         1
     }
     Shim.mark(reply, role, length, 0, until)

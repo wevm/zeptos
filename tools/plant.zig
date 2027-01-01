@@ -346,6 +346,8 @@ const Copier = struct {
         if (entries == 0) {
             // A lab reaches what no host does, and its run then reports the bug as missed.
             if (row.@"unreachable".len > 0) return;
+            // No lab runs a bug that its table calls unmodeled.
+            if (self.form == .labs and row.unmodeled.len > 0) return;
             std.debug.print("plant: {s}: no entry leads to {s}\n", .{ row.id, self.items.items[changes].name });
             return error.NoEntry;
         }
@@ -524,6 +526,20 @@ const Copier = struct {
         return null;
     }
 
+    /// The type of `name` in `let name = Type { ... }` or `let name = Type.new(...)`.
+    fn madeType(self: *Copier, item: Item, text: []const u8, name: []const u8) ?[]const u8 {
+        const mark = self.arena.print("let {s} = ", .{name}) catch return null;
+        const made = text[(std.mem.find(u8, text, mark) orelse return null) + mark.len ..];
+        var end: usize = 0;
+        while (end < made.len and (isWord(made[end]) or made[end] == '.')) end += 1;
+        var path = made[0..end];
+        if (std.mem.endsWith(u8, path, ".new") and std.mem.startsWith(u8, made[end..], "(")) {
+            path = path[0 .. path.len - ".new".len];
+        } else if (!std.mem.startsWith(u8, made[end..], " {")) return null;
+        if (path.len == 0 or !std.ascii.isUpper(lastOf(path)[0])) return null;
+        return self.fullType(item.namespace, self.arena.print(":{s}", .{path}) catch return null);
+    }
+
     /// The type of a declaration in `namespace`, with the namespace that its text names or else its own.
     fn fullType(self: *Copier, namespace: []const u8, declared: []const u8) []const u8 {
         const path = pathOf(declared);
@@ -549,7 +565,7 @@ const Copier = struct {
             const name = param[0..std.mem.indexOfScalar(u8, param, ':').?];
             const space = std.mem.findScalarLast(u8, name, ' ');
             if (std.mem.eql(u8, name[if (space) |i| i + 1 else 0..], last)) break self.fullType(item.namespace, param);
-        } else self.lentType(item, last);
+        } else self.lentType(item, last) orelse self.madeType(item, text, last);
         for ([_][]const u8{ "replace", "take" }) |name| {
             if (kind != null) break;
             const taken = self.arena.print("let {s} = std.mem.{s}(mut ", .{ last, name }) catch return null;
