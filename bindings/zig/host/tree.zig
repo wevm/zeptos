@@ -142,6 +142,8 @@ pub const Config = struct {
     hand: ?ChildHand = null,
     /// A named hand belongs to the spawning turn, even when its child outlives that turn.
     named: ?NamedHands = null,
+    /// The hands that the children's `run_on_hand` calls reach. The settings then offer the tool.
+    offload: ?drive.Remote.Named = null,
 };
 
 /// What a host knows of a model: its context window in tokens, or 0, and its price
@@ -960,6 +962,8 @@ pub const Tree = struct {
         live.host.queue.hand_context.session_id = &live.host.session;
         live.host.queue.permit = t.config.permit;
         live.host.queue.hooks = t.config.hooks;
+        live.host.queue.offload = t.config.offload;
+        if (live.host.queue.offload) |*named| named.agent = true;
         if (t.config.hand) |h| {
             live.host.queue.hand = h.hand;
             live.host.queue.hand_context = h.context.*;
@@ -1360,12 +1364,15 @@ pub const Handle = struct {
         std.debug.assert(h.id != 0);
         t.mutex.lockUncancelable(t.io);
         const model = t.table.agents[h.id].model;
-        const matches = std.mem.eql(u8, name, t.table.agents[h.id].hand);
+        const own = t.table.agents[h.id].hand;
+        const matches = std.mem.eql(u8, name, own);
         const harness = t.table.harnessOf(h.id);
         t.mutex.unlock(t.io);
         if (!matches) return e.complete(op, 1, "Wrong hand");
         const hand = try named.resolve(named.ctx, name) orelse return e.complete(op, 1, "Unknown hand");
         q.hand = hand;
+        // The table keeps the name, which never changes, for the node's life.
+        if (q.offload) |*o| o.own = own;
         q.hand_context = .{
             .harness = @tagName(harness),
             .host_context = named.context.host_context,

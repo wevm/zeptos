@@ -59,6 +59,8 @@ await client.dispose()
 
 Both workspaces are clones of one git repository. The call copies uncommitted edits there and brings back the files the command changed. A file that also changed on the laptop keeps the laptop's version. Files git ignores stay on each machine.
 
+A hand without an `id` can stand beside described ones. It runs every turn, also with `scope: 'isolate'`, and the described hands only take `run_on_hand` calls.
+
 ## Delegate on a hand
 
 Each Claude child keeps the hand of its spawning turn, even after the parent switches back. `allowedTools` matches exact workspace tool names. An empty list denies all calls. Use separate sandboxes for separate trust boundaries because a shell can reach everything its process can access.

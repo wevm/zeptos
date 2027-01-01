@@ -533,6 +533,10 @@ import Testing
     #expect {
       _ = try Client.create(
         .init(plugins: [cloud, try hand(.init(command: command))], providers: providers))
+    } throws: { message($0).contains("a description on each hand") }
+    #expect {
+      let own = try hand(.init(command: command))
+      _ = try Client.create(.init(plugins: [own, own], providers: providers))
     } throws: { message($0).contains("an id on each hand") }
 
     let client = try Client.create(.init(plugins: [cloud, local], providers: providers))
@@ -944,6 +948,78 @@ import Testing
       #expect(kill(pid, 0) != 0)
     }
     await client.dispose()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func runsACommandOnASecondHandForAnAgentSavedWithoutIt() async throws {
+    // `hand-offload-agents.json`, as "an agent saved without a second hand runs a command there,
+    // with its own hand's files" in `src/sdk/test.zig`.
+    let dir = try HandServers.temporary("zeptos-hands-")
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let made = Process()
+    made.executableURL = URL(filePath: "/bin/sh")
+    made.arguments = [
+      "-c",
+      "cd \(dir) && git init -q work && cd work && "
+        + "git -c user.name=a -c user.email=a@b commit -q --allow-empty -m one && "
+        + "git clone -q . ../mac",
+    ]
+    try made.run()
+    made.waitUntilExit()
+    #expect(made.terminationStatus == 0)
+    let mock = try Scenario.Mock(
+      fixture: "zeptos/hand-offload-agents.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let store = Store.memory()
+    let open = { (plugins: [Plugin]) in
+      try Client.create(
+        .init(
+          plugins: plugins,
+          providers: [anthropic(.init(apiKey: "sk-test", baseUrl: mock.url))], store: store))
+    }
+    let own = try hand(
+      .init(
+        command: "echo \"agent=${ZEPTOS_AGENT_SESSION-root}\" >> \(dir)/started; "
+          + "exec \(Self.zeptos) hand --stdio -C \(dir)/work",
+        root: dir, scope: .isolate, workspace: "\(dir)/work"))
+    let mac = try hand(
+      .init(
+        command: "echo $$ >> \(dir)/mac-started; exec \(Self.zeptos) hand --stdio -C \(dir)/mac",
+        description: "A Mac with Xcode.", id: "mac", idleMs: 20, root: dir,
+        workspace: "\(dir)/mac"))
+    let options = Session.CreateOptions(id: "s1", maxDepth: 2, model: "custom-claude")
+    let first = try open([own])
+    let saved = try await first.session.create(options)
+    _ = try await saved.send(.init(prompt: "start", requestId: "r1"))
+    try await saved.settle()
+    await first.dispose()
+
+    // The order of the two hands does not matter.
+    let second = try open([mac, own])
+    let session = try await second.session.create(options)
+    // No turn runs on a hand that only takes commands.
+    await #expect(throws: Session.InvalidOptionError.self) {
+      _ = try await session.send(.init(hand: "mac", prompt: "x"))
+    }
+    // The command outlives the session's own turn.
+    _ = try await session.wait(
+      requestId: try await session.send(.init(prompt: "build it", requestId: "r2")).requestId)
+    try Data().write(to: URL(filePath: "\(dir)/release"))
+    try await session.settle()
+    for file in ["mac/draft", "mac/built", "work/built"] {
+      #expect(Self.read("\(dir)/\(file)") == "words\n")
+    }
+    // Only the agent's own hand gave the files, once in each process of the session.
+    let line = "agent=\(session.tree().nodes[1].sessionId)\n"
+    #expect(Self.read("\(dir)/started") == line + line)
+    // The second hand ends after its idle time, with no turn of the session to end it.
+    let pid = try #require(pid_t(Self.read("\(dir)/mac-started").dropLast()))
+    let deadline = ContinuousClock.now + .seconds(5)
+    while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(kill(pid, 0) != 0)
+    await second.dispose()
   }
 
   @Test(.timeLimit(.minutes(1)))
