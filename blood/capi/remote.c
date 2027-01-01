@@ -176,14 +176,14 @@ zr_result *EXPORT(zr_place)(const uint8_t *name, uint32_t name_len, const uint8_
 uint32_t EXPORT(zr_may_read)(const uint8_t *session, uint32_t session_len, const uint8_t *scope, uint32_t scope_len) {
   if (!given(session, session_len) || !given(scope, scope_len)) return FORBIDDEN;
   uint64_t verdict = FN(may_read)(session, session_len, scope, scope_len);
-  CHECK();
+  if (LOST()) return FORBIDDEN;
   return verdict;
 }
 
 uint32_t EXPORT(zr_may_append)(const uint8_t *session, uint32_t session_len, const uint8_t *scope, uint32_t scope_len, const uint8_t *fence, uint32_t fence_len) {
   if (!given(session, session_len) || !given(scope, scope_len) || !given(fence, fence_len)) return FORBIDDEN;
   uint64_t verdict = FN(may_append)(session, session_len, scope, scope_len, fence, fence_len);
-  CHECK();
+  if (LOST()) return FORBIDDEN;
   return verdict;
 }
 

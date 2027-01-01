@@ -149,11 +149,11 @@ static uint32_t stop_all(zt_tree *t, struct nodes *stopped) {
   uint32_t kept = 1;
   for (;;) {
     uint32_t node = zeptos_blood_tree_next_stop(t->box, HANDLE);
-    CHECK();
+    if (LOST()) return 0;
     if (node == UINT32_MAX) return kept;
     zt_host_stop((uintptr_t)t, node);
     zeptos_blood_tree_stopped(t->box, HANDLE, node);
-    CHECK();
+    if (LOST()) return 0;
     if (stopped != NULL) kept &= add(stopped, node);
   }
 }
