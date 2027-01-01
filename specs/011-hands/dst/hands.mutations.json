@@ -1,11 +1,11 @@
 {
-  "about": "Planted bugs in src/hand/server.zig, the decisions under zeptos hand, that bindings/zig/sim/hands.zig must catch. `zig build mutate -Dpackets=sim-hands` requires the simulation to catch each.",
-  "file": "src/hand/server.zig",
+  "about": "Planted bugs in src/hand/server.blood, the decisions under zeptos hand, that bindings/zig/sim/hands.zig must catch. `zig build mutate -Dpackets=sim-hands` requires the simulation to catch each.",
+  "file": "src/hand/server.blood",
   "code": [
     {
       "id": "drop_retained",
       "breaks": "not received means it never ran, a call's reply is not kept for a resend or a resume",
-      "find": "        try s.memory.keep(keyOf(call.session, call.id), replies.kept, call.flags.resumable);\n",
+      "find": "    s.memory.keep(key, frame, flags.resumable)\n",
       "replace": ""
     }
   ]

@@ -1,17 +1,17 @@
 {
-  "about": "Planted bugs in src/hand/memory.zig that bindings/zig/sim/hands.zig must catch. `zig build mutate -Dpackets=sim-hands` requires the simulation to catch each.",
-  "file": "src/hand/memory.zig",
+  "about": "Planted bugs in src/hand/memory.blood that bindings/zig/sim/hands.zig must catch. `zig build mutate -Dpackets=sim-hands` requires the simulation to catch each.",
+  "file": "src/hand/memory.blood",
   "code": [
     {
       "id": "rerun_repeated",
       "breaks": "at most once, a request sent again under its id runs again",
-      "find": "        if (m.retained.get(key)) |kept| return .{ .reply = kept };\n",
+      "find": "    if m.find_kept(key) is .Some(at) { return .Reply(at) }\n",
       "replace": ""
     },
     {
       "id": "resume_ignores_kept",
       "breaks": "not received means it never ran, a resume of a kept reply reads NOT_RECEIVED",
-      "find": "        if (kept) |text| return .{ .reply = text };\n",
+      "find": "    if found is .Some(at) { return .Reply(at) }\n",
       "replace": ""
     }
   ]

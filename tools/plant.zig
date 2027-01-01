@@ -178,6 +178,8 @@ fn shown(arena: Allocator, text: []const u8, term: std.process.Child.Term) ![]co
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (first.len == 0) first = line;
+        // Replay names each case that holds, and a case can expect a failure.
+        if (std.mem.startsWith(u8, line, "ok ")) continue;
         for ([_][]const u8{ "MISMATCH", "FAIL", "failed", "panic", "trap" }) |word|
             if (std.mem.indexOf(u8, line, word) != null) return clip(line);
     }
@@ -508,9 +510,12 @@ const Copier = struct {
     }
 
     /// The type of `name` in `let (lease, name) = lend(raw)`, the last of the tuple that a function of the same
-    /// namespace returns.
+    /// namespace returns, or the one that `try_box_lease` names.
     fn lentType(self: *Copier, item: Item, name: []const u8) ?[]const u8 {
         const text = self.textOf(item);
+        const boxed = self.arena.print(", {s})) = move std.hot.try_box_lease<", .{name}) catch return null;
+        if (std.mem.find(u8, text, boxed)) |at|
+            return self.fullType(item.namespace, self.arena.print(":{s}", .{text[at + boxed.len ..]}) catch return null);
         const mark = self.arena.print(", {s}) = ", .{name}) catch return null;
         const from = (std.mem.find(u8, text, mark) orelse return null) + mark.len;
         const open = std.mem.findScalarPos(u8, text, from, '(') orelse return null;
