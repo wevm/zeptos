@@ -1,0 +1,454 @@
+// The inbox core against `specs/008-inbox/tla/Inbox.tla`: three processes, one session, and every order of
+// their steps. Each process decides with the shipped `step`. The world around them carries the plans out
+// as a host does, and the lease, the messages and the journal follow the spec. A plan that the spec does not
+// allow breaks the law `Plan`.
+//
+// `Bug` plants one defect in the core, one or more for each law.
+namespace core.inbox.tests
+
+priv const P: u64 = 3
+
+@derive(Copy, Eq, Hash)
+priv enum Msg { Absent, Queued, Claimed, Handled, Answered, Served, Lost, Refused }
+
+/// The spec's variables. Processes count from 1, and 0 is none. What the spec calls `pc` is the role of the
+/// process's core, or a crash.
+@derive(Copy, Eq, Hash)
+priv struct World {
+    cores: [core.inbox.State; 3]
+    crashed: [bool; 3] = [false; 3]
+    lease: u8 = 0
+    msg: [Msg; 3] = [Msg.Absent; 3]
+    seq: [u8; 3] = [0; 3]
+    clock: u8 = 1
+    /// The holder that claimed each message.
+    by: [u8; 3] = [0; 3]
+    journal: [bool; 3] = [false; 3]
+    /// How often the journal took each request.
+    admitted: [u8; 3] = [0; 3]
+    /// How often each queued message was claimed or withdrawn.
+    takes: [u8; 3] = [0; 3]
+    /// A holder released with work left.
+    bad_release: bool = false
+    crashes: u8 = 0
+    /// The processes whose lease ended by its deadline while they ran.
+    expired: [bool; 3] = [false; 3]
+    /// The claimed message that each holder decided and has not stored, and what it decided on.
+    pending: [u8; 3] = [0; 3]
+    known: [bool; 3] = [false; 3]
+    seen: [u8; 3] = [0; 3]
+    version: u8 = 0
+    /// A core answered with a plan that the spec does not allow.
+    torn: bool = false
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Act {
+    Acquire { p: u8 }
+    ServeLost { p: u8 }
+    Strand { p: u8 }
+    Send { p: u8 }
+    Claim { p: u8 }
+    Handle { p: u8, m: u8 }
+    Persist { p: u8 }
+    Answer { p: u8, m: u8 }
+    Receive { p: u8 }
+    Release { p: u8 }
+    Crash { p: u8 }
+    Expire { p: u8 }
+    Notice { p: u8 }
+    /// No process does anything for a while, also when one of them could.
+    Rest
+}
+
+@derive(Copy, Eq)
+priv enum Bug { None, IgnoreLease, StopIgnored, WithdrawClaimed, NewestFirst, ReleaseBusy, ReleaseQueued, NeverAcquire, WaitOutOwner, AdmitAgain, NoCap }
+
+@derive(Copy)
+priv struct Inbox { cap: u32, crashes: u8, expires: u8 = 1, bug: Bug = .None }
+
+/// `step`, with the planted defect.
+priv fn Inbox.ask(m: Inbox, mut s: core.inbox.State, event: core.inbox.Event) -> core.inbox.Plan {
+    match event {
+        .Lease { acquired: false, mine } if m.bug == .IgnoreLease && s.role == .Waiting => core.inbox.step(mut s, .Lease { acquired: true, mine }),
+        .Lease { acquired, .. } if m.bug == .WithdrawClaimed => core.inbox.step(mut s, .Lease { acquired }),
+        .Stopped | .Stranded if m.bug == .StopIgnored && event is .Stopped || m.bug == .WaitOutOwner && event is .Stranded => .None,
+        .Listed(seqs) if m.bug == .NewestFirst => {
+            let newest: u64 = 0
+            for seq in seqs { newest = std.num.max(newest, seq) }
+            let one: [u64; 1] = [newest]
+            core.inbox.step(mut s, .Listed(one))
+        },
+        .Quiet(unclaimed) if m.bug == .ReleaseBusy => {
+            s.active = 0
+            core.inbox.step(mut s, .Quiet(unclaimed))
+        },
+        .Quiet(_) if m.bug == .ReleaseQueued => core.inbox.step(mut s, .Quiet(0)),
+        .Poll(false) if m.bug == .NeverAcquire => .None,
+        .Handle { own, .. } if m.bug == .AdmitAgain => core.inbox.step(mut s, .Handle { own, known: false }),
+        .Held(_) if m.bug == .NoCap => core.inbox.step(mut s, .Held(0)),
+        _ => core.inbox.step(mut s, event),
+    }
+}
+
+priv fn World.queued(w: World) -> u32 {
+    let n: u32 = 0
+    for m in w.msg { if m == .Queued { n += 1 } }
+    n
+}
+
+/// Process `p` runs, and its lease has not ended.
+priv fn World.holds(w: World, p: u8) -> bool { w.lease == p && w.role(p, .Owning) }
+
+/// Process `p` did not crash, and its core has `role`.
+priv fn World.role(w: World, p: u8, role: core.inbox.Role) -> bool { !w.crashed[p - 1] && w.cores[p - 1].role == role }
+
+/// Process `p` claimed a message that it has not answered.
+priv fn World.busy(w: World, p: u8) -> bool {
+    for m in 0..P { if w.msg[m] is .Claimed | .Handled && w.by[m] == p { return true } }
+    false
+}
+
+/// The host carries out what the core answered about request `r`.
+priv fn World.admit(mut w: World, r: u64, plan: core.inbox.Plan) {
+    match plan {
+        .Admit => {
+            if !w.journal[r] { w.version += 1 }
+            w.journal[r] = true
+            w.admitted[r] += 1
+        },
+        // The journal must hold what the core answers from it.
+        .Existing => { if !w.journal[r] { w.torn = true } },
+        _ => { w.torn = true },
+    }
+}
+
+/// Process `p` serves its own request.
+priv fn World.serve(mut w: World, m: Inbox, p: u64) {
+    w.msg[p] = .Served
+    let plan = m.ask(mut w.cores[p], .Handle { own: true, known: w.journal[p] })
+    w.admit(p, plan)
+}
+
+priv fn World.stop(mut w: World, p: u8) {
+    let i = (p - 1).to_u64()
+    w.crashed[i] = true
+    w.cores[i] = core.inbox.State { limit: w.cores[i].limit }
+    if w.lease == p { w.lease = 0 }
+    w.pending[i] = 0
+}
+
+impl verify.Named<Act> for Inbox {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Acquire(_) => "acquire",
+            .ServeLost(_) => "serve-lost",
+            .Strand(_) => "strand",
+            .Send(_) => "send",
+            .Claim(_) => "claim",
+            .Handle { .. } => "handle",
+            .Persist(_) => "persist",
+            .Answer { .. } => "answer",
+            .Receive(_) => "receive",
+            .Release(_) => "release",
+            .Crash(_) => "crash",
+            .Expire(_) => "expire",
+            .Notice(_) => "notice",
+            .Rest => "rest",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Inbox {
+    fn init(m: Self, mut out: Vec<World>) { out.push(World { cores: [core.inbox.State { limit: m.cap }; 3] }) }
+
+    fn actions(_m: Self, _w: World, mut out: Vec<Act>) {
+        for p: u8 in 1..4 {
+            out.push(.Acquire(p))
+            out.push(.ServeLost(p))
+            out.push(.Strand(p))
+            out.push(.Send(p))
+            out.push(.Claim(p))
+            out.push(.Persist(p))
+            out.push(.Receive(p))
+            out.push(.Release(p))
+            out.push(.Crash(p))
+            out.push(.Expire(p))
+            out.push(.Notice(p))
+            for m: u8 in 1..4 {
+                out.push(.Handle { p, m })
+                out.push(.Answer { p, m })
+            }
+        }
+        out.push(.Rest)
+    }
+
+    fn step(m: Self, before: World, a: Act) -> Option<World> {
+        let w = before
+        match a {
+            .Acquire(p) => {
+                let i = (p - 1).to_u64()
+                if w.crashed[i] || w.msg[i] == .Answered { return .None }
+                if w.cores[i].role == .Waiting && m.ask(mut w.cores[i], .Poll(false)) != .TryLease { return .None }
+                let mine: core.inbox.Mine = if w.msg[i] == .Queued { .Queued } else { .Claimed }
+                match m.ask(mut w.cores[i], .Lease { acquired: w.lease == 0, mine }) {
+                    .Own => w.serve(m, i),
+                    .Withdraw => {
+                        w.takes[i] += 1
+                        w.serve(m, i)
+                    },
+                    .Lost => { w.msg[i] = .Lost },
+                    _ => {
+                        // A core that may take a free lease does.
+                        if w.lease != 0 || before.cores[i].role is .Owning | .Done { return .None }
+                        w.torn = true
+                    },
+                }
+                w.lease = p
+            },
+            .ServeLost(p) => {
+                let i = (p - 1).to_u64()
+                if !w.holds(p) || w.msg[i] != .Lost || w.pending[i] != 0 { return .None }
+                w.serve(m, i)
+            },
+            .Strand(p) => {
+                let i = (p - 1).to_u64()
+                if !w.role(p, .Waiting) || !(w.msg[i] is .Claimed | .Handled) || w.lease == 0 || w.lease == w.by[i] { return .None }
+                if m.ask(mut w.cores[i], .Stranded) != .Again { return .None }
+                w.msg[i] = .Lost
+            },
+            .Send(p) => {
+                let i = (p - 1).to_u64()
+                if !w.role(p, .Idle) || w.lease == 0 { return .None }
+                match m.ask(mut w.cores[i], .Held(w.queued())) {
+                    .Enqueue => {
+                        w.msg[i] = .Queued
+                        w.seq[i] = w.clock
+                        w.clock += 1
+                        w.by[i] = 0
+                        w.takes[i] = 0
+                    },
+                    .InboxFull => {
+                        w.msg[i] = .Refused
+                        w.torn = w.queued() < m.cap
+                    },
+                    _ => { w.torn = true },
+                }
+            },
+            .Claim(p) => {
+                if !w.holds(p) || w.queued() == 0 { return .None }
+                let seqs: Vec<u64> = []
+                for i in 0..P { if w.msg[i] == .Queued { seqs.push(w.seq[i].to_u64()) } }
+                let plan = m.ask(mut w.cores[(p - 1).to_u64()], .Listed(seqs))
+                w.torn = true
+                for i in 0..P {
+                    if w.msg[i] == .Queued && plan == .Claim(w.seq[i].to_u64()) {
+                        w.msg[i] = .Claimed
+                        w.by[i] = p
+                        w.takes[i] += 1
+                        w.torn = false
+                    }
+                }
+            },
+            .Handle { p, m: message } => {
+                let (i, r) = ((p - 1).to_u64(), (message - 1).to_u64())
+                if !w.holds(p) || w.msg[r] != .Claimed || w.by[r] != p || w.pending[i] != 0 { return .None }
+                let plan = m.ask(mut w.cores[i], .Handle { own: false, known: w.journal[r] })
+                w.torn = !(plan is .Admit | .Existing)
+                w.pending[i] = message
+                w.known[i] = plan == .Existing
+                w.seen[i] = w.version
+            },
+            .Persist(p) => {
+                let i = (p - 1).to_u64()
+                if !w.role(p, .Owning) || w.pending[i] == 0 { return .None }
+                let r = (w.pending[i] - 1).to_u64()
+                w.pending[i] = 0
+                if w.seen[i] == w.version {
+                    if w.msg[r] == .Claimed && w.by[r] == p { w.msg[r] = .Handled }
+                    w.admit(r, if w.known[i] { .Existing } else { .Admit })
+                } else {
+                    // The store refuses an append to a journal that changed since the holder read it.
+                    w.stop(p)
+                }
+            },
+            .Answer { p, m: message } => {
+                let r = (message - 1).to_u64()
+                if !w.holds(p) || w.msg[r] != .Handled || w.by[r] != p { return .None }
+                w.torn = m.ask(mut w.cores[(p - 1).to_u64()], .Answered) != .None
+                w.msg[r] = .Answered
+            },
+            .Receive(p) => {
+                let i = (p - 1).to_u64()
+                if !w.role(p, .Waiting) || w.msg[i] != .Answered { return .None }
+                w.torn = m.ask(mut w.cores[i], .Poll(true)) != .Done
+            },
+            .Release(p) => {
+                let i = (p - 1).to_u64()
+                if !w.holds(p) || w.pending[i] != 0 { return .None }
+                let quiet = w.msg[i] == .Served && !w.busy(p) && w.queued() == 0
+                if m.ask(mut w.cores[i], .Quiet(w.queued())) == .Release {
+                    w.bad_release = !quiet
+                    w.lease = 0
+                } else {
+                    // X4 holds in both directions: a quiet owner may release.
+                    if !quiet { return .None }
+                    w.torn = true
+                }
+            },
+            .Crash(p) => {
+                if w.crashes == m.crashes || !w.role(p, .Owning) && !w.role(p, .Waiting) { return .None }
+                w.crashes += 1
+                w.stop(p)
+            },
+            .Expire(p) => {
+                let n: u8 = 0
+                for gone in w.expired { if gone { n += 1 } }
+                if n == m.expires || !w.holds(p) { return .None }
+                w.lease = 0
+                w.expired[(p - 1).to_u64()] = true
+            },
+            .Notice(p) => {
+                let i = (p - 1).to_u64()
+                if !w.expired[i] || !w.role(p, .Owning) || w.lease == p || w.pending[i] != 0 { return .None }
+                w.torn = m.ask(mut w.cores[i], .Stopped) != .Stop
+            },
+            .Rest => {},
+        }
+        // Nothing reads what the core of a finished process holds.
+        for i in 0..P { if w.cores[i].role == .Done { w.cores[i] = core.inbox.State { role: .Done, limit: m.cap } } }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let names: [(str, bool); 9] = [
+            ("OneOwner", one_owner(w)),
+            ("TakenOnce", w.takes[0] <= 1 && w.takes[1] <= 1 && w.takes[2] <= 1),
+            ("ClaimsInOrder", claims_in_order(w)),
+            ("QuietRelease", !w.bad_release),
+            ("LostOnlyByStop", lost_only_by_stop(w)),
+            ("AdmittedOnce", w.admitted[0] <= 1 && w.admitted[1] <= 1 && w.admitted[2] <= 1),
+            ("InboxBounded", w.queued() <= m.cap),
+            ("Plan", !w.torn),
+            ("Valid", w.cores[0].is_valid() && w.cores[1].is_valid() && w.cores[2].is_valid()),
+        ]
+        for (name, kept) in names { if !kept { broken.push(verify.FailureId.invariant(name, .Custom("law"))) } }
+    }
+}
+
+/// X1: an owner whose lease did not end by its deadline holds it.
+priv fn one_owner(w: World) -> bool {
+    for p: u8 in 1..4 { if w.role(p, .Owning) && !w.expired[(p - 1).to_u64()] && w.lease != p { return false } }
+    true
+}
+
+/// X3: every message that still waits came after every message that a holder claimed.
+priv fn claims_in_order(w: World) -> bool {
+    for m in 0..P {
+        if !(w.msg[m] is .Claimed | .Handled | .Answered) && !(w.msg[m] == .Lost && w.by[m] != 0) { continue }
+        for k in 0..P { if w.msg[k] == .Queued && w.seq[k] <= w.seq[m] { return false } }
+    }
+    true
+}
+
+/// X5: a message is lost only after its holder crashed, or its lease ended while it ran.
+priv fn lost_only_by_stop(w: World) -> bool {
+    for m in 0..P {
+        if w.msg[m] != .Lost { continue }
+        if w.by[m] == 0 { return false }
+        let holder = (w.by[m] - 1).to_u64()
+        if !w.crashed[holder] && !w.expired[holder] { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Moment { Waits(u8), Ended(u8) }
+
+/// The actions that a process keeps taking, one law for each pair.
+@derive(Copy, Eq, Hash)
+priv struct Law { bit: u8 }
+
+priv const LAWS: u8 = 39
+
+impl verify.Temporal<World, Act, Moment, Law> for Inbox {
+    fn holds(_m: Self, at: Moment, w: World) -> bool {
+        match at {
+            .Waits(p) => w.role(p, .Waiting) && w.msg[(p - 1).to_u64()] is .Queued | .Claimed | .Handled,
+            .Ended(p) => w.crashed[(p - 1).to_u64()] || w.msg[(p - 1).to_u64()] is .Answered | .Served | .Lost | .Refused,
+        }
+    }
+
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        let bit: u8 = match a {
+            .Acquire(p) => p - 1,
+            .ServeLost(p) => p + 2,
+            .Claim(p) => p + 5,
+            .Receive(p) => p + 8,
+            .Strand(p) => p + 11,
+            .Persist(p) => p + 14,
+            .Notice(p) => p + 17,
+            .Handle { p, m } => 21 + (p - 1) * 3 + m - 1,
+            .Answer { p, m } => 30 + (p - 1) * 3 + m - 1,
+            .Send(_) | .Release(_) | .Crash(_) | .Expire(_) | .Rest => { return .None },
+        }
+        .Some(Law { bit })
+    }
+
+    fn law_bit(_m: Self, law: Law) -> u8 { law.bit }
+
+    // X5: every message that a running sender waits on ends.
+    fn properties(_m: Self, mut props: Vec<verify.Property<Moment>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for p: u8 in 1..4 { props.push(.LeadsTo { trigger: .Waits(p), response: .Ended(p) }) }
+        for bit in 0..LAWS { fair.push(.Weak { law: Law { bit } }) }
+    }
+}
+
+/// Explores `m` to the end, whose count of states TLC gives, and proves that every message ends.
+priv fn prove(m: Inbox, states: u64) needs { std.test.Asserts } {
+    let sp = verify.spec<Inbox, World, Act>(m)
+    let space = sp.explore(.{ name: "inbox" })
+    // An owner past its deadline still counts a claim whose sender already sent the message again, which the
+    // spec forgets. Without that count the states are TLC's.
+    let seen: std.Set<World> = []
+    for i in 0..space.states_len() {
+        let .Some(w) = space.get_cloned(i) else { continue }
+        for p in 0..P { w.cores[p].active = 0 }
+        seen.insert(w)
+    }
+    assert seen.len() == states
+    sp.liveness(space, .{ name: "inbox" })
+}
+
+test "every law holds for an inbox of one message and a crash" { prove(Inbox { cap: 1, crashes: 1 }, 42_002) }
+
+test "every law holds for an inbox of two messages and two crashes" { prove(Inbox { cap: 2, crashes: 2 }, 76_631) }
+
+test "each defect planted in the inbox core breaks its law" {
+    let bugs: [(Bug, str); 8] = [
+        (.IgnoreLease, "OneOwner"),
+        (.StopIgnored, "Plan"),
+        (.WithdrawClaimed, "TakenOnce"),
+        (.NewestFirst, "ClaimsInOrder"),
+        (.ReleaseBusy, "QuietRelease"),
+        (.ReleaseQueued, "QuietRelease"),
+        (.AdmitAgain, "AdmittedOnce"),
+        (.NoCap, "InboxBounded"),
+    ]
+    for (bug, law) in bugs {
+        // Two messages must wait for an order between them.
+        let m = Inbox { cap: if bug == .NewestFirst { 2 } else { 1 }, crashes: 1, bug }
+        let found = verify.spec<Inbox, World, Act>(m).try_explore(.{ name: "inbox" })
+        verify.breaks(law.clone(), found.verdict.clone(), op: .Some(law.clone())).assert_caught()
+    }
+}
+
+test "a sender that never tries the lease, or waits for its new owner, waits for ever" {
+    let bugs: [Bug; 2] = [.NeverAcquire, .WaitOutOwner]
+    for bug in bugs {
+        let sp = verify.spec<Inbox, World, Act>(Inbox { cap: 1, crashes: 1, bug })
+        let walked = sp.try_explore(.{ name: "inbox" })
+        assert walked.verdict is .Proved { .. }
+        verify.breaks("EveryMessageEnds", sp.try_liveness(walked.space, .{ name: "inbox" }), .{}).assert_caught()
+    }
+}
