@@ -23,7 +23,8 @@ run of [`offload.sh`](../../src/core/offload.sh) in one of them, sent as an `sh.
 one call.
 
 A workspace that is no repository but holds exactly one in a directory stands for that one, and the command
-runs there. `git clone` in an empty workspace leaves it so. With two, the call refuses.
+runs there. `git clone` in an empty workspace leaves it so. With two, the call refuses. A
+hidden directory does not count, since tools such as nvm keep clones of their own there.
 
 A **tree** is git's record of the files that it tracks or does not ignore. Ignored files never travel,
 so each machine keeps its own installed packages.

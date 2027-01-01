@@ -94,7 +94,8 @@ lock() {
 command -v git >/dev/null || fail 'git is not installed there.'
 cd -- "$root" 2>/dev/null || fail "The directory $root does not exist."
 if ! top=$(g rev-parse --show-toplevel 2>&1); then
-  # A workspace that only holds a clone, as `git clone` in an empty workspace leaves it.
+  # A workspace that only holds a clone, as `git clone` in an empty workspace leaves it. `*/` skips
+  # hidden directories, where tools such as nvm keep clones of their own.
   only=
   for one in */; do
     [ -e "$one.git" ] || continue

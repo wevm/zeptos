@@ -96,7 +96,7 @@ const setup =
     \\  echo "$name" >"$name/a.txt"
     \\  echo staged >"$name/staged.txt"
     \\  git -C "$name" add staged.txt
-    \\  mkdir -p "in/$name"; ln -s "$PWD/$name" "in/$name/clone"
+    \\  mkdir -p "in/$name/.tool/.git"; ln -s "$PWD/$name" "in/$name/clone"
     \\done
 ;
 
