@@ -420,7 +420,7 @@ pub struct Engine {
     /// The conversation: serialized messages, oldest first. A segment may hold several comma-joined
     /// messages, such as the claude harness's first prompt.
     history: Vec<Vec<u8>> = []
-    digest: core.journal.Conversation = core.journal.Conversation.new()
+    digest: core.journal.Conversation
     prompts: u32 = 0
     /// Turns this engine began, the turn number of the codex turn metadata.
     turns: u32 = 0
@@ -443,7 +443,7 @@ pub struct Engine {
     request: Vec<u8> = []
     request_hint: u64 = 0
 
-    reply: engine.reply.Reply
+    reply: reply.Reply
     /// One tool core call per tool call of the reply.
     batch: core.tools.Reply
     hooks: Hooks = Hooks {}
@@ -466,3 +466,22 @@ pub struct Engine {
     /// Whether the next prompt says that the running turn was cancelled, once it is.
     cancel_note: bool = true
 }
+
+/// Opens a session, which a host then gives its `settings`. The queue takes 1 to 64 requests, and a turn at least one
+/// model call.
+pub fn Engine.open(limits: Limits) -> Engine fails { Error } {
+    if limits.queue == 0 || limits.queue > core.queue.MAX_LIMIT.to_u32() || limits.model_calls == 0 { fail Error.InvalidCommand }
+    Engine {
+        limits,
+        digest: core.journal.Conversation.new(),
+        queue: core.queue.State { limit: limits.queue.to_u8() },
+        run: Run.new([], limits.model_calls),
+        stream: Stream.new(limits),
+        reply: reply.Reply.new(limits.reply_bytes, limits.result_bytes, std.math.min(limits.tool_calls, 65_535)),
+        batch: core.tools.Reply { calls: [] },
+        log: Journal { state: core.journal.State.new(limits.batch_width(), MAX_NESTS) },
+    }
+}
+
+/// Whether the session stopped for a `yield`, with every record stored.
+pub fn Engine.has_yielded(e: Engine) -> bool { e.yielded }

@@ -1,0 +1,80 @@
+// An engine behind the six functions of `zeptos_*` (engine.c). Each call passes the operations and events that the engine left to
+// the host before it returns.
+namespace capi
+
+extern service Host {
+    /// Passes an operation to the host behind `host`, which reads `payload` during the call. That of a fetch stays until the engine
+    /// closes the fetch, and that of a store until the host answers it.
+    fn op(host: u64, id: u64, stream: u64, kind: u32, flags: u32, limit: u32, payload: [u8]) = "zeptos_blood_engine_op"
+    /// Passes an event.
+    fn emit(host: u64, event: [u8]) = "zeptos_blood_engine_emit"
+}
+
+const ENGINE: std.hot.BoxKey<engine.Engine> = std.hot.box_key<engine.Engine>()
+
+const INVALID_ARGUMENT: i32 = -6
+
+/// The codes of `zeptos_status`, which are public contract.
+fn status_of(refused: engine.Error) -> i32 {
+    match refused {
+        .InvalidCommand => -2,
+        .Busy => -3,
+        .NoRun => -4,
+        .UnknownOperation => -5,
+        .QueueFull => -7,
+        .NotQueued => -8,
+        .NotRunning => -9,
+        .Conflict => -10,
+        .Corrupt => -11,
+        .LimitExceeded => -12,
+        .Unsupported => -13,
+    }
+}
+
+/// Runs `f` on the engine behind `raw`, and passes on what it left.
+@inline(never)
+fn with_engine(raw: u64, host: u64, missing: i32, f: (mut engine.Engine) -> i32) -> i32 needs { Host } {
+    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return missing }
+    let answer = f(mut e)
+    for at in 0..e.items() {
+        match e.item_op(at) {
+            .Some(op) => Host.op(host, op.id, op.stream, op.kind.code().to_u32(), op.flags.to_u32(), op.limit, e.item_payload(at)),
+            .None => Host.emit(host, e.item_payload(at)),
+        }
+    }
+    std.hot.box_restore(move lease, move e)
+    answer
+}
+
+@export("zeptos_blood_engine_open")
+pub fn engine_open(event_bytes: u32, read_bytes: u32, scratch_bytes: u32, reply_bytes: u32, request_bytes: u32, tool_calls: u32, result_bytes: u32, queue: u32, model_calls: u32) -> u64 {
+    let limits = engine.Limits { event_bytes, read_bytes, scratch_bytes, reply_bytes, request_bytes, tool_calls, result_bytes, queue, model_calls }
+    let .Ok(e) = try engine.Engine.open(limits) else { return 0 }
+    std.hot.try_box_new_shared_with_key<engine.Engine>(move e, ENGINE).ok() ?? 0
+}
+
+@export("zeptos_blood_engine_close")
+pub fn engine_close(raw: u64) { if move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
+
+@export("zeptos_blood_engine_command")
+pub fn engine_command(raw: u64, host: u64, bytes: [u8]) -> i32 needs { Host } {
+    with_engine(raw, host, INVALID_ARGUMENT) { mut e =>
+        match try e.command(bytes) {
+            .Ok(_) => 0,
+            .Err(refused) => status_of(refused),
+        }
+    }
+}
+
+@export("zeptos_blood_engine_complete")
+pub fn engine_complete(raw: u64, host: u64, id: u64, status: u32, bytes: [u8]) -> i32 needs { Host } {
+    with_engine(raw, host, INVALID_ARGUMENT) { mut e =>
+        match try e.complete(id, status, bytes) {
+            .Ok(_) => 0,
+            .Err(refused) => status_of(refused),
+        }
+    }
+}
+
+@export("zeptos_blood_engine_poll")
+pub fn engine_poll(raw: u64, host: u64) -> u32 needs { Host } { with_engine(raw, host, 0) { mut e => e.poll().to_i32() }.to_u32() }

@@ -1,0 +1,6 @@
+/// The engine: one session of an agent, which decides everything and does no I/O.
+Package {
+    name: "engine"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "harness" }, Dep { name: "reply" }, Dep { name: "schema" }, Dep { name: "cells" }]
+}

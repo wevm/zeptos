@@ -1,0 +1,160 @@
+// The engine, `zeptos_*`: six functions, natively and in the Wasm module under the same names.
+//
+// A native host passes two callbacks to `zeptos_open`. A Wasm host passes NULL and provides the imports
+// `env.zeptos_host_op(engine, header, payload, len)` and `env.zeptos_host_emit(engine, event, len)`, since
+// JavaScript cannot pass a function pointer without a table. Neither may call back into the engine: a host
+// queues each operation and answers it later with `zeptos_complete`.
+//
+// src/abi.golden pins the layout of every type here.
+#include "shim.h"
+
+typedef struct {
+  uint64_t id;
+  uint64_t node;
+  uint64_t stream;
+  uint32_t hand;
+  uint16_t kind;
+  uint16_t flags;
+  uint32_t len;
+  uint32_t limit;
+} zeptos_op_header;
+
+typedef struct {
+  uint32_t event_bytes;
+  uint32_t read_bytes;
+  uint32_t scratch_bytes;
+  uint32_t reply_bytes;
+  uint32_t request_bytes;
+  uint32_t tool_calls;
+  uint32_t result_bytes;
+  uint32_t queue;
+  uint32_t model_calls;
+} zeptos_limits;
+
+typedef struct {
+  void *ctx;
+  void (*op)(void *ctx, const zeptos_op_header *header, const uint8_t *payload, size_t len);
+  void (*emit)(void *ctx, const uint8_t *event, size_t len);
+} zeptos_host;
+
+_Static_assert(sizeof(zeptos_op_header) == 40, "src/abi.golden");
+_Static_assert(offsetof(zeptos_op_header, limit) == 36, "src/abi.golden");
+_Static_assert(sizeof(zeptos_limits) == 36, "src/abi.golden");
+
+#define INVALID_ARGUMENT (-6)
+
+// An engine, its host, and the buffer that `zeptos_allocate` lends.
+struct handle {
+  uint64_t box;
+  zeptos_host host;
+  uint8_t *input;
+  size_t input_len;
+};
+
+// Where a host with no engine yet writes the limits that it passes to `zeptos_open`.
+static zeptos_limits open_limits;
+
+uint64_t zeptos_blood_engine_open(uint32_t event_bytes, uint32_t read_bytes, uint32_t scratch_bytes, uint32_t reply_bytes, uint32_t request_bytes, uint32_t tool_calls, uint32_t result_bytes, uint32_t queue, uint32_t model_calls);
+void zeptos_blood_engine_close(uint64_t box);
+int32_t zeptos_blood_engine_command(uint64_t box, uint64_t host, const uint8_t *bytes, size_t len);
+int32_t zeptos_blood_engine_complete(uint64_t box, uint64_t host, uint64_t id, uint32_t status, const uint8_t *bytes, size_t len);
+uint32_t zeptos_blood_engine_poll(uint64_t box, uint64_t host);
+
+#if defined(__wasm__)
+#define IMPORT(name) __attribute__((import_module("env"), import_name(#name)))
+IMPORT(zeptos_host_op) extern void zeptos_host_op(void *engine, const zeptos_op_header *header, const uint8_t *payload, uint32_t len);
+IMPORT(zeptos_host_emit) extern void zeptos_host_emit(void *engine, const uint8_t *event, uint32_t len);
+#endif
+
+void zeptos_blood_engine_op(uint64_t host, uint64_t id, uint64_t stream, uint32_t kind, uint32_t flags, uint32_t limit, const uint8_t *payload, size_t len) {
+  struct handle *h = (struct handle *)(uintptr_t)host;
+  zeptos_op_header header = {.id = id, .stream = stream, .kind = (uint16_t)kind, .flags = (uint16_t)flags, .len = (uint32_t)len, .limit = limit};
+#if defined(__wasm__)
+  zeptos_host_op(h, &header, payload, (uint32_t)len);
+#else
+  h->host.op(h->host.ctx, &header, payload, len);
+#endif
+}
+
+void zeptos_blood_engine_emit(uint64_t host, const uint8_t *event, size_t len) {
+  struct handle *h = (struct handle *)(uintptr_t)host;
+#if defined(__wasm__)
+  zeptos_host_emit(h, event, (uint32_t)len);
+#else
+  h->host.emit(h->host.ctx, event, len);
+#endif
+}
+
+// Opens an engine. `limits` may be NULL for the defaults. `host` is NULL in Wasm and only there. Returns NULL when
+// memory runs out or the arguments are wrong.
+void *EXPORT(zeptos_open)(const zeptos_limits *limits, const zeptos_host *host) {
+#if defined(__wasm__)
+  if (host != NULL) return NULL;
+#else
+  if (host == NULL) return NULL;
+#endif
+  static const zeptos_limits defaults = {65536, 16384, 65536, 1048576, 33554432, 64, 8388608, 16, 500};
+  const zeptos_limits *l = limits == NULL ? &defaults : limits;
+  struct handle *h = zeptos_blood_take(sizeof *h);
+  if (h == NULL) return NULL;
+  *h = (struct handle){0};
+  if (host != NULL) h->host = *host;
+  h->box = zeptos_blood_engine_open(l->event_bytes, l->read_bytes, l->scratch_bytes, l->reply_bytes, l->request_bytes, l->tool_calls, l->result_bytes, l->queue, l->model_calls);
+  CHECK();
+  if (h->box == 0) {
+    zeptos_blood_drop(h, sizeof *h);
+    return NULL;
+  }
+  return h;
+}
+
+void EXPORT(zeptos_close)(void *engine) {
+  struct handle *h = engine;
+  if (h == NULL) return;
+  zeptos_blood_engine_close(h->box);
+  CHECK();
+  zeptos_blood_drop(h->input, h->input_len);
+  zeptos_blood_drop(h, sizeof *h);
+}
+
+// Returns `len` bytes for the host to write a command or an answer into, valid until the next `zeptos_allocate`. With no
+// engine it returns memory for the limits of the next `zeptos_open`.
+uint8_t *EXPORT(zeptos_allocate)(void *engine, size_t len) {
+  struct handle *h = engine;
+  if (h == NULL) return len > sizeof open_limits ? NULL : (uint8_t *)&open_limits;
+  if (h->input_len < len || h->input == NULL) {
+    size_t size = len > h->input_len * 2 ? len : h->input_len * 2;
+    if (size == 0) size = 1;
+    uint8_t *grown = zeptos_blood_take(size);
+    if (grown == NULL) return NULL;
+    zeptos_blood_drop(h->input, h->input_len);
+    h->input = grown;
+    h->input_len = size;
+  }
+  return h->input;
+}
+
+int32_t EXPORT(zeptos_command)(void *engine, const uint8_t *bytes, size_t len) {
+  struct handle *h = engine;
+  if (h == NULL || (bytes == NULL && len != 0)) return INVALID_ARGUMENT;
+  int32_t status = zeptos_blood_engine_command(h->box, (uint64_t)(uintptr_t)h, bytes, len);
+  CHECK();
+  return status;
+}
+
+int32_t EXPORT(zeptos_complete)(void *engine, uint64_t id, uint32_t status, const uint8_t *bytes, size_t len) {
+  struct handle *h = engine;
+  if (h == NULL || (bytes == NULL && len != 0)) return INVALID_ARGUMENT;
+  int32_t answer = zeptos_blood_engine_complete(h->box, (uint64_t)(uintptr_t)h, id, status, bytes, len);
+  CHECK();
+  return answer;
+}
+
+// Runs until no progress is possible. Returns how many operations the engine waits for.
+uint32_t EXPORT(zeptos_poll)(void *engine) {
+  struct handle *h = engine;
+  if (h == NULL) return 0;
+  uint32_t open = zeptos_blood_engine_poll(h->box, (uint64_t)(uintptr_t)h);
+  CHECK();
+  return open;
+}
