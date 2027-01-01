@@ -1,12 +1,12 @@
-//! Applies each planted bug in a packet's `mutations.json` to a copy of its module and requires
-//! the module's checks to catch it. A mutation whose `find` text is gone fails the run, so a
+//! Applies each planted bug of a Zig or Lean file in a `mutations.json` to a copy of its module and
+//! requires the module's checks to catch it. `tools/plant.zig` plants those of the Blood sources. A mutation whose `find` text is gone fails the run, so a
 //! refactor cannot silently retire a check.
 //!
 //! Usage:
 //!   mutate <mutations.json> --clean <check command...>
 //!   mutate <mutations.json> --index N <check command...>
 //!   mutate <mutations.json> --strict N <check command...>
-//!   mutate <mutations.json> --tree <zig> [--shard I/N] [-Doption...]
+//!   mutate <mutations.json> --tree <zig> [--shard I/N] [--check WORD]... [-Doption...]
 //!
 //! `--clean` runs the check command on the unpatched file, and `--index N` on mutation N, with
 //! `ZEPTOS_MUTANT` set to the file. `build.zig` makes one step of each, so the build runner runs
@@ -24,12 +24,15 @@
 //! With `--tree`, each mutation names in `check` the `zig build` arguments of the integration
 //! checks that must catch it, such as `["scenarios", "-Dscenario=queue-steer"]`. A module that
 //! the hosts reach only through `core` cannot be swapped by one `-M` flag, so the tracked files
-//! are copied to `/tmp/zeptos-mutant-tree`, the mutant is written in place there, and the build runs
+//! are copied to `/tmp/zeptos-mutant-tree-<hash of the checkout>`, the mutant is written in place there, and the build runs
 //! in that copy. Each distinct check must pass on the unpatched copy first. A compile error in
 //! the build's output counts as a mutant that does not build. A mutation that no host can reach
 //! holds the reason in `unreachable`, and the run prints it instead of planting it. `--shard I/N`
 //! plants mutations I, I+N, and so on, and checks only the unpatched checks they name, so CI
-//! splits a packet's tree builds across jobs. Every build of the copy takes the options.
+//! splits a packet's tree builds across jobs. Every build of the copy takes the options. `--check`
+//! gives the arguments of the check of a table whose mutations name none, such as a simulation's,
+//! and then `unreachable` leaves no mutation out. The mutations of a file that `tools/plant.zig`
+//! plants are left to it, except those that only `traces` catches.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -66,24 +69,30 @@ pub fn main(init: std.process.Init) !void {
     if (args.len < 4) {
         std.debug.print(
             "usage: mutate <mutations.json> (--clean | --index N) <check command...>\n       " ++
-                "mutate <mutations.json> --tree <zig> [--shard I/N] [-Doption...]\n",
+                "mutate <mutations.json> --tree <zig> [--shard I/N] [--check WORD]... [-Doption...]\n",
             .{},
         );
         std.process.exit(2);
     }
     const table_text = try std.Io.Dir.cwd().readFileAlloc(io, args[1], arena, .limited(1 << 20));
     const table = try std.json.parseFromSliceLeaky(Table, arena, table_text, .{});
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, table.file, arena, .limited(16 << 20));
     if (std.mem.eql(u8, args[2], "--tree")) {
         const sharded = args.len >= 6 and std.mem.eql(u8, args[4], "--shard");
         const shard: Shard = if (sharded) try parseShard(args[5]) else .{};
-        const command = try arena.alloc([]const u8, 2 + args.len - @as(usize, if (sharded) 6 else 4));
-        command[0] = args[3];
-        command[1] = "build";
-        for (args[if (sharded) 6 else 4..], command[2..]) |arg, *slot| slot.* = arg;
-        return tree(arena, io, init.environ_map, table, source, command, shard);
+        var command: std.ArrayList([]const u8) = .empty;
+        var check: std.ArrayList([]const u8) = .empty;
+        try command.appendSlice(arena, &.{ args[3], "build" });
+        var at: usize = if (sharded) 6 else 4;
+        while (at < args.len) : (at += 1) {
+            if (std.mem.eql(u8, args[at], "--check") and at + 1 < args.len) {
+                at += 1;
+                try check.append(arena, args[at]);
+            } else try command.append(arena, args[at]);
+        }
+        return tree(arena, io, init.environ_map, try rowsOf(arena, table, check.items, shard), command.items);
     }
 
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, table.file, arena, .limited(16 << 20));
     const dir = "/tmp/zeptos-mutants";
     try std.Io.Dir.cwd().createDirPath(io, dir);
     // Mutants of every table run at once, and ids repeat across tables, so each file name holds
@@ -136,6 +145,32 @@ pub fn main(init: std.process.Init) !void {
             .check = args[4..],
         },
     )) std.process.exit(1);
+}
+
+/// The mutations of `table` that the copy of the tree plants, each with its check.
+fn rowsOf(arena: std.mem.Allocator, table: Table, check: []const []const u8, shard: Shard) !Table {
+    assert(shard.count > 0);
+    assert(shard.index < shard.count);
+    var rows: std.ArrayList(Mutation) = .empty;
+    for (table.code, 0..) |row, index| {
+        if (index % shard.count != shard.index) continue;
+        const file = if (row.file.len > 0) row.file else table.file;
+        const traced = row.check.len > 0 and std.mem.eql(u8, row.check[0], "traces");
+        const script = std.mem.eql(u8, file, "src/core/offload.sh");
+        if (!traced and (script or std.mem.endsWith(u8, file, ".blood"))) continue;
+        // The kernel is Blood, so a Zig file of it is in no program and its bug would read as missed.
+        if (std.mem.startsWith(u8, file, "src/") and std.mem.endsWith(u8, file, ".zig")) {
+            std.debug.print("FAIL {s}: no program builds {s}\n", .{ row.id, file });
+            std.process.exit(1);
+        }
+        var kept = row;
+        if (check.len > 0) {
+            kept.check = check;
+            kept.@"unreachable" = "";
+        }
+        try rows.append(arena, kept);
+    }
+    return .{ .about = table.about, .file = table.file, .code = rows.items };
 }
 
 /// Where `plant` writes a mutant, and the check it runs on it.
@@ -216,15 +251,16 @@ fn tree(
     io: std.Io,
     environ: *const std.process.Environ.Map,
     table: Table,
-    source: []const u8,
     /// `zig build` and the options of each build.
     command: []const []const u8,
-    shard: Shard,
 ) !void {
-    assert(shard.count > 0);
-    assert(shard.index < shard.count);
-    const root = "/tmp/zeptos-mutant-tree";
     const cwd = std.Io.Dir.cwd();
+    const here = try cwd.realPathFileAlloc(io, ".", arena);
+    const root = try arena.print("/tmp/zeptos-mutant-tree-{x}", .{std.hash.Wyhash.hash(0, here)});
+    try cwd.createDirPath(io, root);
+    // The runs of two tables take turns on the copy.
+    const lock = try cwd.createFile(io, try arena.print("{s}.lock", .{root}), .{ .truncate = false, .lock = .exclusive });
+    defer lock.close(io);
     const listed = try std.process.run(
         arena,
         io,
@@ -253,13 +289,8 @@ fn tree(
         .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .path = root } },
     );
     if (!init_git.term.success()) return error.GitInit;
-    // The copy holds this worktree's edits, so the mutants patch what is checked here.
-    const target = try std.fs.path.join(arena, &.{ root, table.file });
-    try cwd.writeFile(io, .{ .sub_path = target, .data = source });
-
     var checked: std.StringHashMapUnmanaged(void) = .empty;
-    for (table.code, 0..) |m, index| {
-        if (index % shard.count != shard.index) continue;
+    for (table.code) |m| {
         if (m.@"unreachable".len > 0) continue;
         if (m.check.len == 0) {
             std.debug.print("FAIL {s}: names no integration check\n", .{m.id});
@@ -282,8 +313,7 @@ fn tree(
     var missed: usize = 0;
     var skipped: usize = 0;
     var planted: usize = 0;
-    for (table.code, 0..) |m, index| {
-        if (index % shard.count != shard.index) continue;
+    for (table.code) |m| {
         planted += 1;
         // The lab still catches it. No host reaches the state it breaks, and the reason is listed.
         if (m.@"unreachable".len > 0) {
@@ -294,13 +324,9 @@ fn tree(
             skipped += 1;
             continue;
         }
-        // A mutation of another file patches that file's copy in the tree.
         const file = if (m.file.len > 0) m.file else table.file;
         const path = try std.fs.path.join(arena, &.{ root, file });
-        const original = if (m.file.len > 0)
-            try cwd.readFileAlloc(io, path, arena, .limited(16 << 20))
-        else
-            source;
+        const original = try cwd.readFileAlloc(io, path, arena, .limited(16 << 20));
         const count = std.mem.count(u8, original, m.find);
         if (count != 1) {
             std.debug.print(
@@ -339,8 +365,8 @@ fn tree(
         }
     }
     std.debug.print(
-        "{d} of {d} mutations, {d} missed, {d} unreachable\n",
-        .{ planted, table.code.len, missed, skipped },
+        "{d} mutations, {d} missed, {d} unreachable\n",
+        .{ planted, missed, skipped },
     );
     if (missed != 0) std.process.exit(1);
 }

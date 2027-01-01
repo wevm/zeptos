@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/engine.zig that bindings/zig/sim/engine.zig must catch. restored_mark_stale is the bug the sim found. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/engine_check.sh to fail.",
+  "about": "Planted bugs in src/engine.zig that bindings/zig/sim/engine.zig must catch. restored_mark_stale is the bug the sim found. `zig build mutate -Dpackets=sim-engine` requires the simulation to catch each.",
   "file": "src/engine.zig",
   "code": [
     {

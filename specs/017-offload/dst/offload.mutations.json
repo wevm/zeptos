@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/core/offload.sh, the steps of a run_on_hand call, that bindings/zig/sim/offload.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/offload_check.sh to fail.",
+  "about": "Planted bugs in src/core/offload.sh, the steps of a run_on_hand call, that bindings/zig/sim/offload.zig must catch. `zig build mutate -Dpackets=sim-offload` requires the simulation to catch each.",
   "file": "src/core/offload.sh",
   "code": [
     {

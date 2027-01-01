@@ -55,9 +55,9 @@
     {
       "id": "run_a_cut_call",
       "breaks": "V4",
-      "file": "src/engine.zig",
-      "find": "                    self.chat_reducer.phase == .finished) return self.onChatEvent(\"[DONE]\");\n",
-      "replace": "                    self.chat_reducer.phase != .done) {\n                    self.chat_reducer.phase = .finished;\n                    return self.onChatEvent(\"[DONE]\");\n                }\n",
+      "file": "src/engine/stream.blood",
+      "find": "if e.on(.Generic) && stream.chat.is_finished() { e.on_event(mut stream, b\"[DONE]\") }",
+      "replace": "if e.on(.Generic) {\n            // A chunk with a finish reason stands for the one that the cut took.\n            if !stream.chat.is_finished() { e.on_event(mut stream, b\"{\\\"choices\\\":[{\\\"index\\\":0,\\\"delta\\\":{},\\\"finish_reason\\\":\\\"tool_calls\\\"}]}\") }\n            e.on_event(mut stream, b\"[DONE]\")\n        }",
       "check": [
         "scenarios",
         "-Dscenario=generic-cut-call"

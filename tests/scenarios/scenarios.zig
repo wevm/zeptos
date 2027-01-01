@@ -3,7 +3,7 @@
 //! scenarios through the TypeScript package on the wasm engine and compares with the same
 //! goldens, so the two bindings agree whenever both pass, and a failure names the binding that
 //! drifted. Usage: scenarios ZEPTOS_MOCK TESTS_DIR ZEPTOS [NAME,...]. With
-//! `ZEPTOS_SCENARIO_FIRST_FAIL=1` the run stops at its first failure, which `tools/mutate.zig` uses
+//! `ZEPTOS_SCENARIO_FIRST_FAIL=1` the run stops at its first failure, which `zig build mutants` uses
 //! to find the scenario that catches a planted bug.
 //!
 //! A transcript holds what a binding does that the other can observe: every request the mock

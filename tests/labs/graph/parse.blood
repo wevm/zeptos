@@ -1,0 +1,179 @@
+// The reading of a graph, and the search for the shortest path to each state.
+namespace graph
+
+/// What the reading holds besides the graph.
+struct Reader {
+    g: Graph = Graph {}
+    texts: std.Map<Vec<u8>, u32> = std.Map.new()
+    /// The place of each of TLC's state ids.
+    states: std.Map<i64, u32> = std.Map.new()
+    /// The edges by TLC's ids, since an edge can come before its target.
+    edges: Vec<(i64, i64, u32, u32)> = []
+    line: u32 = 0
+}
+
+pub fn parse(text: [u8]) -> Graph fails { Malformed } {
+    let r = Reader {}
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        r.line += 1
+        r.read_line(text[at..end])?
+        at = end + 1
+    }
+    for (from, to, label, line) in r.edges {
+        let .Some(source) = r.states.get_cloned(from) else { fail .State(line) }
+        let .Some(target) = r.states.get_cloned(to) else { fail .State(line) }
+        r.g.edges.push(Edge { from: source, to: target, label })
+    }
+    if r.g.initials.is_empty() { fail .NoInitialState }
+    let g = move r.g
+    g.index_edges()
+    g.search()
+    g
+}
+
+/// Reads a state or an edge. A line that starts with no id is the frame of the dot file.
+fn Reader.read_line(mut r: Reader, line: [u8]) fails { Malformed } {
+    let at: u64 = 0
+    let .Some(from) = id_at(line, mut at) else { return }
+    if at == line.len() || line[at] != ' ' { return }
+    let rest = line[at + 1..]
+    let .Some(label) = label_of(rest) else { fail .Line(r.line) }
+    if rest.starts_with(b"-> ") {
+        let target: u64 = 3
+        let .Some(to) = id_at(rest, mut target) else { fail .Line(r.line) }
+        let name = r.intern(label)
+        r.edges.push((from, to, name, r.line))
+        return
+    }
+    if r.states.contains(from) { fail .State(r.line) }
+    let state = r.g.states
+    r.states.insert(from, state)
+    r.g.states += 1
+    if std.bytes.find(rest, 0, rest.len(), b"style = filled") < rest.len() { r.g.initials.push(state) }
+    r.read_values(label)?
+}
+
+/// TLC's id of a state, which `at` moves past.
+fn id_at(line: [u8], mut at: u64) -> Option<i64> { try std.bytes.parse_i64(line, 10, mut at) }
+
+/// The text of `label="…"`, whose escapes stay.
+fn label_of(rest: [u8]) -> Option<[u8]> from { rest } {
+    let mark = b"label=\""
+    let start = std.bytes.find(rest, 0, rest.len(), mark)
+    if start == rest.len() { return .None }
+    start += mark.len()
+    let at = start
+    while at < rest.len() {
+        if rest[at] == '"' { return .Some(rest[start..at]) }
+        at += if rest[at] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+/// Splits `/\ name = value\n/\ ...` into the values of one state. TLC wraps a long value onto lines that do not
+/// start with `/\`.
+fn Reader.read_values(mut r: Reader, label: [u8]) fails { Malformed } {
+    let first = r.g.states == 1
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < label.len() {
+        let end = line_end(label, at)
+        let line = label[at..end]
+        at = end + 2
+        // A model with one variable writes no `/\`.
+        let equals = std.bytes.find(line, 0, line.len(), b" = ")
+        if equals == line.len() { fail .Variables(r.line) }
+        let name = trimmed(line[..equals])
+        let value = line[equals + 3..].to_vec()
+        while at < label.len() && !label[at..].starts_with(b"/\\") {
+            let next = line_end(label, at)
+            value.push(' ')
+            value.push_bytes(spaceless(label[at..next]))
+            at = next + 2
+        }
+        if first { r.g.names.push(name.to_vec()) }
+        if count >= r.g.names.len() || r.g.names[count] != name { fail .Variables(r.line) }
+        let text = r.intern(bare(value))
+        r.g.values.push(text)
+        count += 1
+    }
+    if count == 0 || count != r.g.names.len() { fail .Variables(r.line) }
+}
+
+/// Where the line of a label at `at` ends: before an escaped `\n`, or at the end.
+fn line_end(label: [u8], at: u64) -> u64 {
+    let i = at
+    while i + 1 < label.len() {
+        if label[i] == '\\' {
+            if label[i + 1] == 'n' { return i }
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    label.len()
+}
+
+/// A variable's name without the `/\` before it, whose backslash the file escapes.
+fn trimmed(name: [u8]) -> [u8] from { name } {
+    let at: u64 = 0
+    while at < name.len() && (name[at] == '/' || name[at] == '\\' || name[at] == ' ') { at += 1 }
+    name[at..]
+}
+
+fn spaceless(line: [u8]) -> [u8] from { line } {
+    let start: u64 = 0
+    let end = line.len()
+    while start < end && line[start] == ' ' { start += 1 }
+    while end > start && line[end - 1] == ' ' { end -= 1 }
+    line[start..end]
+}
+
+fn Reader.intern(mut r: Reader, text: [u8]) -> u32 {
+    // The map gives its keys places in the order they came, as `texts` of the graph does.
+    if (try r.texts.index_of_slice(text)) is .Ok(at) { return at.to_u32() }
+    let id = r.g.texts.len().to_u32()
+    r.g.texts.push(text.to_vec())
+    r.texts.insert(text.to_vec(), id)
+    id
+}
+
+/// Lists the edges that leave each state, in the order of the file.
+fn Graph.index_edges(mut g: Graph) {
+    let count = g.states.to_u64()
+    g.starts = Vec.filled(count + 1, 0)
+    for edge in g.edges { g.starts[edge.from.to_u64() + 1] += 1 }
+    for n in 0..count { g.starts[n + 1] += g.starts[n] }
+    let next = g.starts.clone()
+    g.leaving = Vec.filled(g.edges.len(), 0)
+    for e in 0..g.edges.len() {
+        let from = g.edges[e].from.to_u64()
+        g.leaving[next[from].to_u64()] = e.to_u32()
+        next[from] += 1
+    }
+}
+
+/// One breadth-first search from every initial state.
+fn Graph.search(mut g: Graph) {
+    let count = g.states.to_u64()
+    g.parents = Vec.filled(count, NO_EDGE)
+    let seen: Vec<bool> = Vec.filled(count, false)
+    let queue = g.initials.clone()
+    for i in g.initials { seen[i.to_u64()] = true }
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head].to_u64()
+        head += 1
+        for i in g.starts[at]..g.starts[at + 1] {
+            let e = g.leaving[i.to_u64()]
+            let to = g.edges[e.to_u64()].to
+            if seen[to.to_u64()] { continue }
+            seen[to.to_u64()] = true
+            g.parents[to.to_u64()] = e
+            queue.push(to)
+        }
+    }
+    assert queue.len() <= count
+}

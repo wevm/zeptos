@@ -6,8 +6,8 @@ Lean with no library.
 `step` is `step` of `src/core/turn`, rule for rule. `rank` bounds the events that a turn can
 still accept. Every event that changes the state lowers it (`step_lowers_rank`), so a run accepts
 at most `1 + M * (T + 3) + 2` events (`accepted_bounded`), where `M` is the cap on model calls and
-`T` the most tool calls in a reply. `tests/labs/turn_model_lab.zig` compares `step` here with the
-Zig code.
+`T` the most tool calls in a reply. `tests/labs/turn/model.blood` compares `step` here with the
+Blood code.
 -/
 
 inductive Phase where
@@ -381,8 +381,8 @@ theorem yields_quiet (l : Limits) (s : State) (h : Good l s) (first : s.phase â‰
 /-! ## The executable model
 
 `lean --run Turn.lean CASES` reads one case per line: the two limits, then the events. It prints
-the plan and the state after each event, and `tests/labs/turn_model_lab.zig` compares them with
-the Zig core's, as AWS compares Cedar's Rust with its Lean model. -/
+the plan and the state after each event, and `tests/labs/turn/model.blood` compares them with
+the core's, as AWS compares Cedar's Rust with its Lean model. -/
 
 def bit (b : Bool) : String := if b then "1" else "0"
 

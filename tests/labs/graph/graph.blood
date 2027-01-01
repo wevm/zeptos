@@ -1,0 +1,135 @@
+// The state graph that TLC writes with `-dump dot,actionlabels`. Each node is a state of named variables, and each
+// edge has an action's label. A graph may have several initial states.
+//
+// A value stays text: a number, a string without its quotes, TRUE or FALSE, or a tuple such as `<<0, 1>>`, which
+// `element` splits. A lab maps values to the fields of its core. Equal texts are held once, so a graph of a
+// gigabyte takes a small part of its size.
+namespace graph
+
+/// Why a text is no graph. Each holds the line, from 1.
+@derive(Copy, Eq, Show)
+pub enum Malformed {
+    NoInitialState
+    /// A state lacks a variable of the first state, or has them in another order.
+    Variables { line: u32 }
+    /// A line names a state twice, or an edge names a state that the graph lacks.
+    State { line: u32 }
+    Line { line: u32 }
+}
+
+@derive(Copy)
+pub struct Edge {
+    pub from: u32
+    pub to: u32
+    label: u32
+}
+
+/// No edge leads to an initial state or to one that no path reaches.
+const NO_EDGE: u32 = 0xFFFF_FFFF
+
+pub struct Graph {
+    /// The variables, in the order that each state lists them.
+    names: Vec<Vec<u8>> = []
+    /// Each distinct text of a value or a label.
+    texts: Vec<Vec<u8>> = []
+    /// The value of variable `k` in state `n` is text `values[n * names.len() + k]`.
+    values: Vec<u32> = []
+    states: u32 = 0
+    pub edges: Vec<Edge> = []
+    /// The initial states, in the order of the file.
+    pub initials: Vec<u32> = []
+    /// The edges that leave state `n` are `leaving[starts[n]..starts[n + 1]]`.
+    leaving: Vec<u32> = []
+    starts: Vec<u32> = []
+    /// The last edge of a shortest path from the nearest initial state to each state.
+    parents: Vec<u32> = []
+}
+
+pub fn Graph.state_count(g: Graph) -> u32 { g.states }
+
+pub fn Graph.label(g: Graph, edge: u32) -> [u8] from { g } { g.texts[g.edges[edge.to_u64()].label.to_u64()] }
+
+/// Where a path starts. A walk from a state that no edge leaves has no edges, and starts at the first initial state.
+pub fn Graph.start_of(g: Graph, path: [u32]) -> u32 {
+    if path.is_empty() { g.initials[0] } else { g.edges[path[0].to_u64()].from }
+}
+
+pub fn Graph.edges_of(g: Graph, state: u32) -> [u32] from { g } {
+    let at = state.to_u64()
+    g.leaving[g.starts[at].to_u64()..g.starts[at + 1].to_u64()]
+}
+
+/// The value of a variable in a state. A name that the graph lacks is a mistake of the lab and traps.
+pub fn Graph.text(g: Graph, state: u32, name: [u8]) -> [u8] from { g } {
+    assert state < g.states
+    let found: u64 = g.names.len()
+    for k in 0..g.names.len() { if g.names[k] == name { found = k } }
+    assert found < g.names.len()
+    g.texts[g.values[state.to_u64() * g.names.len() + found].to_u64()]
+}
+
+pub fn Graph.number(g: Graph, state: u32, name: [u8]) -> u32 { number_of(g.text(state, name)) }
+
+pub fn Graph.flag(g: Graph, state: u32, name: [u8]) -> bool { flag_of(g.text(state, name)) }
+
+/// Reads a number. Any other text is a mistake of the lab and traps.
+pub fn number_of(text: [u8]) -> u32 {
+    assert !text.is_empty()
+    let n: u64 = 0
+    for c in text {
+        assert c >= '0' && c <= '9'
+        n = n * 10 + (c - '0').to_u64()
+    }
+    assert n <= 0xFFFF_FFFF
+    n.to_u32()
+}
+
+/// Reads TRUE or FALSE. Any other text traps.
+pub fn flag_of(text: [u8]) -> bool {
+    assert text == b"TRUE" || text == b"FALSE"
+    text == b"TRUE"
+}
+
+/// Item `k` of a tuple such as `<<\"a\", \"b\">>` or `<<FALSE, TRUE>>`, and a string without its escaped quotes.
+/// An item must not hold ", ".
+pub fn element(tuple: [u8], k: u64) -> [u8] from { tuple } {
+    assert tuple.starts_with(b"<<")
+    assert tuple.ends_with(b">>")
+    let end = tuple.len() - 2
+    let start: u64 = 2
+    for _ in 0..k {
+        start = std.bytes.find(tuple, start, end, b", ") + 2
+        assert start <= end
+    }
+    bare(tuple[start..std.bytes.find(tuple, start, end, b", ")])
+}
+
+/// The number of items in a tuple.
+pub fn tuple_len(tuple: [u8]) -> u64 {
+    assert tuple.starts_with(b"<<")
+    assert tuple.ends_with(b">>")
+    if tuple.len() == 4 { return 0 }
+    let count: u64 = 1
+    for i in 1..tuple.len() { if tuple[i - 1] == ',' && tuple[i] == ' ' { count += 1 } }
+    count
+}
+
+/// A text without the escaped quotes around it.
+fn bare(text: [u8]) -> [u8] from { text } {
+    if text.len() < 4 || !text.starts_with(b"\\\"") || !text.ends_with(b"\\\"") { return text }
+    text[2..text.len() - 2]
+}
+
+/// The edges of the shortest path from the nearest initial state to `state`, or none when no path leads there.
+pub fn Graph.path_to(g: Graph, state: u32) -> Option<Vec<u32>> {
+    let path: Vec<u32> = []
+    let at = state
+    while g.parents[at.to_u64()] != NO_EDGE {
+        assert path.len() < g.states.to_u64()
+        path.push(g.parents[at.to_u64()])
+        at = g.edges[g.parents[at.to_u64()].to_u64()].from
+    }
+    if !g.initials.any(|i| i == at) { return .None }
+    path.reverse()
+    .Some(path)
+}

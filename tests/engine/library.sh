@@ -12,6 +12,9 @@ tree=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-engine-tests.XXXXXX")
 trap 'rm -rf "$tree"' EXIT
 trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$root/tools" "$tree"
+# Blood reads the package file of every member of the workspace.
+mkdir "$tree/tests"
+cp -R "$root/tests/labs" "$tree/tests"
 cp "$here/internals.blood" "$tree/src/engine/internals.blood"
 # tools/library.sh leaves out each probe_*.c.
 cp "$here/chat.blood" "$tree/src/capi/engine_chat.blood"

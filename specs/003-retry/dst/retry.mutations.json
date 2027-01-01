@@ -1,30 +1,31 @@
 {
-  "about": "Planted bugs in src/engine.zig that bindings/zig/sim/retry.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/retry_check.sh to fail.",
-  "file": "src/engine.zig",
+  "about": "Planted bugs in src/engine that bindings/zig/sim/retry.zig must catch. `zig build mutate -Dpackets=sim-retry` requires the simulation to catch each.",
+  "file": "src/engine/fail.blood",
   "code": [
     {
       "id": "seed_ignored",
       "breaks": "sessions retry a 429 at spread times (F11)",
-      "find": "if (cmd.retry_seed) |n| self.retry_seed = n.value;",
-      "replace": "if (cmd.retry_seed) |n| _ = n;"
+      "file": "src/engine/settings.blood",
+      "find": "if c.uint(\"retry_seed\") is .Some(n) { e.set.retry_seed = n.to_u32() }\n",
+      "replace": ""
     },
     {
       "id": "codex_header_dropped",
       "breaks": "the Responses lane obeys x-should-retry (R11)",
-      "find": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
-      "replace": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = null,\n"
+      "find": ".ResponsesHttp(http),\n        .Generic",
+      "replace": ".ResponsesHttp(core.retry.Http { status: http.status, body: http.body, should_retry: .None, retry_after_ms: http.retry_after_ms, retry_after: http.retry_after }),\n        .Generic"
     },
     {
       "id": "codex_body_dropped",
       "breaks": "a used-up quota ends a Responses call (R11)",
-      "find": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
-      "replace": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = \"\",\n            .should_retry = headerValue(head, \"x-should-retry\"),\n"
+      "find": ".ResponsesHttp(http),\n        .Generic",
+      "replace": ".ResponsesHttp(core.retry.Http { status: http.status, body: b\"\", should_retry: http.should_retry, retry_after_ms: http.retry_after_ms, retry_after: http.retry_after }),\n        .Generic"
     },
     {
       "id": "chat_body_dropped",
       "breaks": "a used-up quota ends a Chat Completions call (R11)",
-      "find": "        if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{\n            .status = self.http_status,\n            .body = body,\n",
-      "replace": "        if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{\n            .status = self.http_status,\n            .body = \"\",\n"
+      "find": "=> .ChatHttp(http),",
+      "replace": "=> .ChatHttp(core.retry.Http { status: http.status, body: b\"\", should_retry: http.should_retry, retry_after_ms: http.retry_after_ms, retry_after: http.retry_after }),"
     }
   ]
 }

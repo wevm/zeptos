@@ -42,6 +42,9 @@ if [ -n "${ZEPTOS_FAMILIES:-}" ]; then
   mkdir "$tree"
   trap 'rm -rf "$work" "$tree"' EXIT
   cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$tree"
+  # Blood reads the package file of every member of the workspace.
+  mkdir "$tree/tests"
+  cp -R "$root/tests/labs" "$tree/tests"
   root=$tree
   constants=$tree/src/core/families/families.blood
   for family in anthropic openai chat gemini; do
