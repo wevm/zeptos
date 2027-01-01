@@ -394,14 +394,7 @@ pub fn build(b: *std.Build) void {
     const mock_tests = b.addTest(.{ .root_module = zeptos_sim.root_module });
     test_step.dependOn(&b.addRunArtifact(mock_tests).step);
     check.dependOn(&mock_tests.step);
-    // The host's tests run turns against zeptos-mock, so their module also has the mock's path.
-    const host_options = b.addOptions();
-    host_options.addOptionPath("zeptos_mock", mock.getEmittedBin());
-    host_options.addOptionPathDirectory("fixtures", b.path("tests/fixtures"));
-    const host_test_module = modules.hostModule(&.{.{ .name = "options", .module = host_options.createModule() }});
-    // The hand server's tests run cells, so they reach the sandbox runtime over this host module.
-    host_test_module.addImport("sandbox", b.createModule(.{ .root_source_file = b.path("bindings/zig/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host_test_module }, .{ .name = "zembed", .module = zembedModule(b, target, optimize, .web) } } }));
-    const host_tests = b.addTest(.{ .root_module = host_test_module });
+    const host_tests = hostTests(b, modules, mock);
     const cli_tests = b.addTest(.{ .root_module = zeptos.root_module });
     for ([_]*std.Build.Step.Compile{ host_tests, cli_tests }) |t| {
         test_step.dependOn(&b.addRunArtifact(t).step);
@@ -1094,7 +1087,7 @@ pub fn build(b: *std.Build) void {
     // kernel have their property tests in `src`, which the `kernel` step runs.
     // LLVM writes the coverage that the fuzzer follows, which the Debug backend does not.
     const fuzz_step = b.step("fuzz", "Fuzz the host's parser of untrusted bytes: zig build fuzz --fuzz[=N]");
-    fuzz_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_test_module, .filters = &.{"net.test.fuzz:"}, .use_llvm = true })).step);
+    fuzz_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_tests.root_module, .filters = &.{"net.test.fuzz:"}, .use_llvm = true })).step);
 
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
@@ -1240,6 +1233,17 @@ fn zigLab(b: *std.Build, name: []const u8, core: std.Build.Module.Import, graph:
             .imports = &.{ core, .{ .name = "graph", .module = graph } },
         }),
     });
+}
+
+/// The tests of the host. They run turns against zeptos-mock, so their module also has the mock's path.
+fn hostTests(b: *std.Build, m: Modules, mock: *std.Build.Step.Compile) *std.Build.Step.Compile {
+    const options = b.addOptions();
+    options.addOptionPath("zeptos_mock", mock.getEmittedBin());
+    options.addOptionPathDirectory("fixtures", b.path("tests/fixtures"));
+    const module = m.hostModule(&.{.{ .name = "options", .module = options.createModule() }});
+    // The hand server's tests run cells, so they reach the sandbox runtime over this host module.
+    module.addImport("sandbox", b.createModule(.{ .root_source_file = b.path("bindings/zig/sdk/sandbox.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "host", .module = module }, .{ .name = "zembed", .module = zembedModule(b, m.target, m.optimize, .web) } } }));
+    return b.addTest(.{ .root_module = module });
 }
 
 /// The programs of the integration checks that several steps run, on the library of `modules`.
@@ -1398,6 +1402,7 @@ const Plants = struct {
 const PlantedSuites = struct {
     b: *std.Build,
     suites: Suites,
+    host: *std.Build.Step.Compile,
     mock: *std.Build.Step.Compile,
     zeptos: *std.Build.Step.Compile,
     counted: *std.Build.Step.Compile,
@@ -1423,6 +1428,7 @@ const PlantedSuites = struct {
         return .{
             .b = b,
             .suites = .init(b, m, .{ .sdk = sdk, .sqlite3 = sqlite3, .midnight = midnight, .mock = mock, .zeptos = zeptos, .counted = counted }),
+            .host = hostTests(b, m, mock),
             .mock = mock,
             .zeptos = zeptos,
             .counted = counted,
@@ -1471,6 +1477,11 @@ const PlantedSuites = struct {
                 .commands = self.command(&.{.{ .file = self.suites.sdk.getEmittedBin() }}),
             };
         }
+        // The tests of the host, where those of a hand and its brain are.
+        if (std.mem.eql(u8, step, "test") and options.len == 0) return .{
+            .options = &.{ "--lock", "/tmp/zeptos-planted-host.lock" },
+            .commands = self.command(&.{.{ .file = self.host.getEmittedBin() }}),
+        };
         if (std.mem.eql(u8, step, "sim")) {
             const seed = option(options, "-Dseed=");
             return self.sim(option(options, "-Dsim=") orelse return null, seed orelse "0", if (seed != null) "1" else null);

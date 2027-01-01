@@ -23,9 +23,9 @@ The **brain** is the host that runs the engine and holds the session's log. A **
 workspace and runs calls on it. A **request** carries one tool call to the hand under a numeric ID,
 and a **reply** carries its result back.
 
-The **ledger** is the brain's table of requests in memory. The [core](../../src/core/hands.zig)
+The **ledger** is the brain's table of requests in memory. The [core](../../src/core/hands/hands.blood)
 decides each move from it. The hand has its own rules for what to run and what to
-[remember](../../src/hand/memory.zig).
+[remember](../../src/hand/memory.blood).
 
 ```text
         brain                                             hand
@@ -311,18 +311,18 @@ Two Lean files prove the laws without those bounds:
 - [Hands.lean](lean/Hands.lean) takes any number of calls, drops, restarts and deadlines. `hands_are_honest` joins H2 and H3, `frames_follow_rows` is H4 and H5, `reply_is_routed` is H9, and `one_outcome` gives each call one outcome. For H6, `calls_never_stick` finds a next move for every open call, and only a new connection raises its `rank`.
 - [Memory.lean](lean/Memory.lean) takes any bounds on what the hand remembers and any order of requests, ends, acks and reconnects. `runs_once` is H2, `resume_is_honest` is H3, and `memory_is_bounded` holds each part to its bound.
 
-Two labs compare the Lean copies with [the ledger](../../tests/labs/hands_model_lab.zig) and
-[the memory](../../tests/labs/memory_model_lab.zig) over 1,500 random runs each. Twenty-two planted
-faults in the copies each break a proof, and 27 in the Zig code fail the labs.
+Two labs compare the Lean copies with [the ledger](../../tests/labs/hands/model.blood) and
+[the memory](../../tests/labs/hands/memory.blood) over 1,500 random runs each. Twenty-two planted
+faults in the copies each break a proof, and 27 in the Blood code fail the labs.
 
-The [lab](../../tests/labs/hands_lab.zig) walks the core along every edge of both graphs and 1,000
-random walks of each. It compares each plan, phase, connection and runtime.
+The [lab](../../tests/labs/hands/walk.blood) walks the core along every edge of both graphs and 1,000
+random walks of each. It compares each plan, phase, connection and runtime, and the bytes of each frame.
 
 Seven planted faults in the core cover the seven laws. Five fail a replay, a host test or the
 simulation. No host reaches the other two, `skip_record` and `ack_before_store`, since the host writes
 a row and reads it in one step. The lab catches those.
 
-The [simulation](../../src/sim/hands.zig) runs the real native brain and hand through a proxy that
+The [simulation](../../bindings/zig/sim/hands.zig) runs the real native brain and hand through a proxy that
 delays data and cuts the link at any byte. It restarts hands, some of them while they send, crashes
 brains, adds a second brain and parks hands. Each call edits its own file, so a second run and a
 crossed reply both show.
@@ -346,7 +346,7 @@ Known gaps in the code:
 # Model-check the chapter, walk its lab and plant its bugs.
 zig build spec lab trace mutate -Dpackets=hands,sim-hands -Dtla2tools="$TLA2TOOLS_JAR"
 
-# Check the Lean proofs, compare their models with the Zig code and plant bugs in both.
+# Check the Lean proofs, compare their models with the Blood code and plant bugs in both.
 zig build proofs -Dpackets=hands -Dlean="$LEAN"
 
 # Run each planted bug against the integration check its law names.
@@ -359,10 +359,10 @@ zig build sim -Dsim=hands -Dseed=7
 
 ## References
 
-- [Ledger](../../src/core/hands.zig): `State`, `Event`, `Plan`, `step`, `act`, `writeRequest`, `writeAck`, `writeResume`
-- [Frames](../../src/core/remote.zig) and [WebSocket framing](../../src/core/websocket/websocket.blood)
-- [Native brain](../../src/host/hand.zig): `Hand.dial`, `Hand.spawn`, `Hand.lazy`, `Hand.request`
-- [Hand's decisions](../../src/hand/server.zig): `Server.receive`, its [memory](../../src/hand/memory.zig): `keep`, `acked`, `repeated`, `resumed`, and the [native server](../../src/host/hand_server.zig) that runs them
+- [Ledger](../../src/core/hands/hands.blood): `State`, `Event`, `Plan`, `step`, `act`, `push_request`, `push_ack`, `push_resume`
+- [Frames](../../src/core/remote/read.blood) and [WebSocket framing](../../src/core/websocket/websocket.blood)
+- [Native brain](../../bindings/zig/host/hand.zig): `Hand.dial`, `Hand.spawn`, `Hand.lazy`, `Hand.request`
+- [Hand's decisions](../../src/hand/server.blood): `Server.receive`, its [memory](../../src/hand/memory.blood): `keep`, `acked`, `repeated`, `resumed`, and the [native server](../../bindings/zig/host/hand_server.zig) that runs them
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [delegated commands](../012-delegate/README.md)
 - [Model verdicts](tla/check.tsv), [planted bugs in the core](tla/mutations.json), in the hand's [server](dst/hands.mutations.json) and [memory](dst/hands_memory.mutations.json), [in the connection](dst/hands_brain.mutations.json), and in the proofs of [the ledger](lean/mutations.json) and [the memory](lean/memory.mutations.json)
 

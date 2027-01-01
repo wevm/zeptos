@@ -1,0 +1,127 @@
+// The brain's ledger against the executable model in specs/011-hands/lean/Hands.lean, whose laws hold for any number of
+// calls and faults.
+//
+// The cases are 1,500 seeded runs of 80 events over 1 to 4 calls. One in six events drops the connection, connects, or
+// restarts the hand, and one in six answers a call in a phase that does not wait for it. The rest carry a call forward,
+// so runs reach every phase after many faults.
+namespace hands_lab
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    let rng = std.rand.seeded(20261225)
+    let seen: Vec<core.hands.Phase> = []
+    for _ in 0..1500 {
+        let count = rng.below(4) + 1
+        let s = core.hands.State { calls: Vec.filled(count, core.hands.Call {}) }
+        lines.cases.push_bytes("$count")
+        for _ in 0..80 {
+            let plan = play(mut rng, mut lines.cases, mut s)
+            push_answer(mut lines.answers, plan, s)
+            for c in s.calls { if !seen.any(|p| p == c.phase) { seen.push(c.phase) } }
+        }
+        lines.end_case()
+    }
+    // A lab that never reaches a phase would not notice a bug in it.
+    assert seen.len() == 10
+    lines
+}
+
+fn play(mut rng: std.rand.Rng, mut out: Vec<u8>, mut s: core.hands.State) -> core.hands.Plan {
+    let x = rng.below(s.calls.len()).to_u32()
+    let kind = rng.below(12)
+    if kind < 2 {
+        let fault = rng.below(3)
+        let runtime = s.runtime
+        if fault == 0 { return send(mut out, mut s, .Dropped) }
+        return send(mut out, mut s, .Connected(if fault == 1 { runtime + 1 } else { runtime }))
+    }
+    if kind < 4 {
+        let event = stray(mut rng, s.calls.len(), x)
+        return send(mut out, mut s, event)
+    }
+    // The move that the call's phase waits for.
+    if !s.up {
+        let runtime = s.runtime
+        return send(mut out, mut s, .Connected(runtime))
+    }
+    let c = s.calls[x.to_u64()]
+    if c.phase == .New { return send(mut out, mut s, .Admit(x)) }
+    if c.phase == .Recording { return send(mut out, mut s, .Recorded(x)) }
+    if c.phase == .Replied { return send(mut out, mut s, .Stored(x)) }
+    if c.phase == .Sent && c.conn == s.conn {
+        let reply = any_reply(mut rng)
+        return send(mut out, mut s, .Reply { id: core.hands.request_id(x), reply })
+    }
+    out.push_bytes(" act,$x")
+    core.hands.act(mut s, x)
+}
+
+/// An event in any phase, and a reply under any id from 0 to one past the last.
+fn stray(mut rng: std.rand.Rng, calls: u64, x: u32) -> core.hands.Event {
+    match rng.below(5) {
+        0 => .Admit(x),
+        1 => .Recorded(x),
+        2 => .Stored(x),
+        3 => .Deadline(x),
+        _ => {
+            let id = rng.below(calls + 2)
+            .Reply { id, reply: any_reply(mut rng) }
+        },
+    }
+}
+
+fn any_reply(mut rng: std.rand.Rng) -> core.hands.Reply { if rng.below(2) == 0 { .Value } else { .NotReceived } }
+
+fn send(mut out: Vec<u8>, mut s: core.hands.State, event: core.hands.Event) -> core.hands.Plan {
+    out.push_bytes(
+        match event {
+            .Dropped => " dropped",
+            .Connected(runtime) => " connected,$runtime",
+            .Reply { id, reply } => if reply == .Value { " value,$id" } else { " lost,$id" },
+            .Admit(x) => " admit,$x",
+            .Recorded(x) => " recorded,$x",
+            .Stored(x) => " stored,$x",
+            .Deadline(x) => " deadline,$x",
+        },
+    )
+    core.hands.step(mut s, event)
+}
+
+/// Writes the plan and the whole ledger in the model's form.
+fn push_answer(mut out: Vec<u8>, plan: core.hands.Plan, s: core.hands.State) {
+    out.push_bytes(
+        match plan {
+            .None => "none",
+            .Record { call, runtime } => "record $call $runtime",
+            .Store { call, reply } => "store $call ${reply_name(reply)}",
+            .Commit { call, outcome } => "commit $call ${outcome_name(outcome)}",
+            .Send(call) => "send $call",
+            .Resume(call) => "resume_call $call",
+            .Ack(call) => "ack $call",
+        },
+    )
+    for c in s.calls {
+        out.push(' ')
+        out.push_bytes(phase_name(c.phase))
+        out.push_bytes(",${c.conn},${c.runtime},")
+        out.push_bytes(if c.reply is .Some(reply) { reply_name(reply) } else { "-" })
+    }
+    out.push_bytes(" ${s.conn} ${bit(s.up)} ${s.runtime};")
+}
+
+fn reply_name(reply: core.hands.Reply) -> str {
+    match reply {
+        .Value => "value",
+        .NotReceived => "not_received",
+    }
+}
+
+fn outcome_name(outcome: core.hands.Outcome) -> str {
+    match outcome {
+        .Value => "value",
+        .NotDispatched => "not_dispatched",
+        .Unknown => "unknown",
+    }
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }

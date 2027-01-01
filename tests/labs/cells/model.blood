@@ -1,0 +1,197 @@
+// The cells core against the executable model in specs/007-cells/lean/Cells.lean, whose laws hold for every number of
+// cells and calls.
+//
+// The cases are every sequence of 4 events from a small set under limits 1 and 2, and 3,000 seeded runs of 80 events. A
+// run draws its limit from 1 to `MAX_CELLS` and names live cells most of the time. An event that `step` asserts cannot
+// happen is left out: an answer to a cell that waits for none, and a thaw of a live cell.
+namespace cells_lab
+
+/// The events of the short cases, which `small` names by their place.
+const SMALL: u32 = 13
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for limit in 1..3 {
+        for n in 0..SMALL * SMALL * SMALL * SMALL {
+            let s = begin(mut lines, limit.to_u8())
+            let rest = n
+            for call in 1..5 {
+                let event = small(rest % SMALL, call.to_u16())
+                rest /= SMALL
+                // The first event that cannot happen ends the case, which a shorter one repeats.
+                if !can_happen(s, event) { break }
+                let _ = step(mut lines, mut s, event)
+            }
+            lines.end_case()
+        }
+    }
+    run_cases(mut lines)
+    lines
+}
+
+fn run_cases(mut lines: lean.Lines) {
+    let rng = std.rand.seeded(20261225)
+    let answers: [core.cells.Answer; 8] =
+        [.None, .Yielded, .Ended, .Terminated, .NotFound, .Observed, .Full, .Queued]
+    let counts: Vec<u32> = Vec.filled(answers.len(), 0)
+    let (held, abandoned): (u32, u32) = (0, 0)
+    for _ in 0..3000 {
+        let s = begin(mut lines, rng.below(core.cells.MAX_CELLS.to_u64()).to_u8() + 1)
+        let next: u16 = 1
+        for _ in 0..80 {
+            let event = any_event(mut rng, s, mut next)
+            if !can_happen(s, event) { continue }
+            let plan = step(mut lines, mut s, event)
+            for i in 0..answers.len() { if answers[i] == plan.answer { counts[i] += 1 } }
+            if plan.timer == .Quiet { held += 1 }
+            if plan.abandon { abandoned += 1 }
+        }
+        lines.end_case()
+    }
+    // The runs reach every answer, a hold, and a cell that ends with nested calls, or they do not test them.
+    for count in counts { assert count > 100 }
+    assert held > 100
+    assert abandoned > 100
+}
+
+fn begin(mut lines: lean.Lines, limit: u8) -> core.cells.State {
+    lines.cases.push_bytes("$limit")
+    core.cells.State { limit }
+}
+
+fn small(place: u32, call: u16) -> core.cells.Event {
+    match place {
+        0 => .Exec(call),
+        1 => .Next(call),
+        2 => .Thaw(9),
+        3 => .Wait { call, id: 1, terminate: false },
+        4 => .Wait { call, id: 1, terminate: true },
+        5 => .Wait { call, id: 2, terminate: false },
+        6 => .Report { slot: 0, ended: false, calls: 2, output: false },
+        7 => .Report { slot: 0, ended: false, calls: 0, output: true },
+        8 => .Report { slot: 0, ended: true, calls: 0, output: false },
+        9 => .Settled(0),
+        10 => .Fired { slot: 0, quiet: false },
+        11 => .Fired { slot: 0, quiet: true },
+        _ => .End,
+    }
+}
+
+fn can_happen(s: core.cells.State, event: core.cells.Event) -> bool {
+    match event {
+        .Thaw(id) => !s.slots.any(|slot| slot.id == id),
+        .Report { slot, .. } => s.slots[slot.to_u64()].busy,
+        .Settled(slot) => s.slots[slot.to_u64()].nested > 0,
+        .Fired { slot, .. } => s.slots[slot.to_u64()].timer,
+        _ => true,
+    }
+}
+
+fn any_event(mut rng: std.rand.Rng, s: core.cells.State, mut next: u16) -> core.cells.Event {
+    let slot = rng.below(s.limit.to_u64()).to_u8()
+    let kind = rng.below(24)
+    if kind < 4 { return .Exec(take(mut next)) }
+    if kind == 4 { return .Next(take(mut next)) }
+    if kind == 5 { return .Thaw(rng.below(s.next_id.to_u64() + 3).to_u32() + 1) }
+    if kind < 12 {
+        let ended = rng.below(5) == 0
+        let calls = rng.below(4).to_u16()
+        return .Report { slot, ended, calls, output: rng.below(2) == 0 }
+    }
+    if kind < 17 { return .Settled(slot) }
+    if kind < 20 { return .Fired { slot, quiet: rng.below(2) == 0 } }
+    if kind < 23 {
+        let id = known_id(mut rng, s)
+        return .Wait { call: take(mut next), id, terminate: rng.below(5) == 0 }
+    }
+    if rng.below(8) == 0 { .End } else { .Exec(take(mut next)) }
+}
+
+fn take(mut next: u16) -> u16 {
+    next += 1
+    next - 1
+}
+
+/// A live cell's id, or now and then one that lives no more or never did.
+fn known_id(mut rng: std.rand.Rng, s: core.cells.State) -> u32 {
+    let slot = s.slots[rng.below(s.limit.to_u64())]
+    if slot.id != 0 && rng.below(8) != 0 { return slot.id }
+    rng.below(s.next_id.to_u64() + 1).to_u32()
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut s: core.cells.State, event: core.cells.Event) -> core.cells.Plan {
+    let plan = core.cells.step(mut s, event)
+    lines.cases.push_bytes(event_name(event))
+    push_plan(mut lines.answers, plan)
+    lines.answers.push_bytes("|${s.next_id}|")
+    for i in 0..s.limit.to_u64() {
+        if i > 0 { lines.answers.push('/') }
+        let slot = s.slots[i]
+        lines.answers.push_bytes("${slot.id},${bit(slot.ended)},")
+        push_call(mut lines.answers, slot.observer)
+        lines.answers.push_bytes(",${bit(slot.busy)},${bit(slot.timer)},${bit(slot.holding)}")
+        lines.answers.push_bytes(",${slot.nested},${slot.settled}")
+    }
+    lines.answers.push(' ')
+    plan
+}
+
+fn push_plan(mut out: Vec<u8>, plan: core.cells.Plan) {
+    out.push_bytes("${plan.slot}|${bit(plan.start)}${bit(plan.resolve)}${bit(plan.stop)}")
+    out.push_bytes("${bit(plan.abandon)}${bit(plan.free)}|")
+    out.push_bytes(timer_name(plan.timer))
+    out.push('|')
+    out.push_bytes(answer_name(plan.answer))
+    out.push('|')
+    push_call(mut out, plan.call)
+    out.push('|')
+    let first = true
+    for i in 0..16 {
+        if plan.dropped >> i.to_u16() & 1 == 0 { continue }
+        if !first { out.push(',') }
+        out.push_bytes("$i")
+        first = false
+    }
+}
+
+fn push_call(mut out: Vec<u8>, call: Option<u16>) {
+    if call is .Some(k) { out.push_bytes("$k") } else { out.push('-') }
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn event_name(event: core.cells.Event) -> str {
+    match event {
+        .Exec(call) => " x$call",
+        .Next(call) => " n$call",
+        .Thaw(id) => " t$id",
+        .Report { slot, ended, calls, output } => " r$slot,${bit(ended)},$calls,${bit(output)}",
+        .Settled(slot) => " s$slot",
+        .Fired { slot, quiet } => " f$slot,${bit(quiet)}",
+        .Wait { call, id, terminate } => " w$call,$id,${bit(terminate)}",
+        .End => " e",
+    }
+}
+
+fn answer_name(answer: core.cells.Answer) -> [u8] {
+    match answer {
+        .None => b"none",
+        .Yielded => b"yielded",
+        .Ended => b"ended",
+        .Terminated => b"terminated",
+        .NotFound => b"not_found",
+        .Observed => b"observed",
+        .Full => b"full",
+        .Queued => b"queued",
+    }
+}
+
+fn timer_name(timer: core.cells.Timer) -> [u8] {
+    match timer {
+        .None => b"none",
+        .Yield => b"yield",
+        .Quiet => b"quiet",
+        .Cancel => b"cancel",
+    }
+}

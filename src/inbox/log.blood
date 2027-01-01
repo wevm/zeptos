@@ -87,7 +87,7 @@ const SHORT_OPEN: u64 = 44
 /// The bytes at the start of a journal record that `Log.storing` reads.
 pub const RECORD_HEAD: u64 = 16
 
-/// The type of a journal record that stores an intent, `Type.intent` of src/core/journal.zig.
+/// The type of a journal record that stores an intent, `Type.intent` of src/core/journal/journal.blood.
 const INTENT: u8 = 0
 
 pub struct Log {

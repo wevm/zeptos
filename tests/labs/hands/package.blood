@@ -1,0 +1,7 @@
+/// The labs of specs/011-hands: the brain's ledger along TLC's graph, and its cases and those of the hand's memory for
+/// the Lean models.
+Package {
+    name: "hands_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "hand" }, Dep { name: "lean" }]
+}

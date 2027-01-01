@@ -61,37 +61,37 @@ pub enum Recall {
     Fresh
 }
 
-struct Kept {
-    key: Key
-    text: Vec<u8>
+pub struct Kept {
+    pub key: Key
+    pub text: Vec<u8>
 }
 
 @derive(Copy)
-struct Dropped {
-    key: Key
+pub struct Dropped {
+    pub key: Key
     /// True for a reply that the bounds dropped, and false for a request sent without `resumable`.
-    resumable: bool
+    pub resumable: bool
 }
 
 /// The ids from `first` to `last`. Adjacent ids from one attachment collapse to one range. A fresh
 /// attachment can start below any earlier id, so one highest id cannot decide a repeat.
 @derive(Copy)
-struct Range {
-    first: Key
-    last: Key
+pub struct Range {
+    pub first: Key
+    pub last: Key
 }
 
 pub struct Memory {
     bounds: Bounds
     /// Replies kept until the brain acks them, oldest first. They outlive a connection.
-    kept: Vec<Kept> = []
-    kept_bytes: u64 = 0
+    pub kept: Vec<Kept> = []
+    pub kept_bytes: u64 = 0
     /// Requests that ran and whose reply is not kept, oldest first.
-    dropped: Vec<Dropped> = []
+    pub dropped: Vec<Dropped> = []
     /// The highest id of a request that `dropped` forgot. A `resume` of an id up to it never reads as fresh.
-    forgotten: u64 = 0
+    pub forgotten: u64 = 0
     /// The resumable requests that `dropped` forgot, in ascending order.
-    expired: Vec<Range> = []
+    pub expired: Vec<Range> = []
 }
 
 pub fn Memory.new(bounds: Bounds) -> Memory {

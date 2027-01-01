@@ -5,7 +5,7 @@ every number of cells and calls. The exec calls past the limit start in the orde
 core Lean with no library.
 
 `step` is `step` of `src/core/cells`, rule for rule, with a function from slot numbers in
-place of the array of 8 slots. `tests/labs/cells_model_lab.zig` compares it with the Zig code.
+place of the array of 8 slots. `tests/labs/cells/model.blood` compares it with the Blood code.
 -/
 
 structure Slot where
@@ -151,8 +151,8 @@ def step (s : State) (e : Event) : State × Plan :=
 /-! ## The executable model
 
 `lean --run Cells.lean CASES` reads one case per line: the limit, then the events. It prints the
-plan and the state after each event, and `tests/labs/cells_model_lab.zig` compares them with the
-Zig core's. -/
+plan and the state after each event, and `tests/labs/cells/model.blood` compares them with the
+Blood core's. -/
 
 def flag (t : String) : Option Bool :=
   match t with

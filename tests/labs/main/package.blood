@@ -4,10 +4,12 @@ Package {
     entry: "labs.main"
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
+        Dep { name: "cells_lab" },
         Dep { name: "compaction_lab" },
         Dep { name: "delegate_lab" },
         Dep { name: "follow_lab" },
         Dep { name: "graph" },
+        Dep { name: "hands_lab" },
         Dep { name: "hooks_lab" },
         Dep { name: "inbox_lab" },
         Dep { name: "journal_lab" },
