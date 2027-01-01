@@ -57,8 +57,6 @@ fn Reply.read_parts(mut r: Reply, bytes: [u8]) fails { Corrupt } {
     let text_at = from.take(texts * 8)?
     let calls = from.word()?.to_u64()
     if calls > r.max_calls { fail Corrupt {} }
-    // Every call is a block, so a reply of none has no call.
-    if calls > 0 && blocks == 0 { fail Corrupt {} }
     let call_at = from.take(calls * 24)?
     let content = bytes[from.at..]
     if content.len() > r.max_bytes { fail Corrupt {} }

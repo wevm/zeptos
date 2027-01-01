@@ -209,6 +209,8 @@ fn read_reply(mut into: reply.Reply, bytes: [u8]) -> StoredReply fails { Error }
     }
     let raw = r.blob(bytes)?.to_vec()
     if (try into.read_stored(bytes[r.at..])).is_err() { fail Error.Corrupt }
+    // Each call is in a block. Zig reads one in none, and its native engine then stops on an assertion.
+    if into.is_empty() && !into.calls.is_empty() { fail Error.Corrupt }
     StoredReply { reason: STOPS[code.to_u64()], raw, usage }
 }
 

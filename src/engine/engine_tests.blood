@@ -476,6 +476,19 @@ test "refused settings keep what came before the member that refused them" {
     assert !e.hand.cells
 }
 
+test "a stored reply whose call is in no block is corrupt" {
+    for (blocks, whole) in [(1u32, true), (0, false)] {
+        // The result, its stop reason, no tokens, and no raw stop reason.
+        let record: Vec<u8> = Vec.filled(2 + 4 * 8, 0)
+        record[0] = 1
+        // The blocks, no text, and a call whose id, name and input are one byte each.
+        for word in [0u32, blocks, 0, 1, 0, 1, 1, 2, 2, 3] { record.push_u32_le(word) }
+        record.push_bytes(b"in0")
+        let into = reply.Reply.new(1000, 1000, 4)
+        assert (try read_reply(mut into, record)).is_ok() == whole
+    }
+}
+
 test "a refusal that is no UTF-8 fails the run in an event that is JSON" {
     for harness in HARNESSES {
         let assert .Ok(e) = try opened(harness.1, false)
