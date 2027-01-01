@@ -518,6 +518,8 @@ fn Engine.end_compaction(mut e: Engine, message: Option<[u8]>) {
         return
     }
     if e.comp.state.phase == .Tools || e.comp.state.phase == .Call { let _ = e.compact_step(.End) }
+    // A cancel can end a manual compaction before its summary call starts.
+    if e.comp.state.phase == .Compacting { let _ = e.compact_step(.Cancelled) }
 }
 
 /// Writes the queued notices into history and clears the queue: after a tool round as one system message, and
