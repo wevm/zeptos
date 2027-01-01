@@ -535,7 +535,9 @@
     // (2026-12-30, harness hands).
     // Scripts on the hand: 73,214 bytes on an orb, +3,605 for the three requests and the report's
     // reader, plus 256 (2026-12-31, scripts on a hand).
-    .hand_wasm_bytes = 73_470,
+    // A folder that holds one clone: 73,526 bytes on an orb, +312 for `run_on_hand`'s script, plus 256
+    // (2027-01-01, a clone inside the workspace).
+    .hand_wasm_bytes = 73_782,
     // 113,522 bytes measured for zeptos-hand-server.wasm, a hand server's decisions for the
     // Node hand server, after `wasm-opt -Oz` (2026-11-21, TypeScript hand server).
     // +3.2%.
