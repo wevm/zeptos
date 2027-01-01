@@ -8848,10 +8848,11 @@ pub const Engine = struct {
     /// every step has one.
     fn abandonActing(self: *Engine) void {
         // J3: a step's outcome follows its intent, so a step whose intent is not stored yet gets
-        // its outcome from `onStored`.
+        // its outcome from `onStored`. So does a model call of a resumed turn that waits for the
+        // records this process made before it.
         const s = &self.jstate;
         for (0..s.step - s.batch) |i| {
-            if (s.slots[i].phase != .act) continue;
+            if (s.slots[i].phase != .act or s.stored < s.slots[i].barrier) continue;
             self.abandon(s.batch + @as(u32, @intCast(i)));
             if (self.phase != .closing) return;
         }
@@ -9119,7 +9120,7 @@ pub const Engine = struct {
             return self.abandonActing();
         }
         switch (plan) {
-            .none => {},
+            .none => self.abandonActing(),
             // A step's intent is stored: its outcome, then, once every step of the batch has one,
             // the finished record.
             .run => |k| {

@@ -192,6 +192,13 @@ enum Scenario {
               self.refused += 1
               throw BaseError("unavailable")
             }
+            let room = after - self.appended
+            if fails["torn"]?.bool == true, self.refused < times, rows.count > room {
+              self.appended = after
+              self.refused += 1
+              try await memory.append(scope, expected, Array(rows.prefix(room)))
+              throw BaseError("unavailable")
+            }
             self.appended += fails["rows"]?.bool == true ? rows.count : 1
           }
           self.scopes.insert(scope)
