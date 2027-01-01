@@ -241,7 +241,7 @@ pub const Engine = struct {
 
     /// The requests of the session, and the indexes of the waiting ones, the next one first. Both stay
     /// in `arena`.
-    pub fn requests(self: *const Engine, arena: std.mem.Allocator) error{OutOfMemory}!struct { []const Request, []const u32 } {
+    pub fn requests(self: *Engine, arena: std.mem.Allocator) error{OutOfMemory}!struct { []const Request, []const u32 } {
         var len: usize = 0;
         const at = zeptos_requests(self.handle, &len) orelse return error.OutOfMemory;
         var from: Reader = .{ .bytes = try arena.dupe(u8, at[0..len]) };
@@ -254,6 +254,8 @@ pub const Engine = struct {
         const waiting = try arena.alloc(u32, from.word());
         for (waiting) |*index| index.* = from.word();
         std.debug.assert(from.bytes.len == 0);
+        // The library writes both answers to one buffer, which the texts of `look` point into.
+        try self.look();
         return .{ all, waiting };
     }
 
