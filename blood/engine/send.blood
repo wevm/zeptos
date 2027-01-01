@@ -45,7 +45,7 @@ fn Engine.first_attempt(mut e: Engine) {
 /// Sends the attempt that `core.retry` planned.
 fn Engine.send(mut e: Engine) {
     e.stream.reset()
-    e.reply.reset(e.set.harness.protocol(), e.chat_tag())
+    e.reply.reset(e.harness().protocol(), e.chat_tag())
     e.run.error_body.clear()
     e.run.error_head.clear()
     if e.comp.running is .Some(s) {
@@ -111,7 +111,7 @@ fn Engine.push_request(e: Engine, mut out: Vec<u8>, from: u64, to: u64) {
     // turn's model.
     let foreign = e.on(.Codex) && e.comp.running.is_some() && e.comp.state.foreign
     let effort = e.effort(if foreign { e.comp.block_model } else { e.set.model })
-    match e.set.harness {
+    match e.harness() {
         .Codex => {
             let options = e.codex_options(effort)
             if e.comp.running is .Some(s) {

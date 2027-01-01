@@ -36,7 +36,7 @@ fn truth(value: bool) []const u8 {
     return if (value) "true" else "false";
 }
 
-fn handle(arena: std.mem.Allocator, kind: Kind, in: Input) anyerror!?[]const u8 {
+fn handle(arena: std.mem.Allocator, kind: Kind, in: Input) !?[]const u8 {
     var size: usize = 256 << 10;
     for (in.history) |segment| size += segment.len + 64;
     size += 12 * (in.a.len + in.b.len + in.c.len) + 2 * (in.options.system.len + in.options.instructions.len);

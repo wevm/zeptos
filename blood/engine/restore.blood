@@ -557,6 +557,6 @@ fn Engine.forget(mut e: Engine) {
     e.prompts = 0
     e.interrupted = false
     e.comp = Compacting { refused: e.comp.refused }
-    e.reply.reset(e.set.harness.protocol(), e.chat_tag())
+    e.reply.reset(e.harness().protocol(), e.chat_tag())
     e.phase = .Idle
 }

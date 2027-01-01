@@ -117,7 +117,7 @@ const Host = struct {
     }
 };
 
-fn handle(arena: std.mem.Allocator, kind: Kind, in: Input) anyerror!?[]const u8 {
+fn handle(arena: std.mem.Allocator, kind: Kind, in: Input) !?[]const u8 {
     var message: []const u8 = "";
     switch (kind) {
         .run => return try run(arena, in),
@@ -202,7 +202,7 @@ fn run(arena: std.mem.Allocator, in: Input) ![]const u8 {
             probe.gpa.free(replay.start);
         };
         for (loop.state.slots) |s| if (s.id != 0) host.print("[{d} {} {d} {} {} {} {d} {d}]", .{
-            s.id,      s.ended, if (s.observer == core.cells.no_call) 0 else s.observer + 1, s.busy, s.timer,
+            s.id,      s.ended,  if (s.observer == core.cells.no_call) 0 else s.observer + 1, s.busy, s.timer,
             s.holding, s.nested, s.settled,
         });
         host.print(" {d}", .{loop.state.next_id});

@@ -549,6 +549,8 @@ test "the laws hold and the core follows the model: tree-crashy.cfg" { prove(CRA
 test "the laws hold and the core follows the model: tree-messages.cfg" { prove(MESSAGES, 19_709) }
 test "the laws hold and the core follows the model: tree-budget.cfg" { prove(BUDGET, 5_848) }
 test "the laws hold and the core follows the model: tree-again.cfg" { prove(AGAIN, 14_355) }
+// It takes 24 s of one processor, and the default limit is 30 s.
+@timeout(ms: 240_000)
 test "the laws hold and the core follows the model: tree-kin.cfg" { prove(KIN, 54_023) }
 
 test "the model finds each planted bug by its law" {

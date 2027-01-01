@@ -354,7 +354,8 @@ fn Engine.store_cancel(mut e: Engine) {
     // The denials of the last batch that no intent holds, since a restart from this record asks no one again. A round
     // that brought the structured output has no model call after it, so its denials are also due while the turn holds or
     // its Stop hooks answer.
-    let n = e.reply.calls.len()
+    // The calls of a reply that never ran have no hooks.
+    let n = std.num.min(e.reply.calls.len(), e.hooks.calls.len())
     let due = e.phase == .Tools || e.phase == .Holding || e.phase == .Hooking
     if due && e.unstored_denial(n) {
         frame.push(0)

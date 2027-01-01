@@ -606,7 +606,7 @@ fn Engine.answer_unrun(mut e: Engine) {
 /// Writes the reply's results into history, in call order.
 fn Engine.append_results(mut e: Engine) {
     let segment: Vec<u8> = []
-    match e.set.harness.protocol() {
+    match e.harness().protocol() {
         .Responses => e.reply.push_outputs(mut segment, if e.on(.Grok) { "" } else { e.set.session_id[..] }, e.segments_made()),
         .Chat => e.reply.push_tool_messages(mut segment),
         .Interactions => e.reply.push_step_results(mut segment),

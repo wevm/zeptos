@@ -100,7 +100,7 @@ fn Engine.on_read(mut e: Engine, status: u32, bytes: [u8]) {
 }
 
 fn Engine.ended_early(mut e: Engine) {
-    match e.set.harness {
+    match e.harness() {
         // Codex CLI names an early end `UnexpectedEnd` for both transports.
         .Codex => e.attempt_failed(.Incomplete, "Responses WebSocket closed without a close frame", b""),
         .Grok => e.attempt_failed(.Incomplete, "Responses stream ended before response.completed", b""),
@@ -134,7 +134,7 @@ fn Engine.read_events(mut e: Engine, mut stream: Stream, bytes: [u8]) {
 /// The data of one event. A reducer may return several outputs for it, as Chat Completions does for
 /// `[DONE]`, which ends every tool call and the reply.
 fn Engine.on_event(mut e: Engine, mut stream: Stream, data: [u8]) {
-    match e.set.harness.protocol() {
+    match e.harness().protocol() {
         .Responses => {
             if (try stream.responses.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
             for output in stream.responses.outputs { e.on_responses_output(stream, output) }
@@ -197,7 +197,7 @@ fn Engine.stream_failed(mut e: Engine, raw: [u8], message: [u8]) {
     let text: Vec<u8> = raw.to_vec()
     text.push_bytes(": ")
     text.push_bytes(message)
-    match e.set.harness {
+    match e.harness() {
         // An `error` chunk of Chat Completions ends the turn, and is not retried.
         .Generic => e.attempt_failed(.Invalid, "Chat Completions stream error ", text),
         .Gemini => e.attempt_failed(.InteractionsError { code: raw }, "Interactions stream error ", text),

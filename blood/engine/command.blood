@@ -302,7 +302,7 @@ pub fn Engine.complete(mut e: Engine, id: u64, status: u32, bytes: [u8]) fails {
         for s in e.log.stores { if s.id == id { fail Error.UnknownOperation } }
     }
     // A cell lives across the model calls of its turn, so its answers come in any phase.
-    if e.set.harness.runs_cells() {
+    if e.harness().runs_cells() {
         if e.on_nest_hook(id, status, bytes) { return }
         if e.on_cell_op(id, status, bytes) { return }
     }
