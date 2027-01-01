@@ -2,6 +2,6 @@
 Package {
     name: "hand"
     caps: []
-    deps: [Dep { name: "core" }]
+    deps: [Dep { name: "cells" }, Dep { name: "core" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

@@ -95,6 +95,7 @@ pub struct Server {
     calls: Vec<Running> = []
     /// One meter lasts the hand's life, so a quote outlives a connection.
     meter: Option<Meter>
+    cells: CellHost = CellHost {}
 }
 
 /// A server, whose rules file must read.
@@ -152,12 +153,33 @@ pub fn Server.disconnected(mut s: Server) -> Vec<Op> {
         // H3: a call that never reached `finish` may have run, so a `resume` of it reads an unknown outcome.
         if !c.done { s.memory.drop(Key.of(c.session, c.id), c.resumable) }
     }
-    []
+    let step = Step {}
+    s.cells.disconnected(mut step, s.selections)
+    // The open requests keep `CALL_CANCELLED` for a `resume`.
+    s.carried(move step).cell
+}
+
+/// The replies of `step`, written and kept, and its operations. A reply settles the brain's call, so the
+/// callbacks that the step makes go out before it.
+fn Server.carried(mut s: Server, move step: Step) -> Action {
+    let done = step
+    let action = Action { send: std.mem.take(mut done.frames), cell: std.mem.take(mut done.ops) }
+    for r in done.replies {
+        let result: Result = if r.value is .Some(value) { .Value(value) } else { .Refused(CALL_CANCELLED) }
+        let frame = s.kept(r.key, result, r.flags)
+        action.send.push(frame)
+    }
+    action
 }
 
 /// Cell operation `op` ended with `status` and `text`: the replies it settles and the operations that
 /// follow, or none for an `exec` whose input cannot start.
-pub fn Server.cell_answer(mut s: Server, op: u64, status: u32, text: [u8]) -> Option<Action> { .Some(Action {}) }
+pub fn Server.cell_answer(mut s: Server, op: u64, status: u32, text: [u8]) -> Option<Action> {
+    let step = Step {}
+    s.cells.answer(mut step, s.selections, op, status, text)
+    if step.unread { return .None }
+    .Some(s.carried(move step))
+}
 
 /// What to do with one text frame from the brain.
 pub fn Server.receive(mut s: Server, text: [u8]) -> Action {
@@ -187,7 +209,17 @@ pub fn Server.receive(mut s: Server, text: [u8]) -> Action {
             for id in ids { if s.resumed(id) is .Some(reply) { action.send.push(reply.clone()) } }
             action
         },
-        .CallbackResult { .. } | .Catalog(_) | .Reply { .. } | .Callback { .. } | .CallbackCancel(_) | .Other => Action {},
+        .CallbackResult { id, answer } => {
+            // A brain's host tool answers the cell's call that asked for it.
+            if !s.options.cells { return Action {} }
+            let step = Step {}
+            match answer {
+                .Err(message) => s.cells.callback_answer(mut step, s.selections, id, true, message),
+                .Ok(value) => s.cells.callback_answer(mut step, s.selections, id, false, if d.kind(value) == .String { d.text(value) } else { d.raw(value) }),
+            }
+            s.carried(move step)
+        },
+        .Catalog(_) | .Reply { .. } | .Callback { .. } | .CallbackCancel(_) | .Other => Action {},
     }
 }
 
@@ -275,7 +307,20 @@ fn Server.answer(mut s: Server, d: core.json.Doc, id: u64, op: u32, flags: core.
     if name == b"CancelCall" || name == b"CancelTurn" || name == b"Cancel" {
         let .Ok(target) = try read_target(d, op) else { return s.answered(key, .Refused(UNREADABLE), flags) }
         let stop = s.stop_calls(target)
-        return Action { stop, after: .Some(s.kept(key, .Value("null"), flags)) }
+        // A cell's requests end before the cancel's own reply, as stopped calls do.
+        let step = Step {}
+        s.cells.cancel(mut step, s.selections, target)
+        let action = s.carried(move step)
+        action.stop = stop
+        action.after = .Some(s.kept(key, .Value("null"), flags))
+        return action
+    }
+    if s.options.cells && (name == b"Execute" || name == b"Wait") {
+        let wait = name == b"Wait"
+        let .Ok(call) = try read_cell_call(d, op, wait) else { return s.answered(key, .Refused(UNREADABLE), flags) }
+        let step = Step {}
+        if s.cells.request(mut step, id, flags, call, wait) is .Some(reason) { return s.answered(key, .Refused(reason), flags) }
+        return s.carried(move step)
     }
     if name.starts_with(b"Cell") && is_cell_step(d, op) { return s.answered(key, .Refused(NO_STEPS), flags) }
     if name == b"Execute" { return s.answered(key, .Refused(NO_SCRIPTS), flags) }
@@ -307,12 +352,16 @@ fn Server.start(mut s: Server, d: core.json.Doc, key: Key, op: u32, flags: core.
     if !s.select(call.session, selection) { return s.answered(key, .Refused(SELECTION_BUSY), flags) }
     if selection is .Some(names) && !permits(names, call.name) {
         // A tool left out answers as a failed call.
-        let reason = std.bytes.of_str("hand tool `")
-        reason.push_bytes(call.name)
-        reason.push_bytes("` is not permitted for this session")
-        return s.answered(key, .Value(output_value(call.name, "", reason, true, [])), flags)
+        return s.answered(key, .Value(output_value(call.name, "", not_permitted(call.name), true, [])), flags)
     }
     s.started(move call)
+}
+
+fn not_permitted(name: [u8]) -> Vec<u8> {
+    let reason = std.bytes.of_str("hand tool `")
+    reason.push_bytes(name)
+    reason.push_bytes("` is not permitted for this session")
+    reason
 }
 
 /// Records `call` as running, for the host to start.

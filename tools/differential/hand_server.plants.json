@@ -1,0 +1,50 @@
+[
+  {
+    "name": "ack-in-one-session",
+    "file": "blood/hand/memory.blood",
+    "find": "if m.kept[at].key.id == id { m.forget(at) } else { at += 1 }",
+    "replace": "if m.kept[at].key.id == id { m.forget(at)\n                break } else { at += 1 }"
+  },
+  {
+    "name": "dropped-runs-again",
+    "file": "blood/hand/memory.blood",
+    "find": "        m.drop(oldest, true)\n",
+    "replace": ""
+  },
+  {
+    "name": "two-sessions-resume",
+    "file": "blood/hand/memory.blood",
+    "find": "        if found.is_some() { return .NotKept }\n",
+    "replace": ""
+  },
+  {
+    "name": "quote-kept-in-order",
+    "file": "blood/hand/pricing.blood",
+    "find": "let _ = try m.quotes.swap_remove(at)",
+    "replace": "let _ = m.quotes.try_remove(at)"
+  },
+  {
+    "name": "charge-on-failure",
+    "file": "blood/hand/pricing.blood",
+    "find": "        if failed { return plain }\n",
+    "replace": ""
+  },
+  {
+    "name": "selection-while-busy",
+    "file": "blood/hand/server.blood",
+    "find": "        if s.runs(session) { return false }\n",
+    "replace": ""
+  },
+  {
+    "name": "cancel-ignores-turn",
+    "file": "blood/hand/server.blood",
+    "find": " && (target.turn ?? c.turn) == c.turn",
+    "replace": ""
+  },
+  {
+    "name": "question-mark-over-slash",
+    "file": "blood/hand/operation.blood",
+    "find": "if c == '?' { text[i] != '/' } else",
+    "replace": "if c == '?' { true } else"
+  }
+]
