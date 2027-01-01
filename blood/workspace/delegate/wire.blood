@@ -1,0 +1,164 @@
+// The JSON of a delegated command: its input, and the changes that travel both ways. An unknown member is
+// skipped, and a known one may not repeat.
+namespace workspace.delegate
+
+/// A document that lacks a member, or has one of another type or twice.
+@derive(Copy)
+struct Unfit {}
+
+/// The members `names` of the object `n`, each at most once.
+fn members(d: core.json.Doc, n: u32, names: [str]) -> Vec<Option<u32>> fails { Unfit } {
+    if d.kind(n) != .Object { fail Unfit {} }
+    let out: Vec<Option<u32>> = Vec.filled(names.len(), Option<u32>.None)
+    let m = d.first(n)
+    while m is .Some(at) {
+        for i in 0..names.len() {
+            if !std.bytes.eq(d.key(at), names[i]) { continue }
+            if out[i] is .Some(_) { fail Unfit {} }
+            out[i] = .Some(at)
+        }
+        m = d.next(n, at)
+    }
+    out
+}
+
+fn text(d: core.json.Doc, n: u32) -> Vec<u8> fails { Unfit } {
+    if d.kind(n) != .String { fail Unfit {} }
+    d.text(n).to_vec()
+}
+
+fn required(d: core.json.Doc, n: Option<u32>) -> Vec<u8> fails { Unfit } {
+    let .Some(at) = n else { fail Unfit {} }
+    text(d, at)?
+}
+
+/// The items of an array, or nothing for a member that is absent.
+fn items(d: core.json.Doc, n: Option<u32>) -> Vec<u32> fails { Unfit } {
+    let out: Vec<u32> = []
+    let .Some(list) = n else { return out }
+    if d.kind(list) != .Array { fail Unfit {} }
+    let next = d.first(list)
+    while next is .Some(at) {
+        out.push(at)
+        next = d.next(list, at)
+    }
+    out
+}
+
+fn texts(d: core.json.Doc, n: Option<u32>) -> Vec<Vec<u8>> fails { Unfit } {
+    let out: Vec<Vec<u8>> = []
+    for at in items(d, n)? { out.push(text(d, at)?) }
+    out
+}
+
+fn mode_of(d: core.json.Doc, n: u32) -> u32 fails { Unfit } {
+    if d.kind(n) != .Number { fail Unfit {} }
+    let .Some(mode) = core.json.plain_uint(d.text(n), std.u32.MAX.to_u64()) else { fail Unfit {} }
+    mode.to_u32()
+}
+
+fn read_input(d: core.json.Doc) -> Input fails { Unfit } {
+    let m = members(d, core.json.ROOT, ["argv", "cwd", "env", "stdin", "mount"])?
+    if m[0] is .None { fail Unfit {} }
+    let i = Input { argv: texts(d, m[0])? }
+    if m[1] is .Some(at) { i.cwd = text(d, at)? }
+    if m[2] is .Some(env) {
+        if d.kind(env) != .Object { fail Unfit {} }
+        let next = d.first(env)
+        while next is .Some(at) {
+            let name = d.key(at).to_vec()
+            if i.env.find_index({ v => v.name == name }) is .Some(_) { fail Unfit {} }
+            i.env.push(Variable { name, value: text(d, at)? })
+            next = d.next(env, at)
+        }
+    }
+    if m[3] is .Some(at) { i.stdin = text(d, at)? }
+    if m[4] is .Some(at) { i.mount = text(d, at)? }
+    i
+}
+
+fn parse_changes(bytes: [u8]) -> Changes fails { Unfit } {
+    let d = (core.json.parse(bytes) catch { core.json.Malformed => fail Unfit {} })
+    let m = members(d, core.json.ROOT, ["files", "directories", "deleted", "links", "modes", "moved", "version"])?
+    let c = Changes { directories: texts(d, m[1])?, deleted: texts(d, m[2])? }
+    for at in items(d, m[0])? {
+        let f = members(d, at, ["path", "data", "mode"])?
+        c.files.push(File { path: required(d, f[0])?, data: required(d, f[1])?, mode: if f[2] is .Some(n) { mode_of(d, n)? } else { NEW_FILE } })
+    }
+    for at in items(d, m[3])? {
+        let f = members(d, at, ["path", "target"])?
+        c.links.push(Link { path: required(d, f[0])?, target: required(d, f[1])? })
+    }
+    for at in items(d, m[4])? {
+        let f = members(d, at, ["path", "mode"])?
+        let .Some(n) = f[1] else { fail Unfit {} }
+        c.modes.push(Mode { path: required(d, f[0])?, mode: mode_of(d, n)? })
+    }
+    for at in items(d, m[5])? {
+        let f = members(d, at, ["from", "to"])?
+        c.moved.push(Move { from: required(d, f[0])?, to: required(d, f[1])? })
+    }
+    if m[6] is .Some(at) && d.kind(at) != .Null { c.version = .Some(text(d, at)?) }
+    c
+}
+
+/// Appends a text, or the numbers of its bytes when it is not UTF-8.
+fn push_text(mut out: Vec<u8>, bytes: [u8]) {
+    if std.bytes.is_valid_utf8(bytes) {
+        core.json.push_string(mut out, bytes)
+        return
+    }
+    out.push('[')
+    for i in 0..bytes.len() {
+        if i > 0 { out.push(',') }
+        core.json.push_uint(mut out, bytes[i].to_u64())
+    }
+    out.push(']')
+}
+
+/// Appends the member `name` with a text, after a comma for all but the first.
+fn push_member(mut out: Vec<u8>, before: str, value: [u8]) {
+    out.push_bytes(before)
+    push_text(mut out, value)
+}
+
+fn push_texts(mut out: Vec<u8>, list: Vec<Vec<u8>>) {
+    for i in 0..list.len() { push_member(mut out, if i > 0 { "," } else { "" }, list[i]) }
+}
+
+fn Changes.write(c: Changes, mut out: Vec<u8>) {
+    out.push_bytes("{\"files\":[")
+    for i in 0..c.files.len() {
+        push_member(mut out, if i > 0 { ",{\"path\":" } else { "{\"path\":" }, c.files[i].path)
+        push_member(mut out, ",\"data\":", c.files[i].data)
+        out.push_bytes(",\"mode\":")
+        core.json.push_uint(mut out, c.files[i].mode.to_u64())
+        out.push('}')
+    }
+    out.push_bytes("],\"directories\":[")
+    push_texts(mut out, c.directories)
+    out.push_bytes("],\"deleted\":[")
+    push_texts(mut out, c.deleted)
+    out.push_bytes("],\"links\":[")
+    for i in 0..c.links.len() {
+        push_member(mut out, if i > 0 { ",{\"path\":" } else { "{\"path\":" }, c.links[i].path)
+        push_member(mut out, ",\"target\":", c.links[i].target)
+        out.push('}')
+    }
+    out.push_bytes("],\"modes\":[")
+    for i in 0..c.modes.len() {
+        push_member(mut out, if i > 0 { ",{\"path\":" } else { "{\"path\":" }, c.modes[i].path)
+        out.push_bytes(",\"mode\":")
+        core.json.push_uint(mut out, c.modes[i].mode.to_u64())
+        out.push('}')
+    }
+    out.push_bytes("],\"moved\":[")
+    for i in 0..c.moved.len() {
+        push_member(mut out, if i > 0 { ",{\"from\":" } else { "{\"from\":" }, c.moved[i].from)
+        push_member(mut out, ",\"to\":", c.moved[i].to)
+        out.push('}')
+    }
+    out.push_bytes("],\"version\":")
+    match c.version { .Some(v) => push_text(mut out, v), .None => out.push_bytes("null") }
+    out.push('}')
+}
