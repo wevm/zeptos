@@ -1,0 +1,218 @@
+// The codex harness's catalog over the host's files: `apply_patch` as a freeform call, `exec_command`
+// with an `apply_patch` heredoc taken out of it, and the `unsupported call` text for every other name.
+// A host runs the command that `prepare` plans, and `finish` writes the result text. Ported from
+// src/workspace/codex.zig at 1ae7751b.
+//
+// A command runs to its end with its errors merged into its output, and no process outlives its call,
+// so `write_stdin`, `job_wait`, `job_kill`, `job_start` and `view_image` are unsupported calls.
+namespace workspace.codex
+
+/// A command for the host to run with `bash -c script` in `workdir`. `summary` is what a heredoc in
+/// front of it printed, and goes before the command's output.
+pub struct Command {
+    pub script: Vec<u8>
+    pub workdir: Vec<u8>
+    pub summary: Vec<u8> = []
+    pub max_output_tokens: u64 = 0
+}
+
+pub enum Prepared {
+    Reply(workspace.Reply)
+    Run(Command)
+}
+
+const DEFAULT_TOKENS: u64 = 10_000
+/// The budget of a call to a model that the harness does not know.
+const CUSTOM_BUDGET: u64 = 2_500
+const BYTES_PER_TOKEN: u64 = 4
+
+fn refused(text: [u8]) -> Prepared { .Reply(workspace.Reply { text: text.to_vec(), is_error: true }) }
+
+/// Plans one call in the absolute folder `root`. `input` is the JSON of its arguments.
+pub fn prepare(root: [u8], name: [u8], input: [u8]) -> Prepared needs { workspace.fs.Files } {
+    if name == b"apply_patch" {
+        let .Some(patch) = patch_of(input) else {
+            return refused("nested freeform tool apply_patch requires a string argument or { input }")
+        }
+        return match try workspace.apply_patch.apply(patch, root) {
+            .Ok(text) => .Reply(workspace.Reply { text: text.clone() }),
+            .Err(e) => unverified(e),
+        }
+    }
+    if name != b"exec_command" { return refused(core.text.concat(["unsupported call: ", name])) }
+    let .Some(a) = arguments_of(input) else { return refused("exec_command arguments must be an object with a string cmd") }
+    plan(root, a) catch { e => unverified_or_plain(e) }
+}
+
+/// Why no command runs. The text of a patch that failed comes after `apply_patch verification failed`.
+struct Stopped { text: Vec<u8>, in_patch: bool }
+
+fn unverified(e: workspace.apply_patch.Refused) -> Prepared {
+    refused(core.text.concat(["apply_patch verification failed: ", e.text]))
+}
+
+fn unverified_or_plain(e: Stopped) -> Prepared {
+    if e.in_patch { refused(core.text.concat(["apply_patch verification failed: ", e.text])) } else { refused(e.text) }
+}
+
+fn plan(root: [u8], a: Arguments) -> Prepared needs { workspace.fs.Files } fails { Stopped } {
+    let base = workspace.paths.resolve(root, a.workdir)
+    let found = (workspace.apply_patch.heredoc(a.cmd) catch { e => fail Stopped { text: e.text, in_patch: false } })
+    let .Some(h) = found else {
+        return .Run(Command { script: script_of(a.cmd), workdir: base, max_output_tokens: a.max_output_tokens })
+    }
+    let folder = match h.cd { .Some(cd) => workspace.paths.resolve(base, cd), .None => workspace.paths.resolve(base, "") }
+    let summary = (workspace.apply_patch.apply(h.patch, folder) catch { e => fail Stopped { text: e.text, in_patch: true } })
+    if h.rest.is_empty() {
+        let text = core.text.concat(["Wall time: 0.0000 seconds\nOutput:\nExit code: 0\nWall time: 0 seconds\nOutput:\n", summary])
+        return .Reply(workspace.Reply { text })
+    }
+    .Run(Command {
+        script: script_of(h.rest), workdir: if h.cd is .Some(_) { folder } else { base }, summary, max_output_tokens: a.max_output_tokens
+    })
+}
+
+fn script_of(cmd: [u8]) -> Vec<u8> { core.text.concat(["exec 2>&1\n", cmd]) }
+
+struct Arguments { cmd: Vec<u8>, workdir: Vec<u8> = [], max_output_tokens: u64 = DEFAULT_TOKENS }
+
+/// The arguments of `exec_command`. Other keys are not read, a repeated key's last value counts, and a
+/// value of a wrong type fails the call even when a later one is right.
+fn arguments_of(input: [u8]) -> Option<Arguments> {
+    let .Ok(d) = try core.json.parse(input) else { return .None }
+    if d.kind(core.json.ROOT) != .Object { return .None }
+    let cmd: Option<Vec<u8>> = .None
+    let a = Arguments { cmd: [] }
+    let m = d.first(core.json.ROOT)
+    while m is .Some(at) {
+        let key = d.key(at)
+        let kind = d.kind(at)
+        if key == b"cmd" {
+            if kind != .String { return .None }
+            cmd = .Some(d.text(at).to_vec())
+        } else if key == b"workdir" {
+            match kind {
+                .String => { a.workdir = d.text(at).to_vec() },
+                .Null => { a.workdir = [] },
+                _ => { return .None },
+            }
+        } else if key == b"max_output_tokens" {
+            a.max_output_tokens = match kind { .Number => whole_of(d.text(at))?, .Null => DEFAULT_TOKENS, _ => { return .None } }
+        }
+        m = d.next(core.json.ROOT, at)
+    }
+    a.cmd = cmd?
+    .Some(a)
+}
+
+/// A whole number in plain digits. Zeros may follow a dot, since Grok models write 200 as `200.0`.
+fn whole_of(text: [u8]) -> Option<u64> {
+    let dot = std.bytes.find_byte(text, 0, text.len(), '.')
+    for i in dot + 1..text.len() { if text[i] != '0' { return .None } }
+    core.json.plain_uint(text[..dot], std.u64.MAX)
+}
+
+/// The patch in the input of `apply_patch`: a JSON string, or an object whose only key is `input`.
+fn patch_of(input: [u8]) -> Option<Vec<u8>> {
+    let .Ok(d) = try core.json.parse(input) else { return .None }
+    let found: Option<u32> = .None
+    match d.kind(core.json.ROOT) {
+        .String => { found = .Some(core.json.ROOT) },
+        .Object => {
+            let m = d.first(core.json.ROOT)
+            while m is .Some(at) {
+                if d.key(at) != b"input" || d.kind(at) != .String { return .None }
+                found = .Some(at)
+                m = d.next(core.json.ROOT, at)
+            }
+        },
+        _ => {},
+    }
+    let at = found?
+    .Some(d.text(at).to_vec())
+}
+
+/// What a host reports of the command that it ran.
+pub struct Ran {
+    /// What the command printed.
+    pub output: [u8]
+    /// The exit code, or 128 plus the signal.
+    pub code: u32
+    pub elapsed_ns: u64
+    /// Three random bytes that name the chunk.
+    pub chunk: [u8; 3]
+    pub model: [u8]
+    /// The call's `output_token_budget`.
+    pub budget: u64
+}
+
+/// The result of a command: its output cut in the middle to the lesser of its own limit and the budget,
+/// at four bytes for a token. For an unknown model, a request of at least the budget counts the
+/// characters that were cut.
+pub fn finish(c: Command, ran: Ran) -> workspace.Reply {
+    let text = core.text.lossy(ran.output)
+    // Seconds with four places. A time exactly between two rounds up here and to even in Rust.
+    let tenths = ran.elapsed_ns.wrapping_add(50_000) / 100_000
+    let chars = is_custom(ran.model) && c.max_output_tokens >= ran.budget
+    let limit = std.num.min(c.max_output_tokens, ran.budget).saturating_mul(BYTES_PER_TOKEN)
+    let out: Vec<u8> = b"Chunk ID: "
+    for b in ran.chunk {
+        out.push(core.text.hex(b >> 4))
+        out.push(core.text.hex(b & 15))
+    }
+    out.push_bytes("\nWall time: ")
+    core.json.push_uint(mut out, tenths / 10_000)
+    out.push('.')
+    let fraction = core.text.decimal(10_000 + tenths % 10_000)
+    out.push_bytes(fraction[1..])
+    out.push_bytes(" seconds\nProcess exited with code ")
+    core.json.push_uint(mut out, ran.code.to_u64())
+    out.push_bytes("\nOriginal token count: ")
+    core.json.push_uint(mut out, tokens_of(text.len()))
+    out.push_bytes("\nOutput:\n")
+    out.push_bytes(c.summary)
+    push_cut(mut out, text, limit, chars)
+    workspace.Reply { text: out }
+}
+
+fn tokens_of(bytes: u64) -> u64 { (bytes + BYTES_PER_TOKEN - 1) / BYTES_PER_TOKEN }
+
+/// Appends `text` when it fits in `limit` bytes. Otherwise a warning with its tokens and lines goes
+/// before its two halves, which end between characters.
+fn push_cut(mut out: Vec<u8>, text: [u8], limit: u64, chars: bool) {
+    if text.len() <= limit {
+        out.push_bytes(text)
+        return
+    }
+    let head = core.text.floor_prefix(text, limit / 2)
+    let tail = text.len() - (limit - limit / 2)
+    while tail < text.len() && text[tail] & 0xC0 == 0x80 { tail += 1 }
+    let lines = std.bytes.count_byte(text, '\n') + if std.bytes.ends_with(text, "\n") { 0 } else { 1 }
+    let cut = if chars { core.text.count_scalars(text[head.len()..tail]) } else { tokens_of(text.len() - limit) }
+    out.push_bytes("Warning: truncated output (original token count: ")
+    core.json.push_uint(mut out, tokens_of(text.len()))
+    out.push_bytes(")\nTotal output lines: ")
+    core.json.push_uint(mut out, lines)
+    out.push_bytes("\n\n")
+    out.push_bytes(head)
+    out.push_bytes("\u{2026}")
+    core.json.push_uint(mut out, cut)
+    out.push_bytes(if chars { " chars truncated\u{2026}" } else { " tokens truncated\u{2026}" })
+    out.push_bytes(text[tail..])
+}
+
+/// The budget of a call when the host names none.
+pub fn budget(model: [u8]) -> u64 { if is_custom(model) { CUSTOM_BUDGET } else { std.u64.MAX } }
+
+const KNOWN: [str; 21] = [
+    "gpt-6.2-sol", "sol", "gpt-6.2-astra", "astra", "gpt-6.1-sol", "gpt-6.1-terra", "terra", "gpt-6-luna", "luna", "gpt-6-astra"
+    "@cf/zai-org/glm-5.3", "glm-5.3", "glm53", "kimi-k3", "kimi", "mimo-v2.6-pro", "mimo", "deepseek-flash", "deepseek-v4-pro"
+    "gpt-daybreak-blue-latest", "daybreak-blue"
+]
+
+/// Whether the harness does not know `model`. An empty name is the default model.
+fn is_custom(model: [u8]) -> bool {
+    if model.is_empty() { return false }
+    for k in KNOWN { if std.bytes.eq(model, k) { return false } }
+    true
+}

@@ -1,0 +1,213 @@
+// A session's prompt queue: which request runs next, which steers the running turn reads at its next
+// model call, and when a send is refused. The engine reports an event, `step` answers with a `Plan`, and
+// the engine carries it out. Ports src/core/queue.zig at 1ae7751b.
+//
+// Model: specs/004-queue. Each rule below names its law (Q1 to Q9). A request is an id that the engine
+// assigns and never uses twice in a session. The engine keeps each request's text and digest, so it
+// decides whether an id is known before it reports `Resend`.
+//
+// Bounds and edges:
+// - The queue holds at most `limit` requests (Q7).
+// - A running turn takes at most `steer_limit` steers, read or not (Q9), so a host that keeps steering
+//   cannot hold a turn open.
+// - A send with `steer` that the running turn takes needs no place in the queue.
+// - A steer of a request that already left the queue answers `NotQueued`.
+// - A move to where the request already is changes nothing, so the same move twice is one move (Q2).
+namespace core.queue
+
+/// The largest `limit` and `steer_limit`.
+pub const MAX_LIMIT: u8 = 64
+/// The limit of a host that sets none.
+pub const DEFAULT_LIMIT: u8 = 16
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Turn {
+    /// No request runs.
+    Idle
+    /// A request runs and takes steers.
+    Accepting
+    /// A request runs, a hold decided how it ends, and it takes no more steers.
+    Closing
+}
+
+/// How the running turn ended.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Outcome { Completed, Failed, Cancelled }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    /// The host sent a request with an id the session does not know. With `steer` it goes into the
+    /// running turn when that takes it.
+    Send { id: u32, steer: bool }
+    /// The host sent an id the session knows, with the same prompt.
+    Resend { id: u32, steer: bool }
+    /// The host steers a queued request into the running turn.
+    Steer { id: u32 }
+    /// The host moves a queued request right before another one, or to the back.
+    Move { id: u32, before: Option<u32> }
+    /// The host cancels a request. Only a queued one ends here: the engine cancels a running turn and
+    /// reports its `End`.
+    Cancel { id: u32 }
+    /// The engine can start a turn.
+    Start
+    /// The running turn sends its next model call.
+    NextCall
+    /// The running turn would complete.
+    Hold
+    /// The running turn ended.
+    End { outcome: Outcome }
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub enum Plan {
+    /// Nothing to do. After a send, the request is in the queue. After a move, it has its new place.
+    None
+    /// Start this request's turn.
+    Start { id: u32 }
+    /// Write these steered prompts, in this order, into the next model call.
+    Read { ids: Vec<u32> }
+    /// No steer is pending at the hold, so the turn ends as completed.
+    Complete
+    /// The request left the queue into the running turn. It ends `cancelled` with `steered`.
+    Steered
+    /// The queued request ends `cancelled` without a turn.
+    Dequeued
+    /// Refused: the queue holds its limit.
+    QueueFull
+    /// The request is not in the queue.
+    NotQueued
+    /// No running turn takes the steer. The request stays in the queue.
+    NotRunning
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct State {
+    /// The most queued requests, from 1 to `MAX_LIMIT`.
+    pub limit: u8 = DEFAULT_LIMIT
+    /// The most steers a turn takes, from 1 to `MAX_LIMIT` (Q9).
+    pub steer_limit: u8 = MAX_LIMIT
+    /// The steers the running turn took, read or not.
+    pub taken: u8 = 0
+    pub turn: Turn = .Idle
+    /// The running request. It means nothing while `turn` is `Idle`.
+    pub running: u32 = 0
+    /// The queued requests, the next one first.
+    pub queue: Vec<u32> = []
+    /// The steers the running turn took and has not read.
+    pub steers: Vec<u32> = []
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    assert s.limit >= 1
+    assert s.limit <= MAX_LIMIT
+    assert s.queue.len() <= s.limit
+    assert s.steer_limit >= 1
+    assert s.steer_limit <= MAX_LIMIT
+    assert s.steers.len() <= s.taken
+    assert s.taken <= s.steer_limit
+    match event {
+        .Send { id, steer } => {
+            assert !s.queue.contains(id)
+            assert s.turn == .Idle || id != s.running
+            if steer && s.takes() {
+                s.take(id)
+                return .Steered
+            }
+            // Q7: a full queue refuses a new request and changes nothing.
+            if s.queue.len() >= s.limit { return .QueueFull }
+            // Q2: a new request joins the back.
+            s.queue.push(id)
+            .None
+        },
+        .Resend { id, steer } => {
+            // Q3: a known id returns its request and writes nothing. With `steer` it goes into the turn
+            // as a new one does.
+            if steer && s.steer(id) == .Steered { .Steered } else { .None }
+        },
+        .Steer(id) => s.steer(id),
+        .Move { id, before } => {
+            let .Some(at) = s.place(id) else { return .NotQueued }
+            if before is .Some(b) && !s.queue.contains(b) { return .NotQueued }
+            if before == .Some(id) { return .None }
+            // Q2: the others keep their order around the moved request.
+            s.dequeue(at)
+            let to = match before {
+                .Some(b) => s.place(b) ?? s.queue.len(),
+                .None => s.queue.len(),
+            }
+            s.queue.push(id)
+            for i in to..s.queue.len() - 1 { s.queue.swap(i, s.queue.len() - 1) }
+            .None
+        },
+        .Cancel(id) => {
+            // Q6: a queued request ends cancelled without a turn.
+            let .Some(at) = s.place(id) else { return .NotQueued }
+            s.dequeue(at)
+            .Dequeued
+        },
+        .Start => {
+            // Q1: one turn runs at a time. Q2: the oldest request starts.
+            if s.turn != .Idle || s.queue.is_empty() { return .None }
+            assert s.steers.is_empty()
+            let id = s.queue[0]
+            s.dequeue(0)
+            s.running = id
+            s.turn = .Accepting
+            // Q9: each turn takes its own `steer_limit` steers.
+            s.taken = 0
+            .Start(id)
+        },
+        // Q4: every pending steer, in order, goes into the next call once.
+        .NextCall => if s.turn == .Accepting { s.read() } else { .None },
+        .Hold => {
+            if s.turn != .Accepting { return .None }
+            // Q5: the turn looks at its steers and closes in one step, so a steer lands before and is
+            // read, or after and stays in the queue.
+            if !s.steers.is_empty() { return s.read() }
+            s.turn = .Closing
+            .Complete
+        },
+        .End(outcome) => {
+            if s.turn == .Idle { return .None }
+            // Q5: only a hold completes a turn, and it found no steer pending.
+            assert outcome != .Completed || s.steers.is_empty()
+            // Q5, Q8: unread steers end with their turn, and `Start` takes the next request.
+            s.steers.clear()
+            s.taken = 0
+            s.turn = .Idle
+            .None
+        },
+    }
+}
+
+/// Moves a queued request into the unread steers of the running turn.
+fn State.steer(mut s: State, id: u32) -> Plan {
+    let .Some(at) = s.place(id) else { return .NotQueued }
+    // A turn that takes no more steers refuses (Q9).
+    if !s.takes() { return .NotRunning }
+    // Q4: the request leaves the queue as its prompt joins the turn.
+    s.dequeue(at)
+    s.take(id)
+    .Steered
+}
+
+/// Whether the running turn takes another steer (Q9).
+fn State.takes(s: State) -> bool { s.turn == .Accepting && s.taken < s.steer_limit }
+
+fn State.take(mut s: State, id: u32) {
+    assert s.takes()
+    s.steers.push(id)
+    s.taken += 1
+}
+
+fn State.read(mut s: State) -> Plan {
+    if s.steers.is_empty() { .None } else { .Read(std.mem.take(mut s.steers)) }
+}
+
+fn State.dequeue(mut s: State, at: u64) {
+    assert at < s.queue.len()
+    let _ = s.queue.try_remove(at)
+}
+
+/// Where the queue holds `id`.
+fn State.place(s: State, id: u32) -> Option<u64> { s.queue.find_index { held => held == id } }

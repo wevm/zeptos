@@ -1,0 +1,408 @@
+// A JSON Schema as a TypeScript type, as Codex CLI renders a tool's input (`render_json_schema_to_typescript`
+// in codex-rs/code-mode-protocol/src/json_schema_types.rs, openai/codex rust-v0.174.0). Ports `Renderer`
+// of src/core/declaration.zig at 1ae7751b.
+//
+// It renders `const`, `enum`, `anyOf`, `oneOf`, `allOf`, `type`, objects with their properties in name order,
+// arrays, and local `$ref`s. The description of each property stands as `//` lines when any property has one.
+// A rendering that passes its budget of work is `unknown`. Numbers print as the schema wrote them, where
+// serde prints its parsed value, and description lines lose ASCII white space, where Rust trims Unicode's.
+namespace core.declaration
+
+/// The most bytes that a rendered type keeps.
+const MAX_BYTES: u64 = 16_000
+/// The bytes that a rendering may put together on its way.
+const MAX_WORK: u64 = 64_000
+/// How often one local `$ref` expands on one path, and all of them in one rendering.
+const MAX_REF_PATH: u64 = 2
+const MAX_REFS: u64 = 32
+/// The longest part of a `$ref`'s pointer.
+const MAX_TOKEN_BYTES: u64 = 256
+
+const UNKNOWN: str = "unknown"
+const WHITESPACE: [u8; 6] = b" \t\n\r\x0b\x0c"
+
+/// The keywords beside a `$ref` that say something about the type.
+const TYPE_KEYWORDS: [str; 11] = [
+    "const", "enum", "anyOf", "oneOf", "allOf", "type", "properties", "additionalProperties", "required", "items",
+    "prefixItems",
+]
+
+struct Renderer {
+    /// The `$id` resources around the schema at hand, whose refs are not the root's.
+    nested: u64 = 0
+    /// The pointers of the local `$ref`s around it.
+    active: Vec<Vec<u8>> = []
+    refs_left: u64 = MAX_REFS
+    work_left: u64 = MAX_WORK
+    exhausted: bool = false
+}
+
+/// The type of the schema that `d` holds.
+fn render_schema(d: core.json.Doc) -> Vec<u8> {
+    let r = Renderer {}
+    let text = r.render(d, core.json.ROOT)
+    if text.len() > MAX_BYTES { unknown() } else { text }
+}
+
+fn unknown() -> Vec<u8> { std.bytes.of_str(UNKNOWN) }
+
+fn Renderer.render(mut r: Renderer, d: core.json.Doc, n: u32) -> Vec<u8> {
+    if r.exhausted { return unknown() }
+    let enters = n != core.json.ROOT && d.get(n, "$$id").is_some()
+    if enters { r.nested += 1 }
+    let text: Vec<u8> = match d.kind(n) {
+        .False => b"never",
+        .Object => r.render_object_schema(d, n, false),
+        _ => unknown(),
+    }
+    if enters { r.nested -= 1 }
+    if r.consume(text.len()) { text } else { unknown() }
+}
+
+/// Takes `bytes` of the budget. False when they pass it, which ends the rendering.
+fn Renderer.consume(mut r: Renderer, bytes: u64) -> bool {
+    if bytes > r.work_left {
+        r.exhausted = true
+        return false
+    }
+    r.work_left -= bytes
+    true
+}
+
+/// How a list of schemas or values joins.
+@derive(Copy, Eq)
+enum Join { Literals, Union, Intersection, TypeNames }
+
+/// The type of an object schema, or of its keywords beside a `$ref` when `beside`.
+fn Renderer.render_object_schema(mut r: Renderer, d: core.json.Doc, n: u32, beside: bool) -> Vec<u8> {
+    if r.exhausted { return unknown() }
+    if !beside && d.get(n, "$$ref") is .Some(reference) { return r.render_ref(d, n, reference) }
+    if d.get(n, "const") is .Some(value) { return r.literal(d, value) }
+    if items_of(d, n, "enum") is .Some(list) { return r.join(d, n, list, .Literals) }
+    if items_of(d, n, "anyOf") is .Some(list) { return r.join(d, n, list, .Union) }
+    if items_of(d, n, "oneOf") is .Some(list) { return r.join(d, n, list, .Union) }
+    if items_of(d, n, "allOf") is .Some(list) { return r.join(d, n, list, .Intersection) }
+    if d.get(n, "type") is .Some(named) {
+        if d.kind(named) == .String { return r.render_type(d, n, d.text(named)) }
+        if d.kind(named) == .Array {
+            let text = r.join(d, n, named, .TypeNames)
+            if !text.is_empty() { return text }
+        }
+    }
+    if d.get(n, "properties").is_some() || d.get(n, "additionalProperties").is_some() || d.get(n, "required").is_some() { return r.render_object(d, n) }
+    if d.get(n, "items").is_some() || d.get(n, "prefixItems").is_some() { return r.render_array(d, n) }
+    unknown()
+}
+
+/// The member `key` when it is an array that holds something.
+fn items_of(d: core.json.Doc, n: u32, key: [u8]) -> Option<u32> {
+    let at = d.get(n, key)?
+    if d.kind(at) == .Array && d.count(at) > 0 { .Some(at) } else { .None }
+}
+
+/// The items of `list`, joined with ` & ` for an intersection, whose unions take parentheses, and with ` | `
+/// otherwise. A type name that is no string is skipped.
+fn Renderer.join(mut r: Renderer, d: core.json.Doc, n: u32, list: u32, how: Join) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let first = true
+    let next = d.first(list)
+    while next is .Some(item) {
+        next = d.next(list, item)
+        if r.exhausted { return unknown() }
+        if how == .TypeNames && d.kind(item) != .String { continue }
+        let text = match how {
+            .Literals => r.literal(d, item),
+            .Union | .Intersection => r.render(d, item),
+            .TypeNames => r.render_type(d, n, d.text(item)),
+        }
+        if how == .Literals && (r.exhausted || !r.consume(text.len())) { return unknown() }
+        if !first { out.push_bytes(if how == .Intersection { " & " } else { " | " }) }
+        first = false
+        if how == .Intersection && std.bytes.find(text, 0, text.len(), b" | ") < text.len() { push_parenthesized(mut out, text) } else { out.push_bytes(text) }
+    }
+    out
+}
+
+fn push_parenthesized(mut out: Vec<u8>, text: [u8]) {
+    out.push('(')
+    out.push_bytes(text)
+    out.push(')')
+}
+
+fn Renderer.render_ref(mut r: Renderer, d: core.json.Doc, n: u32, reference: u32) -> Vec<u8> {
+    let referenced = r.expand(d, reference)
+    if r.exhausted { return unknown() }
+    let renderable = false
+    let next = d.first(n)
+    while next is .Some(at) {
+        next = d.next(n, at)
+        for keyword in TYPE_KEYWORDS { if same(keyword, d.key(at)) { renderable = true } }
+    }
+    if !renderable { return referenced }
+    let sibling = r.render_object_schema(d, n, true)
+    if referenced == unknown() { return sibling }
+    if sibling == unknown() { return referenced }
+    let out: Vec<u8> = []
+    push_parenthesized(mut out, referenced)
+    out.push_bytes(" & ")
+    push_parenthesized(mut out, sibling)
+    out
+}
+
+fn same(a: [u8], b: [u8]) -> bool { a == b }
+
+/// The type that a `$ref` names.
+fn Renderer.expand(mut r: Renderer, d: core.json.Doc, reference: u32) -> Vec<u8> {
+    if r.nested > 0 || d.kind(reference) != .String { return unknown() }
+    let .Some(pointer) = local_pointer(d.text(reference)) else { return unknown() }
+    let depth: u64 = 0
+    for other in r.active { if other == pointer { depth += 1 } }
+    if depth >= MAX_REF_PATH || r.refs_left == 0 { return unknown() }
+    let .Some(target) = resolve(d, pointer) else { return unknown() }
+    r.refs_left -= 1
+    r.active.push(move pointer)
+    let text = r.render(d, target)
+    r.active.truncate(r.active.len() - 1)
+    text
+}
+
+fn Renderer.render_type(mut r: Renderer, d: core.json.Doc, n: u32, name: [u8]) -> Vec<u8> {
+    if name == b"string" || name == b"number" || name == b"boolean" || name == b"null" { return name.to_vec() }
+    if name == b"integer" { return b"number" }
+    if name == b"array" { return r.render_array(d, n) }
+    if name == b"object" { return r.render_object(d, n) }
+    unknown()
+}
+
+fn Renderer.render_array(mut r: Renderer, d: core.json.Doc, n: u32) -> Vec<u8> {
+    if d.get(n, "items") is .Some(items) {
+        let item = r.render(d, items)
+        if r.exhausted { return unknown() }
+        let out: Vec<u8> = b"Array<"
+        out.push_bytes(item)
+        out.push('>')
+        return out
+    }
+    let .Some(list) = items_of(d, n, "prefixItems") else { return b"unknown[]" }
+    let out: Vec<u8> = b"["
+    let next = d.first(list)
+    while next is .Some(item) {
+        next = d.next(list, item)
+        if r.exhausted { return unknown() }
+        if out.len() > 1 { out.push_bytes(", ") }
+        out.push_bytes(r.render(d, item))
+    }
+    out.push(']')
+    out
+}
+
+/// The properties of a schema in name order, each name once with its last value.
+fn properties_of(d: core.json.Doc, n: u32) -> Vec<u32> {
+    let list: Vec<u32> = []
+    let .Some(holder) = d.get(n, "properties") else { return list }
+    if d.kind(holder) != .Object { return list }
+    let next = d.first(holder)
+    while next is .Some(at) {
+        list.push(at)
+        next = d.next(holder, at)
+    }
+    // The sort keeps the order of equal names, so the last of each run is its last value.
+    list.sort_by { a, b => std.bytes.cmp(d.key(a), d.key(b)) }
+    let kept: u64 = 0
+    for i in 0..list.len() {
+        if i + 1 < list.len() && d.key(list[i]) == d.key(list[i + 1]) { continue }
+        list[kept] = list[i]
+        kept += 1
+    }
+    list.truncate(kept)
+    list
+}
+
+/// The lines of an object type as they come.
+struct Lines {
+    text: Vec<u8> = []
+    count: u64 = 0
+    /// A property has a description, so each line stands alone.
+    described: bool
+}
+
+/// Adds a line when the budget holds it.
+fn Renderer.line(mut r: Renderer, mut lines: Lines, text: [u8]) -> bool {
+    if !r.consume(text.len()) { return false }
+    if lines.count > 0 { lines.text.push(if lines.described { '\n' } else { ' ' }) }
+    lines.text.push_bytes(text)
+    lines.count += 1
+    true
+}
+
+fn Renderer.render_object(mut r: Renderer, d: core.json.Doc, n: u32) -> Vec<u8> {
+    let properties = properties_of(d, n)
+    let lines = Lines { described: false }
+    for at in properties { if !(d.get_text(at, "description") ?? b"").is_empty() { lines.described = true } }
+    if lines.described && !r.line(mut lines, "{") { return unknown() }
+    for at in properties {
+        let description: [u8] = if lines.described { d.get_text(at, "description") ?? b"" } else { b"" }
+        if !r.describe(mut lines, description) { return unknown() }
+        let name = d.key(at)
+        if name.len() > r.work_left {
+            r.exhausted = true
+            return unknown()
+        }
+        let line = indent(lines)
+        if is_global_name(name, name) { line.push_bytes(name) } else { core.json.push_string(mut line, name) }
+        line.push_bytes(if is_required(d, n, name) { ": " } else { "?: " })
+        line.push_bytes(r.render(d, at))
+        if r.exhausted { return unknown() }
+        line.push(';')
+        if !r.line(mut lines, line) { return unknown() }
+    }
+    let rest: Option<Vec<u8>> = match d.get(n, "additionalProperties") {
+        .None if !properties.is_empty() => .None,
+        .None => .Some(unknown()),
+        .Some(at) if d.kind(at) == .False => .None,
+        .Some(at) if d.kind(at) == .True => .Some(unknown()),
+        .Some(at) => .Some(r.render(d, at)),
+    }
+    if rest is .Some(type) {
+        let line = indent(lines)
+        line.push_bytes("[key: string]: ")
+        line.push_bytes(type)
+        line.push(';')
+        if !r.line(mut lines, line) { return unknown() }
+    }
+    if lines.described { return if r.line(mut lines, "}") { lines.text.clone() } else { unknown() } }
+    if lines.count == 0 { return b"{}" }
+    let out: Vec<u8> = b"{ "
+    out.push_bytes(lines.text)
+    out.push_bytes(" }")
+    out
+}
+
+fn indent(lines: Lines) -> Vec<u8> { if lines.described { b"  " } else { [] } }
+
+/// Adds the lines of a property's description. False ends the object, without ending the rendering when a
+/// line alone passes the budget.
+fn Renderer.describe(mut r: Renderer, mut lines: Lines, description: [u8]) -> bool {
+    let from: u64 = 0
+    while from < description.len() {
+        let end = std.bytes.find_byte(description, from, description.len(), '\n')
+        let text = core.text.trim(description[from..end], WHITESPACE)
+        from = end + 1
+        if text.is_empty() { continue }
+        if text.len() + 5 > r.work_left { return false }
+        let line: Vec<u8> = b"  // "
+        line.push_bytes(text)
+        if !r.line(mut lines, line) { return false }
+    }
+    true
+}
+
+fn is_required(d: core.json.Doc, n: u32, name: [u8]) -> bool {
+    let .Some(list) = items_of(d, n, "required") else { return false }
+    let next = d.first(list)
+    while next is .Some(at) {
+        if d.kind(at) == .String && d.text(at) == name { return true }
+        next = d.next(list, at)
+    }
+    false
+}
+
+/// A `const` or `enum` value as JSON without white space, or `unknown` once its bound passes the budget.
+fn Renderer.literal(mut r: Renderer, d: core.json.Doc, n: u32) -> Vec<u8> {
+    let bound: u64 = 0
+    for i in n..d.end(n) {
+        bound += match d.kind(i) {
+            .Null | .False | .True => 5,
+            .Number => d.text(i).len(),
+            .String => d.text(i).len() * 6 + 2,
+            .Array => 2 + d.count(i).to_u64(),
+            .Object => 2 + d.count(i).to_u64() * 4,
+        }
+        if i > n { bound += d.key(i).len() * 6 }
+    }
+    if bound > r.work_left {
+        r.exhausted = true
+        return unknown()
+    }
+    let out: Vec<u8> = []
+    push_literal(mut out, d, n)
+    out
+}
+
+/// Appends the value `n` as JSON. The depth of a schema bounds the recursion.
+fn push_literal(mut out: Vec<u8>, d: core.json.Doc, n: u32) {
+    let object = d.kind(n) == .Object
+    if d.kind(n) == .String {
+        core.json.push_string(mut out, d.text(n))
+        return
+    }
+    if !object && d.kind(n) != .Array {
+        out.push_bytes(d.raw(n))
+        return
+    }
+    out.push(if object { '{' } else { '[' })
+    let next = d.first(n)
+    while next is .Some(at) {
+        if object {
+            core.json.push_string(mut out, d.key(at))
+            out.push(':')
+        }
+        push_literal(mut out, d, at)
+        next = d.next(n, at)
+        if next is .Some(_) { out.push(',') }
+    }
+    out.push(if object { '}' } else { ']' })
+}
+
+/// The JSON pointer of a local `$ref`: `#`, then a pointer with `%XX` escapes.
+fn local_pointer(reference: [u8]) -> Option<Vec<u8>> {
+    if reference.is_empty() || reference[0] != '#' { return .None }
+    let pointer: Vec<u8> = []
+    let i: u64 = 1
+    while i < reference.len() {
+        if reference[i] != '%' {
+            pointer.push(reference[i])
+            i += 1
+            continue
+        }
+        if i + 3 > reference.len() { return .None }
+        let high = std.num.digit_value(reference[i + 1])
+        let low = std.num.digit_value(reference[i + 2])
+        if high >= 16 || low >= 16 { return .None }
+        pointer.push(high << 4 | low)
+        i += 3
+    }
+    if !std.bytes.is_valid_utf8(pointer) || !pointer.is_empty() && pointer[0] != '/' { return .None }
+    .Some(pointer)
+}
+
+/// The value at a JSON pointer (RFC 6901).
+fn resolve(d: core.json.Doc, pointer: [u8]) -> Option<u32> {
+    let at = core.json.ROOT
+    let from: u64 = 1
+    while from <= pointer.len() {
+        let end = std.bytes.find_byte(pointer, from, pointer.len(), '/')
+        if end - from > MAX_TOKEN_BYTES { return .None }
+        // `~1` is `/` and `~0` is `~`.
+        let token: Vec<u8> = []
+        let i = from
+        while i < end {
+            let escaped = pointer[i] == '~' && i + 1 < end && (pointer[i + 1] == '0' || pointer[i + 1] == '1')
+            token.push(if !escaped { pointer[i] } else if pointer[i + 1] == '0' { '~' } else { '/' })
+            i += if escaped { 2 } else { 1 }
+        }
+        from = end + 1
+        at = match d.kind(at) {
+            .Object => d.get(at, token)?,
+            .Array => {
+                if token.len() > 1 && token[0] == '0' { return .None }
+                let .Ok(index) = try core.text.parse_uint(token, std.u32.MAX.to_u64()) else { return .None }
+                let item = d.first(at)?
+                for _ in 0..index { item = d.next(at, item)? }
+                item
+            },
+            _ => { return .None },
+        }
+    }
+    .Some(at)
+}

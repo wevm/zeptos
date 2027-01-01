@@ -1,0 +1,119 @@
+// What the journal keeps of a cell, and how a restart brings a cell back. Ports `thaw`, `pendingOutput`,
+// `takeSnapshot` and `takeReplay` of src/cells/cells.zig at 1ae7751b. The law is J10 of specs/006-journal.
+namespace cells
+
+/// What a restart knows of a cell that a crash cut off.
+pub struct Cut {
+    pub id: u32
+    /// The id of the `exec` call that started it.
+    pub call_id: Vec<u8>
+    /// The snapshot of one of its waits, or empty.
+    pub snapshot: Vec<u8> = []
+    /// Its start operation with its seed and start time, or empty.
+    pub start: Vec<u8> = []
+    /// The answers it got before that wait, a JSON array, or empty for none.
+    pub answers: Vec<u8> = []
+    /// Its `pending_output` at that wait.
+    pub output: Vec<u8> = []
+}
+
+/// What replays a cell whose snapshot does not thaw. Each is empty when there is none.
+pub struct Replay {
+    /// The answers since the last take, a JSON array.
+    pub answers: Vec<u8>
+    /// The cell's start, the first time.
+    pub start: Vec<u8>
+}
+
+/// Brings a cell back: the host thaws its snapshot, or replays its start with its answers when it has no
+/// snapshot that thaws. No call observes the cell, and its first report lists every call it waits on. Returns
+/// its slot, or none when the turn's cells are at their limit and the cell stays lost (C8).
+pub fn Cells.thaw(mut c: Cells, mut acts: Vec<Act>, mut next: u64, move cut: Cut) -> Option<u8> {
+    assert !cut.snapshot.is_empty() || !cut.start.is_empty()
+    c.ready()
+    let plan = core.cells.step(mut c.state, .Thaw(cut.id))
+    if plan.answer == .Full { return .None }
+    let payload: Vec<u8> = []
+    if cut.start.is_empty() {
+        payload.push_bytes("{\"id\":")
+        core.json.push_string(mut payload, cut.call_id)
+    } else {
+        // The start's `id` is that of the `exec` call.
+        payload.push_bytes(cut.start[..cut.start.len() - 1])
+        payload.push_bytes(",\"answers\":")
+        if cut.answers.is_empty() { payload.push_bytes("[]") } else { payload.push_bytes(cut.answers) }
+    }
+    if !cut.snapshot.is_empty() {
+        payload.push_bytes(",\"thaw\":\"")
+        payload.push_bytes(cut.snapshot)
+        payload.push('"')
+    }
+    payload.push('}')
+    let at = plan.slot.to_u64()
+    c.cells[at] = Cell { call_id: cut.call_id.clone(), thawing: true, seen: Observation { messages: c.claude } }
+    c.print_again(at, cut.output)
+    c.send_cell(mut acts, mut next, at, move payload)
+    .Some(plan.slot)
+}
+
+/// Adds output that `pending_output` wrote. Anything else adds nothing.
+fn Cells.print_again(mut c: Cells, at: u64, output: [u8]) {
+    let .Ok(d) = try core.json.parse(output) else { return }
+    if d.kind(core.json.ROOT) != .Array { return }
+    let items: Vec<u32> = []
+    let next = d.first(core.json.ROOT)
+    while next is .Some(item) {
+        items.push(item)
+        next = d.next(core.json.ROOT, item)
+    }
+    let .Ok(printed) = try read_output(d, items) else { return }
+    c.print(at, printed)
+}
+
+/// What the cell in `slot` printed since its last observer, in the form of a report's `output`, or empty.
+pub fn Cells.pending_output(c: Cells, slot: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for item in c.cells[slot.to_u64()].seen.items {
+        out.push(if out.is_empty() { '[' } else { ',' })
+        out.push_bytes(if item.detail.is_some() { "{\"image_url\":" } else { "{\"text\":" })
+        core.json.push_string(mut out, item.text)
+        if item.detail is .Some(detail) {
+            out.push_bytes(",\"detail\":")
+            core.json.push_string(mut out, detail)
+        }
+        out.push('}')
+    }
+    if !out.is_empty() { out.push(']') }
+    out
+}
+
+/// Takes the snapshot of the latest wait of the cell in `slot`, or empty when there is none.
+pub fn Cells.take_snapshot(mut c: Cells, slot: u8) -> Vec<u8> { std.mem.replace(mut c.cells[slot.to_u64()].snapshot, []) }
+
+/// Takes what the next nested intent of the cell in `slot` carries.
+pub fn Cells.take_replay(mut c: Cells, slot: u8) -> Replay {
+    let at = slot.to_u64()
+    let answers: Vec<u8> = []
+    if !c.cells[at].answers.is_empty() {
+        answers.push('[')
+        answers.push_bytes(c.cells[at].answers)
+        answers.push(']')
+        c.cells[at].answers.clear()
+    }
+    let start = std.mem.replace(mut c.cells[at].start, [])
+    Replay { answers, start }
+}
+
+/// Keeps the answers of a report, and puts a fresh cell's seed and start time into its start.
+fn Cells.keep_answers(mut c: Cells, at: u64, answers: [u8], deterministic: [u8]) {
+    if answers.len() > 2 && answers[0] == '[' {
+        if !c.cells[at].answers.is_empty() { c.cells[at].answers.push(',') }
+        c.cells[at].answers.push_bytes(answers[1..answers.len() - 1])
+    }
+    if deterministic.is_empty() || c.cells[at].start.is_empty() { return }
+    let end = c.cells[at].start.len() - 1
+    c.cells[at].start.truncate(end)
+    c.cells[at].start.push_bytes(",\"deterministic\":")
+    c.cells[at].start.push_bytes(deterministic)
+    c.cells[at].start.push('}')
+}

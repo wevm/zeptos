@@ -1,0 +1,125 @@
+// Whether a text that is no JSON value ends too early or is wrong, which the message of a refused Code
+// Mode call tells as `std.json` of Zig 0.17.1 does.
+namespace core.json
+
+/// Whether `s`, which `parse` refused, is the start of a JSON value.
+pub fn is_cut(s: [u8]) -> bool {
+    // The open arrays and objects, true for an object.
+    let open: Vec<bool> = []
+    let next = Next.Value
+    let i: u64 = 0
+    while true {
+        i = skip_space(s, i)
+        if i >= s.len() { return true }
+        let c = s[i]
+        let in_object = !open.is_empty() && open[open.len() - 1]
+        let closes = !open.is_empty() && c == closer(in_object) && (next == .Comma || next == .FirstKey || next == .First)
+        if closes {
+            open.truncate(open.len() - 1)
+            next = .Comma
+            i += 1
+            continue
+        }
+        match next {
+            .Comma => {
+                if open.is_empty() || c != ',' { return false }
+                next = if in_object { .Key } else { .Value }
+                i += 1
+            },
+            .Colon => {
+                if c != ':' { return false }
+                next = .Value
+                i += 1
+            },
+            .Key | .FirstKey => {
+                if c != '"' { return false }
+                match string_after(s, i + 1) {
+                    .At(to) => { i = to },
+                    .End => { return true },
+                    .Wrong => { return false },
+                }
+                next = .Colon
+            },
+            .Value | .First => {
+                if c == '{' || c == '[' {
+                    open.push(c == '{')
+                    next = if c == '{' { .FirstKey } else { .First }
+                    i += 1
+                    continue
+                }
+                match scalar_after(s, i) {
+                    .At(to) => { i = to },
+                    .End => { return true },
+                    .Wrong => { return false },
+                }
+                next = .Comma
+            },
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+enum Next { Value, First, Key, FirstKey, Colon, Comma }
+
+/// Where a token leads: past it, to the end of the text, or to a wrong byte.
+@derive(Copy)
+enum After { At(u64), End, Wrong }
+
+fn scalar_after(s: [u8], i: u64) -> After {
+    let word: [u8] = match s[i] {
+        '"' => { return string_after(s, i + 1) },
+        't' => b"true",
+        'f' => b"false",
+        'n' => b"null",
+        _ => {
+            if (try number_end(s, i)) is .Ok(to) { return .At(to) }
+            // A number that one more digit completes ends with the text.
+            let more = s[i..].to_vec()
+            more.push('0')
+            return if (try number_end(more, 0)) is .Ok(to) && to == more.len() { .End } else { .Wrong }
+        },
+    }
+    let left = s.len() - i
+    if left < word.len() { return if s[i..] == word[..left] { .End } else { .Wrong } }
+    if s[i..i + word.len()] == word { .At(i + word.len()) } else { .Wrong }
+}
+
+/// What completes an escape that the text cuts.
+const ESCAPE_ENDS: [str; 12] = [
+    "n", "0000", "000", "00", "0", "00\\udc00", "0\\udc00", "\\udc00", "udc00", "dc00", "c00", "0",
+]
+/// What completes a character that the text cuts.
+const SCALAR_ENDS: [[u8; 3]; 3] = [b"\x80\x80\x80", b"\xA0\x80\x80", b"\x90\x80\x80"]
+
+fn string_after(s: [u8], from: u64) -> After {
+    let run = from
+    while true {
+        let i = find_escape(s, run)
+        if !std.bytes.is_valid_utf8(s[run..i]) {
+            if i < s.len() { return .Wrong }
+            for end in SCALAR_ENDS {
+                for n in 1..4u64 {
+                    let whole = s[run..].to_vec()
+                    whole.push_bytes(end[..n])
+                    if std.bytes.is_valid_utf8(whole) { return .End }
+                }
+            }
+            return .Wrong
+        }
+        if i == s.len() { return .End }
+        if s[i] < 0x20 { return .Wrong }
+        if s[i] == '"' { return .At(i + 1) }
+        if (try escape_at(s, i)) is .Ok((_, next)) {
+            run = next
+            continue
+        }
+        for end in ESCAPE_ENDS {
+            let whole = s[i..].to_vec()
+            whole.push_bytes(end)
+            if (try escape_at(whole, 0)) is .Ok((_, to)) && to == whole.len() { return .End }
+        }
+        return .Wrong
+    }
+    .Wrong
+}

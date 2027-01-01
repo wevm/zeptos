@@ -65,7 +65,7 @@ fn read_offers(c: Command, list: u32) -> Vec<Offer> fails { Error } {
         let .Some(effect) = effect_of((entry_option(c.doc, at, "effect")? ?? "external")) else { fail Error.InvalidCommand }
         out.push(Offer {
             name: entry_text(c.doc, at, "name")?.to_vec(),
-            description: entry_text(c.doc, at, "description")?.to_vec(),
+            description: (entry_option(c.doc, at, "description")? ?? "").to_vec(),
             effect,
             server: (entry_option(c.doc, at, "server")? ?? "").to_vec(),
             schema: minified(c.doc.raw(schema)),

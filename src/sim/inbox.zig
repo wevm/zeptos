@@ -86,7 +86,7 @@ const Proc = struct {
         const io = p.inbox.?.io;
         sleepMs(io, 1);
         try Queue.Writer.flush(&p.writer, e);
-        p.committed = count(e);
+        p.committed = heldCount(e);
         sleepMs(io, 1);
     }
 
@@ -106,12 +106,12 @@ const Proc = struct {
 };
 
 /// The requests that `e` holds, in the order they came. They stay in `arena`.
-fn held(arena: *std.heap.ArenaAllocator, e: *const engine.Engine) []const engine.Request {
+fn held(arena: *std.heap.ArenaAllocator, e: *engine.Engine) []const engine.Request {
     const all, _ = e.requests(arena.allocator()) catch @panic("out of memory");
     return all;
 }
 
-fn count(e: *const engine.Engine) u32 {
+fn heldCount(e: *engine.Engine) u32 {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
     return @intCast(held(&arena, e).len);
@@ -266,7 +266,7 @@ fn own(w: *World, p: *Proc, outcome: Outcome) void {
     w.note("p{d} owns ({s})", .{ p.id, @tagName(outcome) });
     restore(p.engine, w.records.items) catch |err|
         return w.fail("p{d} cannot resume: {t}", .{ p.id, err });
-    p.prior = count(p.engine);
+    p.prior = heldCount(p.engine);
     p.committed = p.prior;
     var journal = host.journal.Journal.memory(w.gpa, io, &w.records);
     p.writer = .{ .queue = &p.brain.queue, .journal = &journal };

@@ -1,0 +1,310 @@
+// The tools of a workspace behind `zw_*` (workspace.c). Each function returns 0 for a result the host
+// does not get. A workspace and what a host still has to run are boxes, which the C side holds by
+// number, so a stale number gives no result.
+namespace capi
+
+/// A build for the TypeScript suite counts its task ids, `b11111111`, then `b22222222`, in place of the
+/// host's random bytes (tools/wasm/build.sh).
+const COUNTED_TASK_IDS: bool = false
+
+/// The C side of a result with more than a text.
+extern service Parts {
+    /// Copies the text `part` into the result behind `reply`, and returns 0 when no memory is left.
+    fn text(reply: u64, part: u32, bytes: [u8]) -> u32 = "zeptos_blood_workspace_text"
+    fn number(reply: u64, part: u32, value: u64) = "zeptos_blood_workspace_number"
+}
+
+const CWD: u32 = 0
+const OUTPUT: u32 = 1
+const MARKER: u32 = 2
+const TASK: u32 = 3
+
+const KIND: u32 = 0
+const IS_ERROR: u32 = 1
+const KEEP_OUTPUT: u32 = 2
+const TIMEOUT: u32 = 3
+const STREAM_CAP: u32 = 4
+const BACKGROUND: u32 = 5
+const KILL_ON_TIMEOUT: u32 = 6
+const LIMIT: u32 = 7
+const OUTPUT_CAP: u32 = 8
+const HELD: u32 = 9
+
+const PLAN: u64 = 1
+const RETRY: u64 = 2
+const STOP: u64 = 3
+const COMMAND: u64 = 4
+
+struct Open {
+    tools: workspace.Workspace
+    /// The task ids drawn so far in a build that counts them.
+    draws: u8 = 0
+}
+
+/// What a host runs before its next call names it.
+enum Held {
+    /// The workspace's box, which tracks the plan's task.
+    Plan(u64, workspace.Plan)
+    Codex(workspace.codex.Command)
+    Delegate(workspace.delegate.Command)
+}
+
+@export("zeptos_blood_workspace_open")
+pub fn workspace_open(root: [u8]) -> u64 {
+    if root.is_empty() || root[0] != '/' { return 0 }
+    match std.hot.try_box_new_shared<Open>(Open { tools: workspace.Workspace.new(root.to_vec()) }) { .Ok(raw) => raw, .Err(_) => 0 }
+}
+
+@export("zeptos_blood_workspace_close")
+pub fn workspace_close(box: u64) { let _ = std.hot.try_box_drop<Open>(box) }
+
+/// Ends the life of a plan or a command. A plan's task is forgotten unless it runs in the background.
+@export("zeptos_blood_workspace_release")
+pub fn workspace_release(box: u64) {
+    let held = std.hot.try_box_into_inner<Held>(box)
+    if held is .Some(.Plan(home, plan)) {
+        let _ = std.hot.try_with_box_mut<Open, ()>(home) { mut o => o.tools.release(plan) }
+    }
+}
+
+fn hold(reply: u64, move held: Held) -> u32 needs { Parts } {
+    match std.hot.try_box_new_shared<Held>(held) {
+        .Ok(raw) => {
+            Parts.number(reply, HELD, raw)
+            1
+        },
+        .Err(_) => 0,
+    }
+}
+
+fn give_reply(reply: u64, r: workspace.Reply) -> u32 needs { Shim, Parts } {
+    if r.is_error { Parts.number(reply, IS_ERROR, 1) }
+    if r.keep_output { Parts.number(reply, KEEP_OUTPUT, 1) }
+    Shim.give(reply, r.text)
+}
+
+@export("zeptos_blood_workspace_run")
+pub fn workspace_run(reply: u64, host: u64, box: u64, name: [u8], input: [u8], resumed: u32) -> u32 needs { HostFiles, Shim, Parts } {
+    let answer = std.hot.try_with_box_mut<Open, workspace.Reply>(box) { mut o =>
+        o.tools.resumed = resumed != 0
+        provide { Disk(host) } { o.tools.run(name, input) }
+    }
+    match answer { .Some(r) => give_reply(reply, r), .None => 0 }
+}
+
+@export("zeptos_blood_workspace_read_room")
+pub fn workspace_read_room(box: u64, room: u64) {
+    let _ = std.hot.try_with_box_mut<Open, ()>(box) { mut o => { o.tools.read_room = if room == std.u64.MAX { .None } else { .Some(room) } } }
+}
+
+@export("zeptos_blood_workspace_bash_prepare")
+pub fn workspace_bash_prepare(reply: u64, host: u64, box: u64, input: [u8], call_id: [u8], temp_dir: [u8], session: [u8], random: u64, background: u32) -> u32
+    needs { HostFiles, Shim, Parts }
+{
+    let prepared = std.hot.try_with_box_mut<Open, workspace.Prepared>(box) { mut o =>
+        let drawn: [u8; 8] = bytes_of(random)
+        if COUNTED_TASK_IDS {
+            o.draws = o.draws.wrapping_add(1)
+            for b in mut drawn { b = o.draws }
+        }
+        provide { Disk(host) } { o.tools.prepare_bash(input, workspace.Facts { call_id, temp_dir, session, random: drawn, background: background == 1 }) }
+    }
+    match move prepared {
+        .None => 0,
+        .Some(.Reply(r)) => give_reply(reply, r),
+        .Some(.Retry) => {
+            Parts.number(reply, KIND, RETRY)
+            Shim.give(reply, "")
+        },
+        .Some(.Run(p)) => {
+            Parts.number(reply, KIND, PLAN)
+            Parts.number(reply, TIMEOUT, p.timeout_ms)
+            Parts.number(reply, STREAM_CAP, p.stream_cap)
+            Parts.number(reply, BACKGROUND, if p.background { 1 } else { 0 })
+            Parts.number(reply, KILL_ON_TIMEOUT, if p.kill_on_timeout { 1 } else { 0 })
+            Parts.number(reply, LIMIT, p.limit_ms)
+            Parts.number(reply, OUTPUT_CAP, workspace.tasks.OUTPUT_CAP)
+            let given = Shim.give(reply, p.script) & Parts.text(reply, CWD, p.cwd) & Parts.text(reply, OUTPUT, p.output)
+                & Parts.text(reply, MARKER, p.marker) & Parts.text(reply, TASK, p.id)
+            hold(reply, .Plan(box, p)) & given
+        },
+    }
+}
+
+fn bytes_of(n: u64) -> [u8; 8] {
+    let out: [u8; 8] = [0; 8]
+    for i in 0..8 { out[i] = (n >> (i * 8) & 0xFF).to_u8() }
+    out
+}
+
+@export("zeptos_blood_workspace_bash_finish")
+pub fn workspace_bash_finish(reply: u64, host: u64, box: u64, held: u64, stdout: [u8], stderr: [u8], kind: u32, value: i32, flags: u32, cwd: [u8]) -> u32
+    needs { HostFiles, Shim, Parts }
+{
+    let ran = workspace.Ran {
+        stdout, stderr
+        status: match kind { 0 => .Exited(value), 1 => .Signal(if value < 0 { 0 } else { value.to_u32() }), _ => .Unknown }
+        timed_out: flags & 1 != 0, stdout_cut: flags & 2 != 0, stderr_cut: flags & 4 != 0, capped: flags & 16 != 0
+        cwd: if flags & 8 != 0 { .Some(cwd) } else { .None }
+    }
+    let outcome: workspace.Outcome = match kind { 0 | 1 | 2 => .Ran(ran), 3 => .Failed(stdout), 4 => .Started, 5 => .Moved, _ => { return 0 } }
+    let plan = std.hot.try_with_box<Held, Option<workspace.Plan>>(held) { h => match h { .Plan(_, p) => .Some(p.clone()), _ => .None } }
+    let .Some(.Some(p)) = plan else { return 0 }
+    let answer = std.hot.try_with_box_mut<Open, workspace.Reply>(box) { mut o => provide { Disk(host) } { o.tools.finish_bash(p, outcome) } }
+    match answer { .Some(r) => give_reply(reply, r), .None => 0 }
+}
+
+/// How a task ended, by the host's number for it.
+fn end_of(kind: u32, value: i32) -> Option<workspace.tasks.End> {
+    match kind { 0 => .Some(.Exited(value)), 1 => .Some(.Failed), 2 => .Some(.Expired), 3 => .Some(.Capped), 4 => .Some(.Stopped), _ => .None }
+}
+
+@export("zeptos_blood_workspace_task_end")
+pub fn workspace_task_end(reply: u64, box: u64, id: [u8], kind: u32, value: i32) -> u32 needs { Shim } {
+    let .Some(end) = end_of(kind, value) else { return 0 }
+    let line = std.hot.try_with_box_mut<Open, Option<Vec<u8>>>(box) { mut o => o.tools.end_task(id, end) }
+    match line { .Some(.Some(text)) => Shim.give(reply, text), _ => 0 }
+}
+
+@export("zeptos_blood_workspace_task_notice")
+pub fn workspace_task_notice(reply: u64, host: u64, box: u64, id: [u8]) -> u32 needs { HostFiles, Shim } {
+    let notice = std.hot.try_with_box_mut<Open, Option<Vec<u8>>>(box) { mut o => provide { Disk(host) } { o.tools.task_notice(id) } }
+    match notice { .Some(text) => Shim.give(reply, text ?? b""), .None => 0 }
+}
+
+@export("zeptos_blood_workspace_task_stall")
+pub fn workspace_task_stall(reply: u64, host: u64, box: u64, id: [u8]) -> u32 needs { HostFiles, Shim } {
+    let notice = std.hot.try_with_box<Open, Option<Vec<u8>>>(box) { o => provide { Disk(host) } { o.tools.stall_notice(id) } }
+    match notice { .Some(text) => Shim.give(reply, text ?? b""), .None => 0 }
+}
+
+@export("zeptos_blood_workspace_stop_prepare")
+pub fn workspace_stop_prepare(reply: u64, box: u64, input: [u8]) -> u32 needs { Shim, Parts } {
+    let answer = std.hot.try_with_box<Open, workspace.Stop>(box) { o => o.tools.prepare_stop(input) }
+    match answer {
+        .Some(.Reply(r)) => give_reply(reply, r),
+        .Some(.Task(id)) => {
+            Parts.number(reply, KIND, STOP)
+            Shim.give(reply, id)
+        },
+        .None => 0,
+    }
+}
+
+@export("zeptos_blood_workspace_stop_finish")
+pub fn workspace_stop_finish(reply: u64, box: u64, id: [u8], kind: u32, value: i32) -> u32 needs { Shim, Parts } {
+    let .Some(end) = end_of(kind, value) else { return 0 }
+    let answer = std.hot.try_with_box<Open, Option<workspace.Reply>>(box) { o => o.tools.finish_stop(id, end) }
+    match answer { .Some(.Some(r)) => give_reply(reply, r), _ => 0 }
+}
+
+/// A command that the host runs in `cwd`.
+fn give_command(reply: u64, script: [u8], cwd: [u8]) -> u32 needs { Shim, Parts } {
+    Parts.number(reply, KIND, COMMAND)
+    Shim.give(reply, script) & Parts.text(reply, CWD, cwd)
+}
+
+@export("zeptos_blood_workspace_codex_prepare")
+pub fn workspace_codex_prepare(reply: u64, host: u64, box: u64, name: [u8], input: [u8]) -> u32 needs { HostFiles, Shim, Parts } {
+    let prepared = std.hot.try_with_box<Open, workspace.codex.Prepared>(box) { o =>
+        provide { Disk(host) } { workspace.codex.prepare(o.tools.root, name, input) }
+    }
+    match move prepared {
+        .Some(.Reply(r)) => give_reply(reply, r),
+        .Some(.Run(c)) => {
+            let given = give_command(reply, c.script, c.workdir)
+            hold(reply, .Codex(c)) & given
+        },
+        .None => 0,
+    }
+}
+
+@export("zeptos_blood_workspace_codex_finish")
+pub fn workspace_codex_finish(reply: u64, held: u64, output: [u8], code: u32, elapsed_ns: u64, chunk: u32, model: [u8], budget: u64) -> u32
+    needs { Shim, Parts }
+{
+    let random = bytes_of(chunk.to_u64())
+    let ran = workspace.codex.Ran { output, code, elapsed_ns, chunk: [random[0], random[1], random[2]], model, budget }
+    let answer = std.hot.try_with_box<Held, Option<workspace.Reply>>(held) { h =>
+        match h {
+            .Codex(c) => .Some(workspace.codex.finish(c, ran)),
+            // A delegated command has no summary, and a limit of no tokens.
+            .Delegate(_) => .Some(workspace.codex.finish(workspace.codex.Command { script: [], workdir: [] }, ran)),
+            .Plan(_, _) => .None,
+        }
+    }
+    match answer { .Some(.Some(r)) => give_reply(reply, r), _ => 0 }
+}
+
+@export("zeptos_blood_workspace_codex_budget")
+pub fn workspace_codex_budget(model: [u8]) -> u64 { workspace.codex.budget(model) }
+
+@export("zeptos_blood_workspace_delegate_prepare")
+pub fn workspace_delegate_prepare(reply: u64, host: u64, input: [u8], temp_dir: [u8], session: [u8], random: u64) -> u32 needs { HostFiles, Shim, Parts } {
+    if temp_dir.is_empty() { return 0 }
+    let prepared = provide { Disk(host) } { try workspace.delegate.prepare(workspace.delegate.Facts { temp_dir, session, random: bytes_of(random) }, input) }
+    match move prepared {
+        .Ok(c) => {
+            let given = give_command(reply, c.script, c.tree) & Parts.text(reply, OUTPUT, c.work)
+            hold(reply, .Delegate(c)) & given
+        },
+        .Err(e) => give_reply(reply, workspace.Reply { text: e.text, is_error: true }),
+    }
+}
+
+@export("zeptos_blood_workspace_delegate_finish")
+pub fn workspace_delegate_finish(reply: u64, host: u64, held: u64, output: [u8], code: u32) -> u32 needs { HostFiles, Shim, Parts } {
+    let answer = std.hot.try_with_box<Held, Option<workspace.Reply>>(held) { h =>
+        match h {
+            .Delegate(c) => match provide { Disk(host) } { try workspace.delegate.finish(c, output, code) } {
+                .Ok(text) => .Some(workspace.Reply { text: text.clone() }),
+                .Err(e) => .Some(workspace.Reply { text: e.text.clone(), is_error: true }),
+            },
+            _ => .None,
+        }
+    }
+    match answer { .Some(.Some(r)) => give_reply(reply, r), _ => 0 }
+}
+
+@export("zeptos_blood_workspace_environment")
+pub fn workspace_environment(reply: u64, block: [u8]) -> u32 needs { Shim } { Shim.give(reply, workspace.environment(block)) }
+
+fn absolute(path: [u8]) -> [u8] from { path } { if std.bytes.starts_with(path, "/") { path } else { path[..0] } }
+
+@export("zeptos_blood_workspace_rules")
+pub fn workspace_rules(reply: u64, host: u64, box: u64, harness: u32, home: [u8], codex_home: [u8]) -> u32 needs { HostFiles, Shim } {
+    let harness: workspace.rules.Harness = match harness { 0 => .Claude, 1 => .Codex, 2 => .Generic, _ => { return 0 } }
+    let found = std.hot.try_with_box<Open, workspace.rules.Rules>(box) { o =>
+        provide { Disk(host) } { workspace.rules.load(workspace.rules.Options { root: o.tools.root, home: absolute(home), codex_home: absolute(codex_home), harness }) }
+    }
+    let .Some(rules) = found else { return 0 }
+    let out: Vec<u8> = b"{\"instructions\":"
+    core.json.push_string(mut out, rules.instructions)
+    out.push_bytes(",\"skills\":")
+    core.json.push_string(mut out, rules.skills)
+    out.push('}')
+    Shim.give(reply, out)
+}
+
+/// Whether a background task runs or has an end that no notice reported.
+@export("zeptos_blood_workspace_busy")
+pub fn workspace_busy(box: u64) -> u32 {
+    let busy = std.hot.try_with_box<Open, bool>(box) { o => o.tools.busy() }
+    if busy ?? false { 1 } else { 0 }
+}
+
+/// The stall notice for a tail that the host read and found to be a prompt.
+@export("zeptos_blood_workspace_task_stalled")
+pub fn workspace_task_stalled(reply: u64, box: u64, id: [u8], tail: [u8]) -> u32 needs { Shim } {
+    let notice = std.hot.try_with_box<Open, Option<Vec<u8>>>(box) { o => o.tools.stalled_notice(id, tail) }
+    match notice { .Some(text) => Shim.give(reply, text ?? b""), .None => 0 }
+}
+
+@export("zeptos_blood_workspace_lossy")
+pub fn workspace_lossy(reply: u64, bytes: [u8]) -> u32 needs { Shim } { Shim.give(reply, core.text.lossy(bytes)) }
+
+@export("zeptos_blood_workspace_without_escapes")
+pub fn workspace_without_escapes(reply: u64, text: [u8]) -> u32 needs { Shim } { Shim.give(reply, workspace.tasks.without_escapes(text)) }
+
+@export("zeptos_blood_workspace_is_prompt")
+pub fn workspace_is_prompt(text: [u8]) -> u32 { if workspace.tasks.is_prompt(text) { 1 } else { 0 } }

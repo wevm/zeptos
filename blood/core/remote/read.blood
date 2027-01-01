@@ -1,0 +1,221 @@
+// The frames of the hand protocol that a brain or a hand reads: JSON texts, one for each WebSocket text
+// message or stdio line. Ports the reading half of src/core/remote.zig at 1ae7751b.
+//
+// A frame keeps indexes into its document for the JSON values it carries, so nothing is parsed twice. The
+// reader checks the type of each field that any frame type has, wherever it stands. An absent flag is
+// false, an unknown key is skipped, and a known key that repeats fails. The caller bounds the text's length
+// first.
+namespace core.remote
+
+/// What a request or a call came to: the index of its value, or the message of its error.
+@derive(Copy)
+pub enum Answer {
+    Ok { value: u32 }
+    Err { message: [u8] }
+}
+
+/// What a hand says about itself.
+@derive(Copy)
+pub struct Catalog {
+    /// The tool definitions, any JSON value.
+    pub definitions: u32
+    pub name: Option<[u8]>
+    pub workspace: Option<[u8]>
+    /// Names the hand's process, so another one shows a restart.
+    pub runtime_id: Option<[u8]>
+    /// The hand keeps a reply until its ack, and answers `resume`.
+    pub resumable: bool
+    /// The hand runs no Code Mode cells.
+    pub tools_only: bool
+}
+
+pub enum Frame {
+    Catalog { catalog: Catalog }
+    Request { id: u64, operation: u32, flags: core.hands.Flags }
+    Reply { id: u64, answer: Answer }
+    /// A cell's call to the brain's host tool `name`.
+    Callback { id: u64, name: [u8], input: u32, context: u32 }
+    CallbackResult { id: u64, answer: Answer }
+    CallbackCancel { id: u64 }
+    Ack { ids: Vec<u64> }
+    Resume { ids: Vec<u64> }
+    /// A sound frame that zeptos's own brain and hand ignore: `update`, `detached_update`,
+    /// `detached_complete` or `move`.
+    Other
+}
+
+/// What a field may hold. Only the kinds from `MaybeText` on take `null`, as an absent field.
+@derive(Copy, Eq)
+enum Want { Any, Text, Flag, MaybeText, MaybeUint, MaybeFlag, MaybeUints }
+
+/// Every field that a frame type has. `type` alone is not optional, yet it may be absent.
+const FIELDS: [(str, Want); 35] = [
+    ("type", .Text), ("id", .MaybeUint), ("definitions", .Any), ("name", .MaybeText), ("workspace", .MaybeText),
+    ("runtime_id", .MaybeText), ("max_frame_bytes", .MaybeUint), ("resumable", .Flag), ("tool_selection", .Flag),
+    ("cancels_calls", .Flag), ("caches_local_tools", .Flag), ("job_notices", .Flag), ("environment", .Any),
+    ("capabilities", .Any), ("tools_only", .Flag), ("version", .MaybeText), ("host", .Any), ("operation", .Any),
+    ("compact", .Flag), ("output_prefix", .Flag), ("answers", .Flag), ("asks", .Flag), ("shared_images", .Flag),
+    ("fresh", .Flag), ("result", .Any), ("update", .Any), ("input", .Any), ("freeform", .MaybeFlag),
+    ("context", .Any), ("hand", .MaybeText), ("asked", .Flag), ("session_id", .MaybeText),
+    ("origin_call_id", .MaybeText), ("ids", .MaybeUints), ("pending", .MaybeUints),
+]
+
+fn holds(d: core.json.Doc, at: u32, want: Want) -> bool {
+    match (d.kind(at), want) {
+        (_, .Any) | (.String, .Text) | (.String, .MaybeText) | (.True, .Flag) | (.False, .Flag) => true,
+        (.True, .MaybeFlag) | (.False, .MaybeFlag) => true,
+        (.Null, .MaybeText) | (.Null, .MaybeUint) | (.Null, .MaybeFlag) | (.Null, .MaybeUints) => true,
+        (.Number, .MaybeUint) => core.json.plain_uint(d.text(at), std.u64.MAX).is_some(),
+        (.Array, .MaybeUints) => {
+            let item = d.first(at)
+            while item is .Some(n) {
+                if !holds(d, n, .MaybeUint) || d.kind(n) == .Null { return false }
+                item = d.next(at, n)
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Reads the frame that `d` holds. What it returns borrows `d`.
+pub fn read_frame(d: core.json.Doc) -> Frame from { d } fails { core.json.Malformed } {
+    let top = core.json.ROOT
+    if d.kind(top) != .Object { fail core.json.Malformed {} }
+    for (name, want) in FIELDS {
+        if d.member(top, name)? is .Some(at) && !holds(d, at, want) { fail core.json.Malformed {} }
+    }
+    let kind = d.get_text(top, "type") ?? b""
+    if kind == b"catalog" {
+        return .Catalog(Catalog {
+            definitions: required(d, "definitions")?,
+            name: d.get_text(top, "name"),
+            workspace: d.get_text(top, "workspace"),
+            runtime_id: d.get_text(top, "runtime_id"),
+            resumable: flag(d, "resumable"),
+            tools_only: flag(d, "tools_only"),
+        })
+    }
+    if kind == b"request" {
+        return .Request {
+            id: id_of(d)?,
+            operation: required(d, "operation")?,
+            flags: core.hands.Flags {
+                max_frame_bytes: number(d, "max_frame_bytes"),
+                compact: flag(d, "compact"),
+                output_prefix: flag(d, "output_prefix"),
+                resumable: flag(d, "resumable"),
+                answers: flag(d, "answers"),
+                asks: flag(d, "asks"),
+                shared_images: flag(d, "shared_images"),
+                fresh: flag(d, "fresh"),
+            },
+        }
+    }
+    if kind == b"reply" { return .Reply { id: id_of(d)?, answer: read_answer(d)? } }
+    if kind == b"callback_result" { return .CallbackResult { id: id_of(d)?, answer: read_answer(d)? } }
+    if kind == b"callback" {
+        let name = required_text(d, "name")?
+        if d.present(top, "freeform")? is .None { fail core.json.Malformed {} }
+        return .Callback { id: id_of(d)?, name, input: required(d, "input")?, context: required(d, "context")? }
+    }
+    if kind == b"callback_cancel" { return .CallbackCancel(id_of(d)?) }
+    if kind == b"ack" { return .Ack(numbers(d, "ids")?) }
+    if kind == b"resume" { return .Resume(numbers(d, "pending")?) }
+    if kind == b"update" {
+        id_of(d)?
+        required(d, "update")?
+        return .Other
+    }
+    if kind == b"detached_update" { required(d, "update")? }
+    if kind == b"detached_update" || kind == b"detached_complete" {
+        required_text(d, "session_id")?
+        required_text(d, "origin_call_id")?
+        return .Other
+    }
+    if kind == b"move" { return .Other }
+    fail core.json.Malformed {}
+}
+
+fn required(d: core.json.Doc, name: [u8]) -> u32 fails { core.json.Malformed } {
+    let .Some(at) = d.get(core.json.ROOT, name) else { fail core.json.Malformed {} }
+    at
+}
+
+fn required_text(d: core.json.Doc, name: [u8]) -> [u8] from { d } fails { core.json.Malformed } {
+    let .Some(text) = d.get_text(core.json.ROOT, name) else { fail core.json.Malformed {} }
+    text
+}
+
+fn flag(d: core.json.Doc, name: [u8]) -> bool {
+    let .Some(at) = d.get(core.json.ROOT, name) else { return false }
+    d.kind(at) == .True
+}
+
+fn number(d: core.json.Doc, name: [u8]) -> Option<u64> { core.json.plain_uint(d.text(d.get(core.json.ROOT, name)?), std.u64.MAX) }
+
+fn id_of(d: core.json.Doc) -> u64 fails { core.json.Malformed } {
+    let .Some(id) = number(d, "id") else { fail core.json.Malformed {} }
+    id
+}
+
+fn numbers(d: core.json.Doc, name: [u8]) -> Vec<u64> fails { core.json.Malformed } {
+    let holder = required(d, name)?
+    if d.kind(holder) != .Array { fail core.json.Malformed {} }
+    let list: Vec<u64> = []
+    let item = d.first(holder)
+    while item is .Some(at) {
+        list.push(core.json.plain_uint(d.text(at), std.u64.MAX) ?? 0)
+        item = d.next(holder, at)
+    }
+    list
+}
+
+/// serde's externally tagged `Result`: one key, `Ok` with any value or `Err` with a string.
+fn read_answer(d: core.json.Doc) -> Answer from { d } fails { core.json.Malformed } {
+    let result = required(d, "result")?
+    if d.kind(result) != .Object { fail core.json.Malformed {} }
+    match (d.member(result, "Ok")?, d.string(result, "Err")?) {
+        (.Some(value), .None) => .Ok(value),
+        (.None, .Some(message)) => .Err(message),
+        _ => fail core.json.Malformed {},
+    }
+}
+
+/// A tool's output as the model reads it: its text, or the JSON array of its content blocks.
+pub struct Output {
+    pub text: Vec<u8>
+    pub success: bool
+}
+
+/// Rebuilds the output that the value `at` of a compact reply holds: its `output`, or an `output_prefix`
+/// joined with the `output` of its structured result, or the structured result's own JSON text when the
+/// hand left the output out since it equals that text. `output_images` stays unapplied, since the model
+/// reads only the output.
+pub fn read_output(d: core.json.Doc, at: u32) -> Output fails { core.json.Malformed } {
+    if d.kind(at) != .Object { fail core.json.Malformed {} }
+    let _ = d.member(at, "metadata")?
+    let structured = d.member(at, "structured_result")?
+    let prefix = d.member(at, "output_prefix")?
+    let output = d.member(at, "output")?
+    let .Some(success) = d.present(at, "success")? else { fail core.json.Malformed {} }
+    let done = Output { text: [], success: d.flag(at, "success")? }
+    if output is .Some(text) {
+        done.text = match d.kind(text) {
+            .Array => d.raw(text).to_vec(),
+            .String => d.text(text).to_vec(),
+            _ => fail core.json.Malformed {},
+        }
+        return done
+    }
+    let .Some(result) = structured else { fail core.json.Malformed {} }
+    let .Some(head) = prefix else {
+        done.text = d.raw(result).to_vec()
+        return done
+    }
+    if d.kind(head) != .String || d.kind(result) != .Object { fail core.json.Malformed {} }
+    let .Some(tail) = d.string(result, "output")? else { fail core.json.Malformed {} }
+    done.text = d.text(head).to_vec()
+    done.text.push_bytes(tail)
+    done
+}

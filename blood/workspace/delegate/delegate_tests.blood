@@ -1,0 +1,41 @@
+// A delegated command on files in memory.
+namespace workspace.delegate
+
+const WORK: str = "/t/zeptos/local/sh-0001020304050607"
+const BASE: str = "{\"files\":[{\"path\":\"/a/keep\",\"data\":\"aGk=\",\"mode\":493},{\"path\":\"/gone\",\"data\":\"\"}],\"directories\":[\"/made\"],\"moved\":[{\"from\":\"/x\",\"to\":\"/y\"}],\"modes\":[{\"path\":\"/made\",\"mode\":448}]}"
+
+fn attempt(input: str) -> Vec<u8> needs { workspace.fs.Files } {
+    match try prepare(Facts { temp_dir: b"/t/", session: b"", random: [0, 1, 2, 3, 4, 5, 6, 7] }, input) {
+        .Ok(c) => c.script.clone(),
+        .Err(e) => e.text.clone(),
+    }
+}
+
+test "the script runs in the tree, and the record names what changed since the base" {
+    let disk = std.sync.Shared.new_mutex(workspace.fs.Disk.new())
+    provide { workspace.fs.Files = workspace.fs.Memory(disk) } {
+        let input = "{\"argv\":[\"ls\",\"it's\"],\"cwd\":\"/workspace/a\",\"env\":{\"PATH\":\"/b\",\"A\":\"1\",\"1B\":\"\"},\"stdin\":\"in\",\"base\":$BASE}"
+        let f = Facts { temp_dir: b"/t/", session: b"", random: [0, 1, 2, 3, 4, 5, 6, 7] }
+        let answer: Vec<u8> = match try prepare(f, input) {
+            .Ok(c) => {
+                assert std.bytes.eq(c.script, "cd '$WORK/tree' || exit 126\nchmod 755 'a/keep'\ncd '$WORK/tree/a' || exit 126\nexec env 'A=1' 'ls' 'it'\\''s' < '$WORK/stdin'\n")
+                std.sync.Shared.with_mutex(disk) { mut d =>
+                    d.remove("$WORK/tree/gone")
+                    d.remove("$WORK/tree/y")
+                }
+                workspace.fs.put(disk, "$WORK/tree/new", b"\xff")
+                match try finish(c, b"ok\xff", 3) { .Ok(text) => text.clone(), .Err(e) => e.text.clone() }
+            },
+            .Err(e) => e.text.clone(),
+        }
+        assert std.bytes.eq(answer, "{\"status\":3,\"stdout\":[111,107,255],\"stderr\":\"\",\"base\":$BASE,\"changes\":{\"files\":[{\"path\":\"/a/keep\",\"data\":\"aGk=\",\"mode\":493},{\"path\":\"/new\",\"data\":\"/w==\",\"mode\":420}],\"directories\":[\"/made\"],\"deleted\":[\"/gone\"],\"links\":[],\"modes\":[{\"path\":\"/made\",\"mode\":448}],\"moved\":[],\"version\":null}}")
+        for c in [
+            ("{\"argv\":[]}", "sh.command: argv is empty"), ("{\"argv\":[\"a\"],\"argv\":[]}", "sh.command: the input is not a command")
+            ("{\"argv\":[\"a\"],\"cwd\":\"/workspaces\"}", "sh.command: the working directory is outside the mount")
+            ("{\"argv\":[\"a\"],\"base\":{\"files\":[{\"path\":\"/../b\",\"data\":\"\"}]}}", OUTSIDE)
+            ("{\"argv\":[\"a\"],\"base\":{\"files\":[{\"path\":\"/b\",\"data\":\"a\"}]}}", NOT_BASE64)
+            ("{\"argv\":[\"a\"],\"base\":[]}", "sh.command: the base is not a record of changes")
+        ] { assert std.bytes.eq(attempt(c.0), c.1) }
+    }
+    std.sync.Shared.release_mutex(move disk)
+}

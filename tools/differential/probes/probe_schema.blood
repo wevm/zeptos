@@ -1,0 +1,36 @@
+// Test-only exports of `blood/schema` (probe_schema.c), for the differential calls.
+namespace capi
+
+fn error_name(error: schema.Error) -> str {
+    match error {
+        .InvalidSchema => "InvalidSchema",
+        .InvalidValue => "InvalidValue",
+        .TooComplex => "TooComplex",
+    }
+}
+
+/// Checks `text` inside a larger document, as the engine finds a schema in a command.
+fn check_inside(text: [u8]) -> str {
+    if (try core.json.parse(text)).is_err() { return "InvalidSchema" }
+    let command: Vec<u8> = b"{\"a\":[{\"$$defs\":1},"
+    command.push_bytes(text)
+    command.push_bytes("]}")
+    let .Ok(d) = try core.json.parse(command) else { return "InvalidSchema" }
+    // The command, its list, the item before the schema, and that item's member come first.
+    match try schema.check(d, 4) {
+        .Ok(_) => "good",
+        .Err(error) => error_name(error),
+    }
+}
+
+@export("zeptos_blood_probe_check")
+pub fn probe_check(reply: u64, text: [u8]) -> u32 needs { Shim } { Shim.give(reply, check_inside(text)) }
+
+@export("zeptos_blood_probe_validate")
+pub fn probe_validate(reply: u64, text: [u8], value: [u8]) -> u32 needs { Shim } {
+    let errors: Vec<u8> = []
+    if (try schema.validate(text, value, mut errors)) is .Err(error) { return Shim.give(reply, error_name(error)) }
+    let out: Vec<u8> = if errors.is_empty() { b"holds " } else { b"fails " }
+    out.push_bytes(errors)
+    Shim.give(reply, out)
+}

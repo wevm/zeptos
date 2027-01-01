@@ -1,0 +1,33 @@
+// What the harnesses share about a session: the effect of a tool, a server of tools, and the lists of
+// names that a table holds.
+namespace core.harness
+
+/// What a call of a tool changes. Consecutive calls without an effect run side by side.
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    External
+    Idempotent
+    None
+}
+
+/// An MCP server, with the instructions that its opening response gave.
+pub struct McpServer {
+    pub name: Vec<u8>
+    pub instructions: Vec<u8>
+}
+
+/// Whether `list` holds `name`.
+pub fn has(list: [str], name: [u8]) -> bool {
+    for item in list { if same(item, name) { return true } }
+    false
+}
+
+@inline
+pub fn same(a: [u8], b: [u8]) -> bool { a == b }
+
+/// The bytes that the segments of `history` hold, with a comma for each.
+pub fn history_len(history: [Vec<u8>]) -> u64 {
+    let n: u64 = 0
+    for segment in history { n += segment.len() + 1 }
+    n
+}

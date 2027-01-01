@@ -1,0 +1,237 @@
+// The laws of specs/001-turn over the shipped `step`, in a world that answers only what a plan asked:
+// a model call in flight replies, is cut off or fails, a pending tool call reports, and a hold or a stop
+// gets its answer. The user may cancel, and the host may ask for a yield, at any time.
+namespace core.turn
+
+/// A planted bug, each after a mutation of specs/001-turn/tla/mutations.json.
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Bug {
+    None
+    Reopen
+    SendAfterCancel
+    SendWithPending
+    LostResult
+    CallsIgnored
+    NoHold
+    CallAfterOutput
+    EnforceForever
+    NoStop
+    ContinueForever
+    YieldWithTools
+}
+
+/// The core, and what the world knows or remembers.
+@derive(Copy, Eq, Ord, Hash, Show)
+struct World {
+    s: State
+    /// The model calls in flight, and the tool calls that run.
+    flying: u8 = 0
+    tools: u8 = 0
+    asked: Asked = .Nothing
+    cancelled: bool = false
+    /// The ends and enforcement messages that plans reported, up to 2.
+    ends: u8 = 0
+    enforcements: u8 = 0
+    /// The model calls that plans sent, and those after a blocked stop.
+    calls: u32 = 0
+    blocked: u8 = 0
+    end: Option<Phase> = .None
+    /// The last hold answer had nothing, and the last Stop answer let the turn end.
+    empty: bool = false
+    let_end: bool = false
+    /// The broken law that only a step shows.
+    broken: u8 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Asked { Nothing, Hold, Stop }
+
+@derive(Copy)
+struct Turns { bug: Bug, tools: u16, calls: u32, continues: u8 }
+
+fn mutant(bug: Bug, mut s: State, event: Event) -> Plan {
+    let before = s
+    match bug {
+        .Reopen => if s.terminal() && event == .Yield {
+            s.phase = .Calling
+            return .Send(false)
+        },
+        .SendAfterCancel => if s.phase == .Cancelled && event == .ToolDone && s.pending == 1 {
+            s.pending = 0
+            return .Send(false)
+        },
+        .SendWithPending => if s.phase == .Tools && event == .ToolDone && s.pending > 1 { s.pending = 1 },
+        .LostResult => if s.phase == .Tools && event == .ToolDone && s.pending == 1 { return .None },
+        .CallsIgnored => if s.sent == s.max_calls { s.sent -= 1 },
+        .NoHold => if s.phase == .Calling && event == .Reply(0) { return finish(mut s, .Completed, .None) },
+        .CallAfterOutput => if s.phase == .Tools && event == .ToolDone { s.output = false },
+        .EnforceForever => { s.enforced = false },
+        .NoStop => { s.stop = s.stop && s.phase != .Holding },
+        .ContinueForever => { s.continues = 0 },
+        .YieldWithTools => if event == .Yield && s.phase == .Tools {
+            s.phase = .Yielded
+            return .Yielded
+        },
+        .None => {},
+    }
+    let plan = step(mut s, event)
+    // A bug that forgets a fact for one step remembers it after the step.
+    if bug == .CallAfterOutput { s.output = before.output || s.output }
+    if bug == .NoStop { s.stop = before.stop || s.stop }
+    plan
+}
+
+fn advance(m: Turns, w: World, event: Event) -> Option<World> {
+    let n = w
+    let fits = match event {
+        .Start { .. } => w.s.phase == .Queued,
+        .Reply(_) | .CutOff | .ModelFailed => w.flying > 0,
+        .ToolDone => w.tools > 0,
+        .Output => w.tools > 0 && w.s.schema && !w.s.output,
+        .Held(_) => w.asked == .Hold,
+        .Stopped(_) => w.asked == .Stop,
+        .Cancel => !w.cancelled,
+        .Yield => w.s.phase != .Yielded,
+    }
+    if !fits { return .None }
+    match event {
+        .Reply(_) | .CutOff | .ModelFailed => { n.flying -= 1 },
+        .ToolDone => { n.tools -= 1 },
+        .Held(notices) => {
+            n.asked = .Nothing
+            n.empty = !notices
+        },
+        .Stopped(blocked) => {
+            n.asked = .Nothing
+            n.let_end = !blocked || w.s.continues >= m.continues
+        },
+        // The engine drops what it waits for, and only the tool calls still report.
+        .Cancel => {
+            n.cancelled = true
+            n.flying = 0
+            n.asked = .Nothing
+        },
+        _ => {},
+    }
+    let plan = mutant(m.bug, mut n.s, event)
+    match plan {
+        .Send(enforce) => {
+            if n.cancelled { n.broken = 2 }
+            if n.flying > 0 || n.tools > 0 { n.broken = 3 }
+            if event == .ToolDone && w.s.output { n.broken = 7 }
+            n.flying += 1
+            n.calls = std.num.min(n.calls + 1, m.calls + 1)
+            n.empty = false
+            if event == .Stopped(true) { n.blocked = std.num.min(n.blocked + 1, m.continues + 1) }
+            if enforce {
+                n.enforcements = std.num.min(n.enforcements + 1, 2)
+                if !w.s.schema || w.s.output { n.broken = 8 }
+            }
+        },
+        .RunTools(calls) => { n.tools = calls.to_u8() },
+        .Hold => { n.asked = .Hold },
+        .Stop => { n.asked = .Stop },
+        .Finished => {
+            n.ends = std.num.min(n.ends + 1, 2)
+            n.end = .Some(n.s.phase)
+        },
+        .Yielded => { if n.flying != 1 || n.tools > 0 || w.s.sent < 2 { n.broken = 11 } },
+        .None => {},
+    }
+    // A yielded call never goes out.
+    if plan == .Yielded { n.flying = 0 }
+    if w.s.phase == .Yielded && (n.s.phase != .Yielded || plan != .None) { n.broken = 11 }
+    .Some(n)
+}
+
+impl verify.Model<World, Event> for Turns {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(World { s: State { max_calls: m.calls, max_continues: m.continues } })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Event>) {
+        let events: Vec<Event> = [
+            .Start { schema: false, stop: false }, .Start { schema: true, stop: false },
+            .Start { schema: false, stop: true }, .Start { schema: true, stop: true }, .CutOff,
+            .ModelFailed, .ToolDone, .Output, .Held(false), .Held(true), .Stopped(false), .Stopped(true),
+            .Cancel, .Yield,
+        ]
+        for calls in 0..m.tools + 1 { events.push(.Reply(calls)) }
+        for e in events { if advance(m, w, e) is .Some(_) { out.push(e) } }
+    }
+
+    fn step(m: Self, w: World, e: Event) -> Option<World> { advance(m, w, e) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let s = w.s
+        if w.end != (if s.terminal() { .Some(s.phase) } else { .None }) || w.ends > 1 { broken.push(law(1)) }
+        if w.broken > 0 { broken.push(law(w.broken)) }
+        // The world counts what the plans sent, whatever the state says.
+        if w.calls > m.calls || s.phase == .Failed && s.reason == .ModelCalls && w.calls < m.calls { broken.push(law(4)) }
+        if s.phase == .Completed && !w.empty { broken.push(law(6)) }
+        if w.enforcements > 1 { broken.push(law(8)) }
+        if s.phase == .Completed && s.stop && !w.let_end { broken.push(law(9)) }
+        if w.blocked > m.continues { broken.push(law(10)) }
+        if s.phase == .Calling && w.flying != 1 { broken.push(law(3)) }
+    }
+}
+
+impl verify.Named<Event> for Turns { fn action_name(m: Self, e: Event) -> str { "${e}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("turn", verify.FailureKind.Custom("L${n}")) }
+
+/// The world answers what a plan asked. It need not cancel, ask for a yield or report an output.
+@derive(Copy, Eq)
+enum Fair { Answers }
+
+@derive(Copy, Eq)
+enum Ends { Ended }
+
+impl verify.Temporal<World, Event, Ends, Fair> for Turns {
+    fn holds(m: Self, p: Ends, w: World) -> bool { w.s.terminal() || w.s.phase == .Yielded }
+    fn law(m: Self, e: Event) -> Option<Fair> {
+        match e {
+            .Cancel | .Yield | .Output => .None,
+            _ => .Some(.Answers),
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Ends>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(.Eventually(.Ended))
+        fair.push(.Weak(.Answers))
+    }
+}
+
+fn model(bug: Bug) -> verify.Spec<Turns, World, Event, verify.Exact<Turns, World>> {
+    verify.spec<Turns, World, Event>(Turns { bug, tools: 2, calls: 5, continues: 2 })
+}
+
+test "a turn keeps its laws with up to 2 tool calls a reply, 5 model calls and 2 blocked stops" {
+    let sp = model(.None)
+    let found = sp.try_explore(.{ name: "turn" })
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    assert states == 1136
+    // L5: every turn ends, though the model calls tools in every reply.
+    sp.liveness(found.space, .{ name: "turn" })
+}
+
+fn caught(bug: Bug, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${bug}", model(bug).try_explore(.{ name: "turn" }).verdict, op: .Some("turn"), kind: .Some(verify.FailureKind.Custom("L${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.Reopen, 1),
+        caught(.SendAfterCancel, 2),
+        caught(.SendWithPending, 3),
+        caught(.CallsIgnored, 4),
+        caught(.NoHold, 6),
+        caught(.CallAfterOutput, 7),
+        caught(.EnforceForever, 8),
+        caught(.NoStop, 9),
+        caught(.ContinueForever, 10),
+        caught(.YieldWithTools, 11),
+    ])
+    let sp = model(.LostResult)
+    let found = sp.try_explore(.{ name: "turn" })
+    verify.breaks("lost result", sp.try_liveness(found.space, .{ name: "turn" }), .{}).assert_caught()
+}

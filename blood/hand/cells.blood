@@ -1,0 +1,411 @@
+// A hand's Code Mode cells: the `Execute` and `Wait` requests that a brain sends for its `exec` and `wait`
+// calls, run on the cell loop (package `cells`) beside the hand's tools, so a cell's nested calls run here
+// without a round trip to the brain. Each session that the brain names has its own loop, which holds the
+// session's cells and stored values. Ports src/hand/cells.zig at 1ae7751b.
+//
+// - An `exec` or `wait` starts once the host stamps it with its clock, through a 0 ms timer.
+// - A `Wait` for a session without a loop answers that the hand restarted or reconnected, since a loop lives
+//   only on the connection that made it.
+// - `Cancel`, and `CancelTurn` for the turn of the session's cells, end them (C7), and each open request ends
+//   with `CALL_CANCELLED`. `CancelCall` ends one open request, and its cell runs on.
+// - A nested call takes the session's tool selection. One to a host tool of the brain goes there as a
+//   `callback` frame, outside the selection, and a cell that ends first sends a `callback_cancel`.
+// - A dropped connection ends every cell, so no cell runs without a brain.
+namespace hand
+
+/// Sessions with a loop. A new one replaces the oldest without live cells, or is refused.
+const MAX_LOOPS: u64 = 64
+/// Open `Execute` and `Wait` requests of a session.
+const MAX_REQUESTS: u64 = 64
+
+/// What a step asks of the host: replies to send, which the server writes and keeps, frames that go out
+/// before them, and operations to carry out.
+struct Step {
+    replies: Vec<CellReply> = []
+    frames: Vec<Vec<u8>> = []
+    ops: Vec<Op> = []
+    /// An `exec` whose input is no string cannot start. Its request stays open, and the host gets no action.
+    unread: bool = false
+}
+
+/// The reply that ends a request. None for one that a cancel ended.
+struct CellReply {
+    key: Key
+    flags: core.hands.Flags
+    value: Option<Vec<u8>>
+}
+
+/// One request that a session's loop answers.
+struct CellRequest {
+    /// The loop's index of the call.
+    index: u16
+    id: u64
+    flags: core.hands.Flags
+    /// The timer that stamps it, and 0 once the call started.
+    stamp: u64
+    name: str
+    /// The call's id as the brain named it, and as the loop names its cell.
+    brain_id: Vec<u8>
+    call_id: Vec<u8>
+    input: Vec<u8>
+    /// A `CancelCall` answered it, so its result is dropped.
+    cancelled: bool = false
+}
+
+struct CellSession {
+    name: Vec<u8>
+    /// The cell loop.
+    cells: cells.Cells
+    requests: Vec<CellRequest> = []
+    next_index: u16 = 0
+    /// The facts that the latest request named, which nested calls carry.
+    turn: Vec<u8> = []
+    budget: u64 = std.u64.MAX
+    model: Vec<u8> = []
+}
+
+fn CellSession.is_live(s: CellSession) -> bool {
+    for slot in s.cells.state.slots { if slot.id != 0 { return true } }
+    !s.requests.is_empty()
+}
+
+/// The cells of every session.
+struct CellHost {
+    sessions: Vec<CellSession> = []
+    next_op: u64 = 1
+    /// Numbers the sessions for the cell runtime, which holds the cells of all.
+    next_serial: u64 = 1
+    /// The nested calls that the brain runs and has not answered, each by its operation.
+    callbacks: Vec<u64> = []
+}
+
+/// A nested call that was answered without a run. Its loop takes the answer once the step's acts are done.
+struct Declined {
+    op: u64
+    text: Vec<u8>
+}
+
+/// What an `Execute` or a `Wait` names.
+struct CellCall {
+    session: Vec<u8>
+    call_id: Vec<u8>
+    input: Vec<u8>
+    claude: bool
+    turn: Vec<u8>
+    budget: u64
+    model: Vec<u8>
+    host_tools: Vec<Vec<u8>>
+}
+
+fn read_cell_call(d: core.json.Doc, op: u32, wait: bool) -> CellCall fails { core.json.Malformed } {
+    let found: Option<CellCall> = .None
+    for name in ["Execute", "Wait"] {
+        let .Some(at) = variant(d, op, name)? else { continue }
+        let context = context_of(d, at)?
+        let input = d.member(at, "input")?
+        let call = CellCall {
+            session: required(d, context, "session_id")?.to_vec(),
+            call_id: required(d, context, "call_id")?.to_vec(),
+            input: if input is .Some(value) { d.raw(value).to_vec() } else { b"{}" },
+            claude: (d.string(at, "harness")? ?? b"") == b"claude",
+            turn: (d.string(context, "turn_id")? ?? b"").to_vec(),
+            budget: d.uint(context, "output_token_budget", std.u64.MAX)? ?? std.u64.MAX,
+            model: (d.string(context, "model")? ?? b"").to_vec(),
+            host_tools: [],
+        }
+        if d.member(at, "host_tools")? is .Some(names) { call.host_tools = texts_of(d, names)? }
+        if (name == "Wait") == wait { found = .Some(move call) }
+    }
+    match move found {
+        .Some(call) => call,
+        .None => fail core.json.Malformed {},
+    }
+}
+
+/// Starts the `exec` or the `wait` of a request, or returns the text that refuses it.
+fn CellHost.request(mut h: CellHost, mut step: Step, id: u64, flags: core.hands.Flags, call: CellCall, wait: bool) -> Option<str> {
+    let at: u64 = match h.find(call.session) {
+        .Some(at) => at,
+        .None if wait => { return .Some(NO_CELLS) },
+        .None => match h.open(call.session) {
+            .Some(at) => at,
+            .None => { return .Some("this hand runs cells for 64 sessions already; end a session's cells first. Nothing ran.") },
+        },
+    }
+    if h.sessions[at].requests.len() >= MAX_REQUESTS { return .Some("this session has 64 exec and wait calls open on the hand; nothing ran") }
+    h.sessions[at].cells.claude = call.claude
+    h.sessions[at].cells.host_names = call.host_tools.clone()
+    h.sessions[at].turn = call.turn.clone()
+    h.sessions[at].budget = call.budget
+    h.sessions[at].model = call.model.clone()
+    // The runtime holds the cells of every session, so a cell's id names its session.
+    let call_id = serial_prefix(h.sessions[at].cells.serial)
+    call_id.push_bytes(call.call_id)
+    let stamp = h.take_op()
+    step.ops.push(.Wait { id: stamp, ms: b"0" })
+    let index = h.sessions[at].next_index
+    h.sessions[at].requests.push(CellRequest {
+        index,
+        id,
+        flags,
+        stamp,
+        name: if wait { "wait" } else { "exec" },
+        brain_id: call.call_id.clone(),
+        call_id,
+        input: call.input.clone(),
+    })
+    h.sessions[at].next_index = h.sessions[at].free_index()
+    .None
+}
+
+fn serial_prefix(serial: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    core.json.push_uint(mut out, serial)
+    out.push('/')
+    out
+}
+
+/// The next index that no open request has. The largest one marks no call.
+fn CellSession.free_index(s: CellSession) -> u16 {
+    let index = s.next_index
+    // At most `MAX_REQUESTS` indexes are taken.
+    for _ in 0..MAX_REQUESTS + 2 {
+        index = index.wrapping_add(1)
+        if index == std.u16.MAX { continue }
+        let taken = false
+        for r in s.requests { if r.index == index { taken = true } }
+        if !taken { break }
+    }
+    index
+}
+
+fn CellHost.take_op(mut h: CellHost) -> u64 {
+    let op = h.next_op
+    h.next_op += 1
+    op
+}
+
+fn CellHost.find(h: CellHost, session: [u8]) -> Option<u64> {
+    for at in 0..h.sessions.len() { if h.sessions[at].name == session { return .Some(at) } }
+    .None
+}
+
+/// Opens a loop for a new session, or returns none when each of the others has live cells.
+fn CellHost.open(mut h: CellHost, session: [u8]) -> Option<u64> {
+    if h.sessions.len() >= MAX_LOOPS {
+        let idle: Option<u64> = .None
+        for at in 0..h.sessions.len() {
+            if !h.sessions[at].is_live() {
+                idle = .Some(at)
+                break
+            }
+        }
+        let _ = h.sessions.try_remove(idle?)
+    }
+    h.sessions.push(CellSession { name: session.to_vec(), cells: cells.Cells { serial: h.next_serial } })
+    h.next_serial += 1
+    .Some(h.sessions.len() - 1)
+}
+
+/// The brain answered the `callback` frame of operation `op`. One that no callback waits on, such as that of
+/// a cell which ended, changes nothing.
+fn CellHost.callback_answer(mut h: CellHost, mut step: Step, selections: [Selection], op: u64, failed: bool, text: [u8]) {
+    if h.drop_callback(op) { h.answer(mut step, selections, op, if failed { 1 } else { 0 }, text) }
+}
+
+fn CellHost.drop_callback(mut h: CellHost, op: u64) -> bool {
+    for at in 0..h.callbacks.len() {
+        if h.callbacks[at] == op {
+            let _ = try h.callbacks.swap_remove(at)
+            return true
+        }
+    }
+    false
+}
+
+/// Operation `op` ended with `status` and `text`.
+fn CellHost.answer(mut h: CellHost, mut step: Step, selections: [Selection], op: u64, status: u32, text: [u8]) {
+    let declined: Vec<Declined> = []
+    h.route(mut step, mut declined, selections, op, status, text)
+    h.settle(mut step, selections, move declined)
+}
+
+/// Answers the declined calls in order. The loop's answer to one can lead to another.
+fn CellHost.settle(mut h: CellHost, mut step: Step, selections: [Selection], move list: Vec<Declined>) {
+    let declined = list
+    let next: u64 = 0
+    while next < declined.len() {
+        let d = std.mem.replace(mut declined[next], Declined { op: 0, text: [] })
+        next += 1
+        h.route(mut step, mut declined, selections, d.op, 1, d.text)
+    }
+}
+
+fn CellHost.route(mut h: CellHost, mut step: Step, mut declined: Vec<Declined>, selections: [Selection], op: u64, status: u32, text: [u8]) {
+    let acts: Vec<cells.Act> = []
+    let next = h.next_op
+    for at in 0..h.sessions.len() {
+        for i in 0..h.sessions[at].requests.len() {
+            if h.sessions[at].requests[i].stamp != op { continue }
+            h.sessions[at].requests[i].stamp = 0
+            let index = h.sessions[at].requests[i].index
+            let name = h.sessions[at].requests[i].name
+            let call_id = h.sessions[at].requests[i].call_id.clone()
+            let input = h.sessions[at].requests[i].input.clone()
+            if name == "exec" && !h.sessions[at].cells.claude && !is_text(input) {
+                step.unread = true
+                return
+            }
+            h.sessions[at].cells.call(mut acts, mut next, index, name, call_id, input, cells.clock(text))
+            h.next_op = next
+            h.carry(mut step, mut declined, selections, at, move acts)
+            return
+        }
+        if h.sessions[at].cells.answer(mut acts, mut next, op, status, text) {
+            h.next_op = next
+            h.carry(mut step, mut declined, selections, at, move acts)
+            return
+        }
+    }
+}
+
+fn is_text(value: [u8]) -> bool { (try core.json.parse(value)).ok().map_or(false, { move d => d.kind(core.json.ROOT) == .String }) }
+
+/// Carries out what the loop of the session at `at` asked for.
+fn CellHost.carry(mut h: CellHost, mut step: Step, mut declined: Vec<Declined>, selections: [Selection], at: u64, move acts: Vec<cells.Act>) {
+    for act in acts {
+        match act {
+            .Cell { op, payload } => { step.ops.push(.Cell { id: op, payload: payload.clone() }) },
+            .Timer { op, ms } => {
+                let text: Vec<u8> = []
+                core.json.push_uint(mut text, ms)
+                step.ops.push(.Wait { id: op, ms: text })
+            },
+            .Cancel { op, id } => {
+                if h.drop_callback(op) {
+                    // The brain runs this one, and stops it there.
+                    let frame: Vec<u8> = []
+                    core.remote.push_callback_cancel(mut frame, op)
+                    step.frames.push(frame)
+                } else {
+                    step.ops.push(.Cancel { id, stream: op })
+                }
+            },
+            .Tool { op, payload, .. } => {
+                if h.nested(mut step, selections, at, op, payload) is .Some(text) { declined.push(Declined { op, text: text.clone() }) }
+            },
+            .Result { call, ok, out } => h.end_request(mut step, at, call, ok, out),
+            .Started { .. } | .Writes { .. } | .Ended { .. } => {},
+        }
+    }
+}
+
+/// Sends the nested call `payload`, `{"id","name","input"}`, to the host or to the brain, or returns the text
+/// that refuses it.
+fn CellHost.nested(mut h: CellHost, mut step: Step, selections: [Selection], at: u64, op: u64, payload: [u8]) -> Option<Vec<u8>> {
+    let .Ok((id, name, input)) = try read_nested(payload) else { return .Some(b"the hand could not read this nested call; it was not dispatched") }
+    if has(h.sessions[at].cells.host_names, name) {
+        // The brain's own engine gives the call the id without the session's serial.
+        let prefix = serial_prefix(h.sessions[at].cells.serial)
+        let from: u64 = if id.len() >= prefix.len() && id[..prefix.len()] == prefix { prefix.len() } else { 0 }
+        let frame: Vec<u8> = []
+        core.remote.push_callback(mut frame, op, name, input, id[from..])
+        step.frames.push(frame)
+        h.callbacks.push(op)
+        return .None
+    }
+    for s in selections {
+        if s.session == h.sessions[at].name && s.tools is .Some(names) && !permits(names, name) { return .Some(not_permitted(name)) }
+    }
+    step.ops.push(.Tool(Call {
+        id: op,
+        session: h.sessions[at].name.clone(),
+        turn: h.sessions[at].turn.clone(),
+        call_id: id,
+        name,
+        input,
+        budget: h.sessions[at].budget,
+        model: h.sessions[at].model.clone(),
+    }))
+    .None
+}
+
+fn read_nested(payload: [u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) fails { core.json.Malformed } {
+    let d = core.json.parse(payload)?
+    let top = top_object(d)?
+    let id = required(d, top, "id")?.to_vec()
+    let name = required(d, top, "name")?.to_vec()
+    let input: Vec<u8> = match d.member(top, "input")? {
+        .Some(at) => d.raw(at).to_vec(),
+        .None => b"{}",
+    }
+    (id, name, input)
+}
+
+/// Call `index` of the session at `at` ended with `out`.
+fn CellHost.end_request(mut h: CellHost, mut step: Step, at: u64, index: u16, ok: bool, out: [u8]) {
+    let .Some(i) = h.sessions[at].requests.find_index({ r => r.index == index }) else { return }
+    if !h.sessions[at].requests[i].cancelled {
+        let value: Vec<u8> = b"{\"output\":"
+        value.push_bytes(out)
+        value.push_bytes(if ok { ",\"success\":true}" } else { ",\"success\":false}" })
+        step.replies.push(h.sessions[at].reply_to(i, .Some(value)))
+    }
+    let _ = h.sessions[at].requests.try_remove(i)
+}
+
+fn CellSession.reply_to(s: CellSession, i: u64, value: Option<Vec<u8>>) -> CellReply { CellReply { key: Key.of(s.name, s.requests[i].id), flags: s.requests[i].flags, value: value.clone() } }
+
+/// Ends what `target` names: one open request, or the session's cells and every open request, unless it names
+/// another turn than that of the session's latest request.
+fn CellHost.cancel(mut h: CellHost, mut step: Step, selections: [Selection], target: Target) {
+    let .Some(at) = h.find(target.session) else { return }
+    if target.call_id is .Some(call_id) {
+        let .Some(i) = h.sessions[at].requests.find_index({ r => !r.cancelled && r.brain_id == call_id }) else { return }
+        step.replies.push(h.sessions[at].reply_to(i, .None))
+        let stamp = h.sessions[at].requests[i].stamp
+        if stamp != 0 {
+            // A request that still waits for its stamp starts nothing.
+            step.ops.push(.Cancel { id: h.take_op(), stream: stamp })
+            let _ = h.sessions[at].requests.try_remove(i)
+            return
+        }
+        // One that started keeps its place until the loop answers it. The observer it holds lets go, so a
+        // later `wait` can take the cell.
+        h.sessions[at].requests[i].cancelled = true
+        let index = h.sessions[at].requests[i].index
+        let acts: Vec<cells.Act> = []
+        let next = h.next_op
+        h.sessions[at].cells.release(mut acts, mut next, index)
+        h.next_op = next
+        let declined: Vec<Declined> = []
+        h.carry(mut step, mut declined, selections, at, move acts)
+        h.settle(mut step, selections, move declined)
+        return
+    }
+    if target.turn is .Some(turn) && turn != h.sessions[at].turn { return }
+    h.end(mut step, selections, at)
+}
+
+/// The connection ended: every cell ends.
+fn CellHost.disconnected(mut h: CellHost, mut step: Step, selections: [Selection]) {
+    for at in 0..h.sessions.len() { h.end(mut step, selections, at) }
+    h.sessions.clear()
+}
+
+/// Ends the cells and the requests of the session at `at`.
+fn CellHost.end(mut h: CellHost, mut step: Step, selections: [Selection], at: u64) {
+    let acts: Vec<cells.Act> = []
+    let next = h.next_op
+    h.sessions[at].cells.end(mut acts, mut next)
+    h.next_op = next
+    // The end of a loop starts nothing, so nothing is declined.
+    let declined: Vec<Declined> = []
+    h.carry(mut step, mut declined, selections, at, move acts)
+    for i in 0..h.sessions[at].requests.len() {
+        if !h.sessions[at].requests[i].cancelled { step.replies.push(h.sessions[at].reply_to(i, .None)) }
+        let stamp = h.sessions[at].requests[i].stamp
+        if stamp != 0 { step.ops.push(.Cancel { id: h.take_op(), stream: stamp }) }
+    }
+    h.sessions[at].requests.clear()
+}

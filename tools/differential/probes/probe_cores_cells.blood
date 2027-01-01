@@ -1,0 +1,61 @@
+// The Code Mode cells of a turn under a script of events.
+namespace capi
+
+@export("zeptos_blood_probe_cells")
+pub fn probe_cells(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let state = core.cells.State { limit: s.below(9).to_u8() }
+    while s.more() {
+        let kind = s.below(9)
+        let at = s.below(8)
+        let .Some(event) = cells_event(state, kind, at, s.int(1).to_u16()) else { continue }
+        let plan = core.cells.step(mut state, event)
+        out.push_bytes("${plan.slot} ${plan.start} ${plan.resolve} ${plan.stop} ${plan.abandon} ${plan.free} ${plan.dropped} ")
+        out.push_bytes("${plan.timer} ${plan.answer}")
+        push_call(mut out, plan.call)
+        out.push_bytes(" | ${state.next_id}")
+        for c in state.slots {
+            if c.id == 0 { continue }
+            out.push_bytes(" ${c.id}")
+            push_call(mut out, c.observer)
+            out.push_bytes(" ${c.ended} ${c.busy} ${c.timer} ${c.holding} ${c.nested} ${c.settled};")
+        }
+        out.push('\n')
+    }
+    Shim.give(reply, out)
+}
+
+/// The event that `kind` names, or none when its precondition does not hold.
+fn cells_event(s: core.cells.State, kind: u64, at: u64, count: u16) -> Option<core.cells.Event> {
+    let c = s.slots[at]
+    let lives = c.id != 0 && !c.ended
+    let slot = at.to_u8()
+    match kind {
+        0 => .Some(.Exec(count)),
+        1 => .Some(.Next(count)),
+        2 => {
+            let id = at.to_u32() + 1
+            for other in s.slots { if other.id == id { return .None } }
+            .Some(.Thaw(id))
+        },
+        3 => {
+            if !lives || !c.busy { return .None }
+            .Some(.Report { slot, ended: count % 4 == 0, calls: count / 4 % 3, output: count >= 128 })
+        },
+        4 => if lives && c.nested > 0 { .Some(.Settled(slot)) } else { .None },
+        5 => if lives && c.timer { .Some(.Fired { slot, quiet: count % 2 == 0 }) } else { .None },
+        6 | 7 => {
+            let id = if count % 8 == 0 { at.to_u32() } else { c.id }
+            .Some(.Wait { call: count, id, terminate: kind == 7 })
+        },
+        _ => .Some(.End),
+    }
+}
+
+fn push_call(mut out: Vec<u8>, call: Option<u16>) {
+    match call {
+        .Some(c) => { out.push_bytes(" ${c}") },
+        .None => { out.push_bytes(" -") },
+    }
+}

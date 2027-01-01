@@ -1,0 +1,66 @@
+// The writers of a Messages request. History arrives as message objects already written, so a request is a
+// prefix, the history and the members that the caller adds.
+namespace core.protocol.messages
+
+@derive(Copy)
+pub enum Role { User, Assistant }
+
+/// Appends a streaming request up to its first message. The caller appends the messages, joined with commas,
+/// then `]`, any member of its own, and `}`. An empty `system` is left out.
+fn push_request_head(mut out: Vec<u8>, model: [u8], max_tokens: u32, system: [u8]) {
+    out.push_bytes("{\"model\":")
+    core.json.push_string(mut out, model)
+    out.push_bytes(",\"max_tokens\":")
+    core.json.push_uint(mut out, max_tokens.to_u64())
+    out.push_bytes(",\"stream\":true")
+    if !system.is_empty() {
+        out.push_bytes(",\"system\":")
+        core.json.push_string(mut out, system)
+    }
+    out.push_bytes(",\"messages\":[")
+}
+
+/// Appends the request of a session without a harness, up to but without its closing `}`: the segments of
+/// `history` and then `last`, the message that only this request has, unless that is empty.
+pub fn push_request(mut out: Vec<u8>, model: [u8], max_tokens: u32, system: [u8], history: [Vec<u8>], last: [u8]) {
+    push_request_head(mut out, model, max_tokens, system)
+    for i in 0..history.len() {
+        if i > 0 { out.push(',') }
+        out.push_bytes(history[i])
+    }
+    if !last.is_empty() {
+        if !history.is_empty() { out.push(',') }
+        out.push_bytes(last)
+    }
+    out.push(']')
+}
+
+/// Appends a prompt as a user message: its files, and then its text.
+pub fn push_user(mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
+    push_message_head(mut out, .User)
+    core.attachments.push_messages(mut out, files)
+    push_message_tail(mut out, text)
+}
+
+/// Appends one message with one text block. The API refuses an empty one.
+pub fn push_text_message(mut out: Vec<u8>, role: Role, text: [u8]) {
+    push_message_head(mut out, role)
+    push_message_tail(mut out, text)
+}
+
+/// Appends a message up to its content. A prompt's files follow as `core.attachments` writes them, each
+/// with its comma, and then `push_message_tail`.
+fn push_message_head(mut out: Vec<u8>, role: Role) {
+    let name: str = match role { .User => "user", .Assistant => "assistant" }
+    out.push_bytes("{\"role\":\"")
+    out.push_bytes(name)
+    out.push_bytes("\",\"content\":[")
+}
+
+/// Appends the text block that ends a message, and closes it.
+fn push_message_tail(mut out: Vec<u8>, text: [u8]) {
+    assert !text.is_empty()
+    out.push_bytes("{\"type\":\"text\",\"text\":")
+    core.json.push_string(mut out, text)
+    out.push_bytes("}]}")
+}

@@ -1,0 +1,207 @@
+// The lines of a file that a patch changes: where a chunk's old lines stand, and the file with its new
+// ones. A line that the patch leaves alone keeps its ending. A line that it adds takes the first ending
+// of the file, and each line of the result has one.
+namespace workspace.apply_patch
+
+/// A line of the file and the index after its ending. A last line without one has an empty ending.
+@derive(Copy)
+struct Line { from: u64, to: u64, end: u64 }
+
+struct Source { bytes: [u8], lines: Vec<Line> }
+
+fn Source.new(bytes: [u8]) -> Source {
+    let lines: Vec<Line> = Vec.with_capacity(bytes.len() / 32)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let to = std.bytes.find_byte2(bytes, at, bytes.len(), '\n', '\r')
+        let end = if to == bytes.len() { to } else if bytes[to] == '\r' && to + 1 < bytes.len() && bytes[to + 1] == '\n' { to + 2 } else { to + 1 }
+        lines.push(Line { from: at, to, end })
+        at = end
+    }
+    Source { bytes, lines }
+}
+
+@inline
+fn Source.text(s: Source, i: u64) -> [u8] from { s } { s.bytes[s.lines[i].from..s.lines[i].to] }
+
+/// The first ending of the file, or a newline.
+fn Source.ending(s: Source) -> Vec<u8> {
+    if s.lines.is_empty() || s.lines[0].to == s.lines[0].end { return b"\n" }
+    s.bytes[s.lines[0].to..s.lines[0].end].to_vec()
+}
+
+/// `count` lines from `start` give way to `lines`, as a range of a chunk's new lines.
+@derive(Copy)
+struct Edit { start: u64, count: u64, chunk: u64, from: u64, to: u64 }
+
+/// `original` with the chunks of `patch` applied.
+fn change(original: [u8], patch: [u8], chunks: Vec<Chunk>, path: [u8]) -> Vec<u8> fails { Refused } {
+    let s = Source.new(original)
+    let edits: Vec<Edit> = []
+    let at: u64 = 0
+    for i in 0..chunks.len() {
+        if chunks[i].context is .Some(context) {
+            let .Some(found) = s.find(patch, [context], at, false) else {
+                fail refused(["Failed to find context '", patch[context.from..context.to], "' in ", path])
+            }
+            at = found + 1
+        }
+        let old = chunks[i].old.len()
+        let new = chunks[i].new.len()
+        if old == 0 {
+            edits.push(Edit { start: s.lines.len(), count: 0, chunk: i, from: 0, to: new })
+            continue
+        }
+        let found = s.find(patch, chunks[i].old[..old], at, chunks[i].at_end)
+        // The last blank line of a patch adds an empty line that the file may lack.
+        if found is .None && chunks[i].old[old - 1].is_empty() {
+            old -= 1
+            if new > 0 && chunks[i].new[new - 1].is_empty() { new -= 1 }
+            found = s.find(patch, chunks[i].old[..old], at, chunks[i].at_end)
+        }
+        let .Some(start) = found else {
+            let text = core.text.concat(["Failed to find expected lines in ", path, ":\n"])
+            for k in 0..chunks[i].old.len() {
+                if k > 0 { text.push('\n') }
+                text.push_bytes(patch[chunks[i].old[k].from..chunks[i].old[k].to])
+            }
+            fail Refused { text }
+        }
+        plan(mut edits, chunks[i].kept, start, old, i, new)
+        at = start + old
+    }
+    // Stable, so two additions at one place keep their order.
+    edits.sort_by { a, b => a.start.cmp(b.start) }
+
+    let out: Vec<u8> = Vec.with_capacity(original.len() + 256)
+    let ending = s.ending()
+    let line: u64 = 0
+    for e in edits {
+        s.push_lines(mut out, line, e.start, ending)
+        for k in e.from..e.to {
+            let text = chunks[e.chunk].new[k]
+            out.push_bytes(patch[text.from..text.to])
+            out.push_bytes(ending)
+        }
+        line = e.start + e.count
+    }
+    s.push_lines(mut out, line, s.lines.len(), ending)
+    out
+}
+
+/// Appends the lines `from..to` with their endings.
+fn Source.push_lines(s: Source, mut out: Vec<u8>, from: u64, to: u64, ending: [u8]) {
+    if from == to { return }
+    out.push_bytes(s.bytes[s.lines[from].from..s.lines[to - 1].end])
+    if s.lines[to - 1].to == s.lines[to - 1].end { out.push_bytes(ending) }
+}
+
+/// Plans the edits of one chunk found at `start`, split around the lines it keeps. A kept line that
+/// the search left out ends the split.
+fn plan(mut edits: Vec<Edit>, kept: Vec<Kept>, start: u64, old: u64, chunk: u64, new: u64) {
+    let i: u64 = 0
+    let from: u64 = 0
+    for k in kept {
+        if k.old >= old || k.new >= new { break }
+        if i != k.old || from != k.new { edits.push(Edit { start: start + i, count: k.old - i, chunk, from, to: k.new }) }
+        i = k.old + 1
+        from = k.new + 1
+    }
+    if i != old || from != new { edits.push(Edit { start: start + i, count: old - i, chunk, from, to: new }) }
+}
+
+/// How two lines compare: exactly, without white space at the end, without it at both ends, and with
+/// the dashes, quotes and spaces of Unicode read as ASCII.
+@derive(Copy, Eq)
+enum Match {
+    Exact
+    End
+    Trimmed
+    Ascii
+}
+
+const MATCHES: [Match; 4] = [Match.Exact, Match.End, Match.Trimmed, Match.Ascii]
+
+/// Where the lines `wanted` of the patch stand at or after `start`, by the strictest match that finds
+/// them.
+fn Source.find(s: Source, patch: [u8], wanted: [Span], start: u64, at_end: bool) -> Option<u64> {
+    let count = wanted.len()
+    if count == 0 { return .Some(start) }
+    if count > s.lines.len() { return .None }
+    let last = s.lines.len() - count
+    let from = if at_end { std.num.max(last, start) } else { start }
+    for how in MATCHES {
+        for at in from..last + 1 {
+            let k: u64 = 0
+            while k < count && how.same(s.text(at + k), patch[wanted[k].from..wanted[k].to]) { k += 1 }
+            if k == count { return .Some(at) }
+        }
+    }
+    .None
+}
+
+@inline
+fn Match.same(m: Match, a: [u8], b: [u8]) -> bool { if m == .Exact { a == b } else { m.same_loosely(a, b) } }
+
+fn Match.same_loosely(m: Match, a: [u8], b: [u8]) -> bool {
+    match m {
+        .Exact => a == b,
+        .End => trim_line_end(a) == trim_line_end(b),
+        .Trimmed => trim_line(a) == trim_line(b),
+        .Ascii => {
+            if !std.bytes.is_valid_utf8(a) || !std.bytes.is_valid_utf8(b) { return false }
+            let x = trim_line(a)
+            let y = trim_line(b)
+            let i: u64 = 0
+            let j: u64 = 0
+            while i < x.len() && j < y.len() {
+                let p = i + core.text.width(x[i])
+                let q = j + core.text.width(y[j])
+                if to_ascii(core.text.scalar(x, i, p) ?? 0) != to_ascii(core.text.scalar(y, j, q) ?? 0) { return false }
+                i = p
+                j = q
+            }
+            i == x.len() && j == y.len()
+        },
+    }
+}
+
+fn to_ascii(c: u32) -> u32 {
+    if (c >= 0x2010 && c <= 0x2015) || c == 0x2212 { return '-' }
+    if c >= 0x2018 && c <= 0x201B { return '\'' }
+    if c >= 0x201C && c <= 0x201F { return '"' }
+    if c == 0xA0 || (c >= 0x2002 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000 { return ' ' }
+    c
+}
+
+/// `line` without the white space at its end. A line of a file may be no UTF-8, so the last character is
+/// read as Zig reads it: from the last byte that continues none, whatever that byte is.
+fn trim_line_end(line: [u8]) -> [u8] from { line } {
+    let end = line.len()
+    while end > 0 {
+        let at = core.text.start_before(line, end)
+        if !core.text.is_whitespace(loose_scalar(line[at..end])) { break }
+        end = at
+    }
+    line[..end]
+}
+
+/// The character that `s` spells by the bits of its bytes, or 0 for none.
+fn loose_scalar(s: [u8]) -> u32 {
+    let n = s.len()
+    if n == 1 { return s[0].to_u32() }
+    if n > 4 { return 0 }
+    let first: u8 = if n == 2 { 0x1F } else if n == 3 { 0x0F } else { 0x07 }
+    let c = (s[0] & first).to_u32()
+    for b in s[1..] { c = c << 6 | (b & 0x3F).to_u32() }
+    let least: u32 = if n == 2 { 0x80 } else if n == 3 { 0x800 } else { 0x10000 }
+    if c < least { 0 } else { c }
+}
+
+fn trim_line(line: [u8]) -> [u8] from { line } {
+    let text = trim_line_end(line)
+    if std.bytes.is_valid_utf8(text) { return core.text.trim_start(text) }
+    let at: u64 = 0
+    while at < text.len() && core.text.holds(SPACE, text[at]) { at += 1 }
+    text[at..]
+}

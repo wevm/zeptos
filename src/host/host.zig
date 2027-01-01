@@ -15,7 +15,9 @@ pub const trajectory = @import("trajectory.zig");
 pub const cell = @import("cell.zig");
 pub const cell_steps = @import("cell_steps.zig");
 pub const mcp = @import("mcp.zig");
-pub const pricing = @import("hand").pricing;
+/// Both sides of the hand protocol.
+pub const protocol = @import("hand");
+pub const pricing = protocol.pricing;
 pub const heap = @import("heap.zig");
 pub const spawn = @import("spawn.zig");
 pub const postgres = @import("postgres.zig");

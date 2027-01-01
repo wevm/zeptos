@@ -1,0 +1,211 @@
+// The laws of specs/002-tools over the shipped `step`, for every reply of 3 calls: gated or not, safe or
+// not, with and without `parallel`. The world answers each permit and reports each run that a plan asked
+// for, in any order, and may repeat an answer. The user may cancel at any time.
+namespace core.tools
+
+const CALLS: u16 = 3
+
+/// A planted bug, each after a mutation of specs/002-tools/tla/mutations.json.
+@derive(Copy, Eq, Show)
+enum Bug { None, NextBatchEarly, UnsafeJoins, NoPermit, RunTwice, StartAfterCancel, FinishEarly, LostPermit }
+
+@derive(Eq, Ord, Hash, Show)
+struct World {
+    r: Reply
+    asks: [u8; 3] = [0; 3]
+    runs: [u8; 3] = [0; 3]
+    allowed: [bool; 3] = [false; 3]
+    /// The world owes no more answer for this permit or run.
+    answered: [bool; 3] = [false; 3]
+    reported: [bool; 3] = [false; 3]
+    ends: u8 = 0
+    /// The broken law that only a step shows.
+    broken: u8 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Act {
+    Once { event: Event }
+    /// An answer that the world already gave.
+    Again { event: Event }
+}
+
+@derive(Copy)
+struct Replies { bug: Bug }
+
+fn mutant(bug: Bug, mut r: Reply, event: Event) -> Plan {
+    match bug {
+        .NextBatchEarly => {
+            let plan = step(mut r, event)
+            let more = r.started && !r.finished && r.batch_end.to_u64() < r.calls.len()
+            return if event is .Ran { .. } && plan == .None && more { next_batch(mut r) } else { plan }
+        },
+        .UnsafeJoins => {
+            let kept = r.parallel
+            r.parallel = true
+            let plan = step(mut r, event)
+            r.parallel = kept
+            return plan
+        },
+        .NoPermit => {
+            let kept = r.calls.clone()
+            for call in mut r.calls { call.gated = false }
+            let plan = step(mut r, event)
+            for i in 0..kept.len() { r.calls[i].gated = kept[i].gated }
+            return plan
+        },
+        .RunTwice => if event is .Ran { index, .. } && !r.finished && r.calls[index.to_u64()].phase == .Done {
+            r.calls[index.to_u64()].phase = .Running
+            return .Run(index)
+        },
+        .StartAfterCancel => if event == .Cancel && r.batch_end.to_u64() < r.calls.len() {
+            r.cancelled = true
+            return next_batch(mut r)
+        },
+        .FinishEarly => if event is .Ran { .. } && r.batch_end.to_u64() == r.calls.len() {
+            let _ = step(mut r, event)
+            r.finished = true
+            return .Finished
+        },
+        .LostPermit => if event is .Permitted { allowed: true, .. } { return .None },
+        .None => {},
+    }
+    step(mut r, event)
+}
+
+fn advance(m: Replies, w: World, act: Act) -> Option<World> {
+    let (event, again) = match act {
+        .Once(e) => (e, false),
+        .Again(e) => (e, true),
+    }
+    let n = w.clone()
+    match event {
+        .Start => { if w.r.started || again { return .None } },
+        .Permitted { index, allowed } => {
+            let i = index.to_u64()
+            if w.asks[i] == 0 || w.answered[i] != again { return .None }
+            n.answered[i] = true
+            if !again { n.allowed[i] = allowed }
+        },
+        .Ran { index, .. } => {
+            let i = index.to_u64()
+            if w.runs[i] == 0 || w.reported[i] != again { return .None }
+            n.reported[i] = true
+        },
+        .Cancel => { if w.r.cancelled || w.r.finished || again { return .None } },
+    }
+    match mutant(m.bug, mut n.r, event) {
+        .None => {},
+        .Started { from, to } => {
+            if n.r.cancelled { n.broken = 5 }
+            for i in 0..from.to_u64() { if n.r.calls[i].phase != .Done { n.broken = 1 } }
+            for i in from.to_u64()..to.to_u64() {
+                if n.r.calls[i].phase == .Permitting { n.asks[i] += 1 } else { n.runs[i] += 1 }
+            }
+        },
+        .Run(index) => {
+            n.runs[index.to_u64()] += 1
+            n.reported[index.to_u64()] = false
+            if n.r.cancelled { n.broken = 5 }
+        },
+        .Finished => { n.ends += 1 },
+    }
+    .Some(n)
+}
+
+impl verify.Model<World, Act> for Replies {
+    fn init(m: Self, mut out: Vec<World>) {
+        // Each call takes two bits, and the last bit is `parallel`.
+        for bits in 0u32..128 {
+            let calls: Vec<Call> = []
+            for i in 0u32..3 { calls.push(Call { gated: bits >> (2 * i) & 1 == 1, safe: bits >> (2 * i + 1) & 1 == 1 }) }
+            out.push(World { r: Reply.new(calls, bits >> 6 == 1) })
+        }
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let events: Vec<Event> = [.Start, .Cancel]
+        for index in 0..CALLS {
+            events.push(.Permitted { index, allowed: true })
+            events.push(.Permitted { index, allowed: false })
+            events.push(.Ran { index, ok: true })
+            events.push(.Ran { index, ok: false })
+        }
+        for e in events {
+            if advance(m, w, .Once(e)) is .Some(_) { out.push(.Once(e)) }
+            if advance(m, w, .Again(e)) is .Some(_) { out.push(.Again(e)) }
+        }
+    }
+
+    fn step(m: Self, w: World, a: Act) -> Option<World> { advance(m, w, a) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.broken > 0 { broken.push(law(w.broken)) }
+        for i in 0..3 { if w.asks[i] > 1 || w.runs[i] > 1 { broken.push(law(4)) } }
+        let busy = w.r.calls.count({ c => c.phase == .Permitting || c.phase == .Running })
+        let done = w.r.calls.count({ c => c.phase == .Done })
+        for i in 0..3 {
+            let c = w.r.calls[i]
+            if !w.r.parallel && !c.safe && (c.phase == .Permitting || c.phase == .Running) && busy > 1 { broken.push(law(2)) }
+            if w.runs[i] > 0 && c.gated && !w.allowed[i] { broken.push(law(3)) }
+            if w.r.cancelled && c.phase != .Done { broken.push(law(5)) }
+            if w.r.cancelled && !w.reported[i] && w.runs[i] > 0 && c.outcome != .Interrupted { broken.push(law(5)) }
+        }
+        if w.r.finished != (done == 3) || w.ends != (if w.r.finished { 1 } else { 0 }) { broken.push(law(6)) }
+    }
+}
+
+impl verify.Named<Act> for Replies { fn action_name(m: Self, a: Act) -> str { "${a}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("tools", verify.FailureKind.Custom("T${n}")) }
+
+@derive(Copy, Eq)
+enum Fair { Answers }
+
+@derive(Copy, Eq)
+enum Ends { Finished }
+
+impl verify.Temporal<World, Act, Ends, Fair> for Replies {
+    fn holds(m: Self, p: Ends, w: World) -> bool { w.r.finished }
+    fn law(m: Self, a: Act) -> Option<Fair> {
+        match a {
+            .Once(e) => if e == .Cancel { .None } else { .Some(.Answers) },
+            .Again(_) => .None,
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Ends>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(.Eventually(.Finished))
+        fair.push(.Weak(.Answers))
+    }
+}
+
+fn model(bug: Bug) -> verify.Spec<Replies, World, Act, verify.Exact<Replies, World>> {
+    verify.spec<Replies, World, Act>(Replies { bug })
+}
+
+test "a reply keeps its laws for every 3 calls and every order of answers" {
+    let sp = model(.None)
+    let found = sp.try_explore(.{ name: "tools" })
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    assert states == 23512
+    // T7: every reply finishes.
+    sp.liveness(found.space, .{ name: "tools" })
+}
+
+fn caught(bug: Bug, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${bug}", model(bug).try_explore(.{ name: "tools" }).verdict, op: .Some("tools"), kind: .Some(verify.FailureKind.Custom("T${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.NextBatchEarly, 1),
+        caught(.UnsafeJoins, 2),
+        caught(.NoPermit, 3),
+        caught(.RunTwice, 4),
+        caught(.StartAfterCancel, 5),
+        caught(.FinishEarly, 6),
+    ])
+    let sp = model(.LostPermit)
+    let found = sp.try_explore(.{ name: "tools" })
+    verify.breaks("lost permit", sp.try_liveness(found.space, .{ name: "tools" }), .{}).assert_caught()
+}

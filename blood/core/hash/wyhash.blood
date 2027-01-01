@@ -1,0 +1,46 @@
+// The hash of Zig 0.17.1's `std.hash.Wyhash`, whose values appear in what zeptos writes, such as the
+// git refs of `run_on_hand`. Blood's `std.hash.wyhash` is another version, with other values.
+namespace core.hash
+
+const SECRET: [u64; 4] = [0xa0761d6478bd642f, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3]
+
+/// The hash of `text` with seed 0.
+pub fn wyhash(text: [u8]) -> u64 {
+    let size = text.len()
+    let seed = std.hash.wymix(SECRET[0], SECRET[1])
+    let a: u64 = 0
+    let b: u64 = 0
+    if size > 16 {
+        let i: u64 = 0
+        if size > 48 {
+            let one = seed
+            let two = seed
+            while i + 48 < size {
+                seed = mix(text, i, SECRET[1], seed)
+                one = mix(text, i + 16, SECRET[2], one)
+                two = mix(text, i + 32, SECRET[3], two)
+                i += 48
+            }
+            seed ^= one ^ two
+        }
+        while i + 16 < size {
+            seed = mix(text, i, SECRET[1], seed)
+            i += 16
+        }
+        a = std.bytes.load_u64_le(text, size - 16)
+        b = std.bytes.load_u64_le(text, size - 8)
+    } else if size >= 4 {
+        let quarter = (size >> 3) << 2
+        a = pair(text, 0, quarter)
+        b = pair(text, size - 4, size - 4 - quarter)
+    } else if size > 0 {
+        a = text[0].to_u64() << 16 | text[size >> 1].to_u64() << 8 | text[size - 1].to_u64()
+    }
+    let product = std.u64.mul_wide(a ^ SECRET[1], b ^ seed)
+    std.hash.wymix(product.lo ^ SECRET[0] ^ size, product.hi ^ SECRET[1])
+}
+
+@inline
+fn mix(text: [u8], at: u64, secret: u64, lane: u64) -> u64 { std.hash.wymix(std.bytes.load_u64_le(text, at) ^ secret, std.bytes.load_u64_le(text, at + 8) ^ lane) }
+
+fn pair(text: [u8], high: u64, low: u64) -> u64 { std.bytes.load_u32_le(text, high).to_u64() << 32 | std.bytes.load_u32_le(text, low).to_u64() }

@@ -1262,7 +1262,6 @@ fn exec(
         host.queue.hand_context = .{
             .model = options.model.?,
             .session_id = session_id,
-            .output_token_budget = core.remote.outputTokenBudget(hand_harness, options.model.?),
             .host_context = &host_context,
             .harness = hand_harness,
             .fresh = options.@"resume" == null,

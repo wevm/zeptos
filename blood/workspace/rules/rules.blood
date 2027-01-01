@@ -1,0 +1,209 @@
+// The rules that a repository and its user wrote for coding agents, `AGENTS.md`, `CLAUDE.md` and the
+// skills, as each harness sends them. Ported from src/workspace/rules.zig at 1ae7751b, whose comment
+// lists what Claude Code, Codex CLI and the generic harness read, and where zeptos departs from them.
+//
+// A file that cannot be read is skipped, as the upstreams skip it. The order of the host calls is part
+// of the contract, and every loop over files, names and folders has a bound.
+namespace workspace.rules
+
+@derive(Copy, Eq)
+pub enum Harness {
+    Claude
+    Codex
+    Generic
+}
+
+pub struct Options {
+    /// The absolute working folder.
+    pub root: [u8]
+    /// The user's home folder, or empty to read only the project's files.
+    pub home: [u8]
+    /// `$CODEX_HOME`, or empty for `~/.codex`.
+    pub codex_home: [u8]
+    pub harness: Harness
+}
+
+/// The two texts that the engine places, each empty when there is nothing to say.
+pub struct Rules { pub instructions: Vec<u8>, pub skills: Vec<u8> }
+
+/// The bytes read of one file.
+const MAX_FILE: u64 = 256 << 10
+/// The bytes that the rules of one session hold together.
+const MAX_TOTAL: u64 = 256 << 10
+/// The bytes that one load reads of all files. The files past it are skipped.
+const MAX_READ: u64 = 8 << 20
+const MAX_FILES: u64 = 256
+/// Codex's bound on the levels below a skill root, which also bounds Claude Code's rules.
+const MAX_LEVELS: u64 = 6
+/// The names that one load reads in folders and in imports. It also bounds a folder that links to itself.
+const MAX_NAMES: u64 = 64 << 10
+/// The folders that one scan opens.
+const MAX_FOLDERS: u64 = 1024
+const MAX_SKILLS: u64 = 256
+const MAX_ANCESTORS: u64 = 256
+/// The bytes of a list of skills.
+const MAX_LISTING: u64 = 8_000
+
+/// Reads the rules and skills of a session in `o.root`.
+pub fn load(o: Options) -> Rules needs { workspace.fs.Files } {
+    let r = Reader { root: o.root, home: o.home, codex_home: o.codex_home, folders: ancestors(o.root) }
+    r.repository = r.git_root()
+    let instructions = match o.harness {
+        .Claude => claude_instructions(mut r),
+        .Codex => codex_instructions(mut r),
+        .Generic => generic_instructions(mut r),
+    }
+    Rules { instructions, skills: if o.harness == .Claude { claude_skills(mut r) } else { codex_skills(mut r) } }
+}
+
+/// What one load carries from file to file.
+struct Reader {
+    root: [u8]
+    home: [u8]
+    codex_home: [u8]
+    /// The working folder and those above it, nearest first.
+    folders: Vec<[u8]>
+    /// How many of `folders` lie in the git repository, or none outside one.
+    repository: Option<u64> = .None
+    /// The real paths of the files read so far, so none is sent twice.
+    seen: Vec<Vec<u8>> = []
+    /// The bytes still to read, less the paths of the imports.
+    left: u64 = MAX_READ
+    names_left: u64 = MAX_NAMES
+}
+
+/// `a/b`, where `a` may end in the slash and `b` is always below it.
+fn under(a: [u8], b: [u8]) -> Vec<u8> {
+    if std.bytes.ends_with(a, "/") { core.text.concat([a, b]) } else { core.text.concat([a, "/", b]) }
+}
+
+/// The folder that `path` is in, or none for the root and a bare name. It keeps a slash at the end.
+fn parent_of(path: [u8]) -> Option<[u8]> from { path } {
+    let slash = std.bytes.rfind_byte(path, '/')?
+    if path.len() == 1 { return .None }
+    .Some(if slash == 0 { path[..1] } else { path[..slash] })
+}
+
+/// Whether the resolved `path` lies in `folder`.
+fn is_inside(folder: [u8], path: [u8]) -> bool {
+    std.bytes.starts_with(path, folder) && (std.bytes.ends_with(folder, "/") || (path.len() > folder.len() && path[folder.len()] == '/'))
+}
+
+fn ancestors(root: [u8]) -> Vec<[u8]> from { root } {
+    let out: Vec<[u8]> = [root]
+    while out.len() < MAX_ANCESTORS {
+        let .Some(above) = parent_of(out[out.len() - 1]) else { break }
+        out.push(above)
+    }
+    out
+}
+
+fn kind_of(path: [u8]) -> Option<workspace.fs.Kind> needs { workspace.fs.Files } {
+    match try workspace.fs.Files.stat(path, true) { .Ok(s) => .Some(s.kind), .Err(_) => .None }
+}
+
+fn Reader.git_root(r: Reader) -> Option<u64> needs { workspace.fs.Files } {
+    for i in 0..r.folders.len() { if kind_of(under(r.folders[i], ".git")) is .Some(_) { return .Some(i + 1) } }
+    .None
+}
+
+/// Up to `limit` bytes of a text file as UTF-8, or none when it is no readable text.
+fn Reader.text(mut r: Reader, path: [u8], limit: u64) -> Option<Vec<u8>> needs { workspace.fs.Files } {
+    let .Ok(stat) = try workspace.fs.Files.stat(path, true) else { return .None }
+    if stat.kind != .File || r.left == 0 { return .None }
+    // One byte more than the file, so the read that finds its end needs no second buffer.
+    let bytes: Vec<u8> = std.Vec.zeroed_u8(std.num.min(stat.size.saturating_add(1), std.num.min(limit, r.left)))
+    let len: u64 = 0
+    while len < bytes.len() {
+        let .Ok(n) = try workspace.fs.Files.read(path, len, mut bytes[len..]) else { return .None }
+        if n == 0 { break }
+        len += n
+    }
+    r.left -= len
+    bytes.truncate(len)
+    if core.text.holds(bytes, 0) { return .None }
+    .Some(core.text.lossy(whole(bytes)))
+}
+
+/// `bytes` without a character that a limit cut at its end.
+fn whole(bytes: [u8]) -> [u8] from { bytes } {
+    let n = bytes.len()
+    for back in 1..std.num.min(n, 4) + 1 {
+        let b = bytes[n - back]
+        // A byte that starts no character of UTF-8 is passed over.
+        if (b >= 0x80 && b < 0xC0) || b >= 0xF8 { continue }
+        return if core.text.width(b) > back { bytes[..n - back] } else { bytes }
+    }
+    bytes
+}
+
+/// The longest prefix of `text` of at most `limit` bytes that ends between two characters.
+fn cut(text: [u8], limit: u64) -> [u8] from { text } { if text.len() <= limit { text } else { whole(text[..limit]) } }
+
+fn trimmed(text: [u8]) -> [u8] from { text } {
+    core.text.trim(text, b" \t\r\n")
+}
+
+/// Whether `path` is new, by its real path, which it then records.
+fn Reader.is_new(mut r: Reader, path: [u8]) -> bool needs { workspace.fs.Files } {
+    let .Ok(real) = try workspace.fs.Files.real_path(path) else { return false }
+    for known in r.seen { if known == real { return false } }
+    if r.seen.len() >= MAX_FILES { return false }
+    r.seen.push(real.clone())
+    true
+}
+
+/// Which files a scan keeps.
+@derive(Copy, Eq)
+enum Scan {
+    /// Every `.md` file, for `.claude/rules`.
+    Rules
+    /// `NAME/SKILL.md`, for `.claude/skills`.
+    Skills
+    /// `SKILL.md` at any level, for Codex.
+    Nested
+}
+
+fn Scan.keeps(s: Scan, name: [u8]) -> bool {
+    match s { .Rules => std.bytes.ends_with(name, ".md"), .Skills | .Nested => name == b"SKILL.md" }
+}
+
+struct Folder { path: Vec<u8>, level: u64 }
+
+/// The files below `root` that `keep` names, as paths relative to it, in byte order.
+fn Reader.scan(mut r: Reader, root: [u8], keep: Scan) -> Vec<Vec<u8>> needs { workspace.fs.Files } {
+    let found: Vec<Vec<u8>> = []
+    let pending: Vec<Folder> = [Folder { path: [], level: 0 }]
+    let deepest: u64 = if keep == .Skills { 1 } else { MAX_LEVELS }
+    for _ in 0..MAX_FOLDERS {
+        let .Ok(at) = try pending.pop() else { break }
+        let .Ok(names) = try workspace.fs.Files.list(if at.path.is_empty() { root.to_vec() } else { under(root, at.path) }) else { continue }
+        for name in names {
+            if r.names_left == 0 { break }
+            r.names_left -= 1
+            if name.is_empty() || name[0] == '.' { continue }
+            let path = if at.path.is_empty() { name.clone() } else { under(at.path, name) }
+            if keep.keeps(name) {
+                if found.len() < MAX_FILES { found.push(path) }
+                continue
+            }
+            if at.level == deepest || kind_of(under(root, path)) != .Some(workspace.fs.Kind.Directory) { continue }
+            pending.push(Folder { path, level: at.level + 1 })
+        }
+    }
+    found.sort_by { a, b => std.bytes.cmp(a, b) }
+    found
+}
+
+/// Codex's last line of a list that is cut.
+fn push_omitted(mut out: Vec<u8>, count: u64) {
+    out.push_bytes(core.text.concat([
+        "\n- ", core.text.decimal(count), if count == 1 { " additional skill" } else { " additional skills" }, " omitted from this bounded skills list."
+    ]))
+}
+
+/// The codex harness's user folder, or none without a home.
+fn Reader.codex_folder(r: Reader) -> Option<Vec<u8>> {
+    if !r.codex_home.is_empty() { return .Some(r.codex_home.to_vec()) }
+    if r.home.is_empty() { .None } else { .Some(under(r.home, ".codex")) }
+}

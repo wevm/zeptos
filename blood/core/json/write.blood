@@ -61,3 +61,10 @@ pub fn push_int(mut out: Vec<u8>, v: i64) {
     // The least i64 has no positive counterpart, so its magnitude is formed after adding 1.
     push_uint(mut out, if v < 0 { (-(v + 1)).to_u64() + 1 } else { v.to_u64() })
 }
+
+/// Appends `s` escaped for a string inside a JSON string, so each escape is escaped again.
+pub fn push_escaped_twice(mut out: Vec<u8>, s: [u8]) {
+    let once: Vec<u8> = []
+    push_escaped(mut once, s)
+    push_escaped(mut out, once)
+}

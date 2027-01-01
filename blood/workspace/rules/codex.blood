@@ -1,0 +1,182 @@
+// The rules and skills of the codex harness, as openai/codex reads them at `rust-v0.178.0`, and those of
+// the generic harness, which lists its skills as Codex does.
+namespace workspace.rules
+
+/// Codex's `project_doc_max_bytes`.
+const CODEX_TOTAL: u64 = 32 << 10
+/// The most that one generic rules file sends.
+const GENERIC_FILE: u64 = 64 << 10
+
+const CODEX_SKILLS: str = "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.\n### Skill roots\n"
+
+/// The guidance before the generic rules. zeptos adds no rules of subfolders, so it announces none.
+const GENERIC_GUIDANCE: str = "<project-instructions-guidance>\nDirect user instructions take precedence over project instructions. When project instructions conflict, follow the narrowest applicable project scope.\n</project-instructions-guidance>"
+
+/// `AGENTS.override.md` when `folder` has one, or else `AGENTS.md`, up to `limit` bytes.
+fn codex_file(mut r: Reader, folder: [u8], limit: u64) -> Option<Vec<u8>> needs { workspace.fs.Files } {
+    let names: [str; 2] = ["AGENTS.override.md", "AGENTS.md"]
+    for name in names {
+        let path = under(folder, name)
+        if kind_of(path) == .Some(workspace.fs.Kind.File) { return r.text(path, limit) }
+    }
+    .None
+}
+
+fn codex_instructions(mut r: Reader) -> Vec<u8> needs { workspace.fs.Files } {
+    let user: Vec<u8> = []
+    if r.codex_folder() is .Some(folder) {
+        if codex_file(mut r, folder, MAX_FILE) is .Some(file) { user = trimmed(file).to_vec() }
+    }
+    let project: Vec<u8> = []
+    let remaining = CODEX_TOTAL
+    // Without a repository only the working folder counts.
+    let i = r.repository ?? 1
+    while i > 0 && remaining > 0 {
+        i -= 1
+        let folder = r.folders[i].to_vec()
+        let .Some(doc) = codex_file(mut r, folder, remaining) else { continue }
+        if trimmed(doc).is_empty() { continue }
+        if !project.is_empty() { project.push_bytes("\n\n") }
+        project.push_bytes(doc)
+        remaining = remaining.saturating_sub(doc.len())
+    }
+    let out: Vec<u8> = []
+    if user.is_empty() && project.is_empty() { return out }
+    out.push_bytes("# AGENTS.md instructions")
+    if !project.is_empty() {
+        out.push_bytes(" for ")
+        out.push_bytes(r.root)
+    }
+    out.push_bytes("\n\n<INSTRUCTIONS>\n")
+    out.push_bytes(user)
+    if !user.is_empty() && !project.is_empty() { out.push_bytes("\n\n--- project-doc ---\n\n") }
+    out.push_bytes(project)
+    out.push_bytes("\n</INSTRUCTIONS>")
+    out
+}
+
+struct Listed {
+    name: Vec<u8>
+    path: Vec<u8>
+    root: u64
+    /// The repository holds it, which lists it before the user's.
+    project: bool
+}
+
+fn order(a: Listed, b: Listed) -> Ordering {
+    if a.project != b.project { return if a.project { .Less } else { .Greater } }
+    let names = std.bytes.cmp(a.name, b.name)
+    if names != .Equal { return names }
+    if a.root != b.root { return a.root.cmp(b.root) }
+    std.bytes.cmp(a.path, b.path)
+}
+
+struct Root { path: Vec<u8>, project: bool }
+
+/// The skill roots in Codex's order: each `.codex/skills` from the working folder up, the user's, then
+/// each `.agents/skills` from the git root down.
+fn codex_roots(r: Reader) -> Vec<Root> {
+    let count = r.repository ?? 1
+    let roots: Vec<Root> = []
+    for i in 0..count { roots.push(Root { path: under(r.folders[i], ".codex/skills"), project: true }) }
+    if r.codex_folder() is .Some(folder) { roots.push(Root { path: under(folder, "skills"), project: false }) }
+    if !r.home.is_empty() { roots.push(Root { path: under(r.home, ".agents/skills"), project: false }) }
+    for i in 0..count { roots.push(Root { path: under(r.folders[count - 1 - i], ".agents/skills"), project: true }) }
+    roots
+}
+
+fn codex_skills(mut r: Reader) -> Vec<u8> needs { workspace.fs.Files } {
+    let skills: Vec<Listed> = []
+    let out: Vec<u8> = std.bytes.of_str(CODEX_SKILLS)
+    let used: u64 = 0
+    for root in codex_roots(r) {
+        let before = skills.len()
+        for relative in r.scan(root.path, .Nested) {
+            if skills.len() >= MAX_SKILLS { break }
+            let path = under(root.path, relative)
+            let .Some(file) = r.text(path, MAX_FILE) else { continue }
+            let .Some(head) = front_matter(file).head else { continue }
+            if (value(head, "description") ?? b"").is_empty() { continue }
+            let .Some(folder) = parent_of(relative) else { continue }
+            let name = value(head, "name") ?? b""
+            if !r.is_new(path) { continue }
+            if name.is_empty() { name = (if std.bytes.rfind_byte(folder, '/') is .Some(slash) { folder[slash + 1..] } else { folder }).to_vec() }
+            skills.push(Listed { name, path: relative.clone(), root: used, project: root.project })
+        }
+        if skills.len() == before { continue }
+        out.push_bytes(core.text.concat(["- `r", core.text.decimal(used), "` = `", root.path, "`\n"]))
+        used += 1
+    }
+    if skills.is_empty() { return [] }
+    skills.sort_by { a, b => order(a, b) }
+    out.push_bytes("### Available skills")
+    let start = out.len()
+    for i in 0..skills.len() {
+        let s = skills[i]
+        let line = core.text.concat(["\n- ", s.name, ": (file: r", core.text.decimal(s.root), "/", s.path, ")"])
+        if out.len() - start + line.len() > MAX_LISTING {
+            push_omitted(mut out, skills.len() - i)
+            break
+        }
+        out.push_bytes(line)
+    }
+    out.push_bytes("\n</skills_instructions>")
+    out
+}
+
+fn generic_instructions(mut r: Reader) -> Vec<u8> needs { workspace.fs.Files } {
+    let out: Vec<u8> = []
+    if !r.home.is_empty() {
+        add_section(mut r, mut out, "global-rules", under(r.home, ".zeptos/AGENTS.md"), .None)
+        // The folders between the home and the workspace give scoped rules.
+        let i = r.folders.len()
+        while i > 1 {
+            i -= 1
+            let folder = r.folders[i].to_vec()
+            if is_inside(r.home, folder) { add_section(mut r, mut out, "scoped-rules", under(folder, "AGENTS.md"), .Some(folder)) }
+        }
+    }
+    add_section(mut r, mut out, "project-rules", under(r.root, "AGENTS.md"), .None)
+    if out.is_empty() { out } else { core.text.concat([GENERIC_GUIDANCE, out]) }
+}
+
+fn add_section(mut r: Reader, mut out: Vec<u8>, tag: str, path: [u8], scope: Option<Vec<u8>>) needs { workspace.fs.Files } {
+    if out.len() >= MAX_TOTAL / 2 { return }
+    let .Some(file) = r.text(path, GENERIC_FILE) else { return }
+    let body = trimmed(file)
+    if body.is_empty() { return }
+    // A path in the workspace is named relative to it, and any other in full.
+    let shown: [u8] = path
+    if is_inside(r.root, path) {
+        let at = r.root.len()
+        while at < path.len() && path[at] == '/' { at += 1 }
+        shown = path[at..]
+    }
+    out.push_bytes(core.text.concat(["\n\n<", tag, " from=\""]))
+    push_attribute(mut out, shown)
+    if scope is .Some(folder) {
+        out.push_bytes("\" scope=\"")
+        push_attribute(mut out, folder)
+    }
+    out.push_bytes("\">\n")
+    out.push_bytes(body)
+    out.push_bytes(core.text.concat(["\n</", tag, ">"]))
+}
+
+/// Markup, quotes and control bytes of `text` as character references.
+fn push_attribute(mut out: Vec<u8>, text: [u8]) {
+    for c in text {
+        match c {
+            '&' => out.push_bytes("&amp;"),
+            '<' => out.push_bytes("&lt;"),
+            '>' => out.push_bytes("&gt;"),
+            '"' => out.push_bytes("&quot;"),
+            _ => if c < 0x20 || c == 0x7F {
+                out.push_bytes("&#x")
+                out.push(core.text.hex(c >> 4))
+                out.push(core.text.hex(c & 15))
+                out.push(';')
+            } else { out.push(c) },
+        }
+    }
+}

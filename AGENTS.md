@@ -21,7 +21,7 @@ zig build spec lab mutate -Dpackets=turn,sim-tree -Dtla2tools=$JAR   # the packe
 zig build proofs -Dlean=$LEAN     # check the Lean proofs, compare their models with the cores, plant bugs in both
 zig build mutants -Dpackets=turn  # plant a packet's bugs in a copy of the tree against their integration checks
 zig build trace                   # every law has an invariant, a mutation, and a test
-zig build traces -Dtla2tools=$JAR # scenarios and engine sim seeds on a traced engine, checked against TLA+
+zig build traces -Dlibrary=$LIB -Dtla2tools=$JAR # scenarios and engine sim seeds on a traced engine, checked against TLA+
 zig build sim                     # each deterministic simulation in src/sim over its gate seeds, Debug
 zig build sim spec lab -Dfull -Dtla2tools=$JAR   # full seeds, ReleaseSafe, and the deep rows and walks, as main runs
 zig build sim -Dsim=inbox -Dseed=N   # replay one seed of one simulation with its trace
@@ -271,6 +271,8 @@ blood test                            # the inner loop, which runs only what a c
 tools/reference.sh                    # build the Zig engine that is the oracle, and print its folder
 tools/wasm/build.sh mcp /tmp/mcp.wasm # one Wasm module of the JavaScript package
 node tools/differential/main.ts mcp ZIG.wasm /tmp/mcp.wasm   # the same calls on both engines
+tools/library.sh x86_64-linux-gnu /tmp/libzeptos.a   # the C library, for `zig build ... -Dlibrary=/tmp/libzeptos.a`
+node tools/harness/main.ts --check    # the texts of the harnesses against their captured files
 ```
 
 ### Blood toolchain
@@ -287,7 +289,8 @@ node tools/differential/main.ts mcp ZIG.wasm /tmp/mcp.wasm   # the same calls on
 - **One package per layer,** with the import rules of [Layers](#layers). A package root is flat, without `src/` (ST 2). `core`, `mcp` and the other pure packages declare `caps: []`.
 - **Folder is the namespace.** A module with its own API is a folder, such as `blood/core/json/` in `namespace core.json`. Split a large module into files of one concept each inside that folder.
 - **`blood/capi` is the only package with exports.** `NAME.c` defines a library's C symbols, checks each pointer and owns each result, and `NAME.blood` exports `zeptos_blood_NAME_*` for it. A Blood export returns 0 for no result and fills a result through `Shim`. The symbols, their arguments and the bytes they return are those of the Zig library, so the TypeScript and Swift suites run on either.
-- **Name one module's files `NAME.blood` and `NAME_part.blood`.** `tools/wasm/build.sh` compiles only those.
+- **Name one module's files `NAME.blood` and `NAME_part.blood`.** `tools/wasm/build.sh` compiles only those. A file belongs to the longest module that its name starts with.
+- **Put test-only exports in `tools/differential/probes`,** never in `blood/capi`. `tools/wasm/build.sh probe_NAME` builds one, and `tools/differential/oracle/build.sh probe_NAME` builds the Zig side.
 - **Open each file with a comment above `namespace`.** It states the module's responsibility, its laws if it has a packet, and what it departs from. A ported file names its `.zig` counterpart at `1ae7751b` there once.
 - **Write Blood, not Zig in Blood's syntax.** Port the contract: read the Zig module, its packet and its tests, then design owned structs, `Vec`, enums with payloads and typed indices. A script may generate data tables, not function bodies. Zig's caller buffers, out pointers, arenas and `bool` success results have no place here.
 - **Tests live in `foo_tests.blood`** beside `foo.blood`.
@@ -919,7 +922,7 @@ Release example:
 - **`-Dfull` leaves 12 GB of lab graphs in `/tmp`.** Each lab config dumps its state graph and a liveness graph, up to 1.1 GB each, and `compaction-wide` alone holds 1.6 GB. The full job on `ubuntu-24.04` ran out of disk at `6ace39d`, so it frees the runner's unused toolchains first, as the mutants job does.
 - **TLC writes a `_TTrace_` spec beside the module for every violation.** Rows of one spec that run at once share its directory and a file name made of the second, so `tools/tlc.zig` passes `-noGenerateSpecTE`.
 - **Each type `std.json` parses or writes is its own code in a wasm module.** A typed parse of Gemini's nested server message added 8.5 KB to `zeptos-voice.wasm`, a `std.json.Value` parse 18 KB more, and two identical anonymous structs count twice. Writers of fixed shapes print with `std.json.fmt` for the strings, and a long text written twice, as `a ++ b`, is stored twice (`src/voice/conversation.zig`).
-- **The trace build runs without assertions.** In Debug, the engine's length assert stopped a session before `Session.close` wrote its trace, so `zig build traces` builds the traced engine ReleaseFast, as `zeptos.wasm` ships. TLC accepts a definition override in a cfg, as `Shrinks <- TraceShrinks` in `specs/005-compaction/tla/trace.cfg`, which lets a trace spec take a token-based choice from the records.
+- **The trace build runs without assertions.** The engine's length assert ends a process before `Session.close` writes its trace. `zig build traces` therefore builds its own library: `tests/traces/library.sh` adds the recorder to a copy of `blood` and drops the asserts of `blood/engine`. TLC accepts a definition override in a cfg, as `Shrinks <- TraceShrinks` in `specs/005-compaction/tla/trace.cfg`, which lets a trace spec take a token-based choice from the records.
 - **`comptime` binds the whole expression after it.** `return comptime serves(.claude) and self.hook_set.has(e)` failed with `unable to resolve comptime value`, so a comptime gate in a runtime condition is written `(comptime serves(.claude)) and ...`. A gate that is false removes the code behind it, which kept the openai and chat builds within 3.4 KB of their size without hooks.
 - **`performance.now()` returns fractional milliseconds.** `BigInt(performance.now())` throws a `RangeError`, so the TypeScript owner floors each lease deadline before it writes the row (`src/internal/Inbox.ts`).
 - **`mutate` passes where `mutants` fails.** `zig build mutate` requires each code mutation to fail the lab, and `zig build mutants` requires its integration `check`. A change that moved a scenario off the mutated line passed `mutate` and failed `mutants (queue)` on main, so a change to a packet runs both.

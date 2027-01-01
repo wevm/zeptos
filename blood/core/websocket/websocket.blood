@@ -1,0 +1,341 @@
+// RFC 6455 framing for the connection between a brain and a hand (specs/011-hands). The host pushes the
+// bytes it reads, takes whole messages with `next`, and writes the frames this module encodes. It supplies
+// each mask key. Ports src/core/websocket.zig at 1ae7751b.
+//
+// One buffer with one bound holds the unread input and the fragments of an unfinished message, so a frame
+// and the fragments before it share the bound. A ping queues a pong in `reply` and a close its echo, which
+// the host writes before it reads again.
+namespace core.websocket
+
+@derive(Copy, Eq, Show)
+pub enum Opcode { Continuation, Text, Binary, Close, Ping, Pong }
+
+/// The number of the opcode on the wire, and the opcode of a number.
+pub fn Opcode.code(op: Opcode) -> u8 {
+    match op {
+        .Continuation => 0,
+        .Text => 1,
+        .Binary => 2,
+        .Close => 8,
+        .Ping => 9,
+        .Pong => 10,
+    }
+}
+
+pub fn opcode_of(code: u8) -> Opcode fails { Error } {
+    match code {
+        0 => .Continuation,
+        1 => .Text,
+        2 => .Binary,
+        8 => .Close,
+        9 => .Ping,
+        10 => .Pong,
+        _ => fail Error.InvalidOpcode,
+    }
+}
+
+fn Opcode.is_control(op: Opcode) -> bool { op.code() >= 8 }
+
+/// Which end this is. A server reads masked frames and a client unmasked ones (RFC 6455, section 5.1).
+@derive(Copy, Eq, Show)
+pub enum Role { Server, Client }
+
+/// How far the closing handshake is. The host ends the connection itself.
+@derive(Copy, Eq, Show)
+pub enum State { Active, ClosedByUs, ClosedByPeer, CloseAcknowledged }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidOpcode
+    MessageTooLong
+    UnmaskedFrameFromClient
+    ReceivedAfterClosing
+    NonZeroReservedBits
+    MaskedFrameFromServer
+    FragmentedControlFrame
+    ControlFrameTooBig
+    InvalidCloseSequence
+    UnexpectedContinueFrame
+    ExpectedFragment
+    InvalidUtf8
+    ResetWithoutClosingHandshake
+}
+
+/// The longest frame header.
+pub const MAX_HEADER: u64 = 14
+/// The longest payload of a control frame.
+pub const MAX_CONTROL: u64 = 125
+
+/// The reason for a close code that a peer may not send, which the echo carries with code 1002.
+const PROTOCOL_VIOLATION: str = "Protocol violation"
+
+/// A whole message. What it borrows lasts until the next call.
+pub enum Message {
+    Text { bytes: [u8] }
+    Binary { bytes: [u8] }
+    Ping { bytes: [u8] }
+    Pong { bytes: [u8] }
+    /// Without a code, the frame had no payload.
+    Close { code: Option<u16>, reason: Vec<u8> }
+}
+
+/// A control frame that the host owes the peer.
+pub struct Reply {
+    pub opcode: Opcode
+    pub payload: Vec<u8>
+}
+
+pub struct Reader {
+    role: Role
+    /// `buffer[..held]` holds the fragments of an unfinished message, or the message that the last call
+    /// returned. `buffer[start..]` is unread input.
+    buffer: Vec<u8> = []
+    limit: u64
+    held: u64 = 0
+    start: u64 = 0
+    /// The opcode of the unfinished message, text or binary.
+    message: Option<Opcode> = .None
+    /// `buffer[checked..held]` of a text message is the start of one character.
+    checked: u64 = 0
+    pub state: State = .Active
+    /// The frame that the host writes before it reads again.
+    pub reply: Option<Reply> = .None
+}
+
+/// A reader whose buffer holds at most `limit` bytes.
+pub fn Reader.new(role: Role, limit: u64) -> Reader {
+    assert limit >= MAX_HEADER + MAX_CONTROL
+    Reader { role, limit }
+}
+
+/// Appends what fits of `bytes` and returns how many bytes it took. The rest fits after `next` returned a
+/// message. A frame larger than the buffer fails in `next`.
+pub fn Reader.push(mut r: Reader, bytes: [u8]) -> u64 {
+    assert r.held <= r.start
+    if r.start > r.held {
+        let unread = r.buffer.len() - r.start
+        r.buffer.copy_within(r.held, r.start, unread)
+        r.buffer.truncate(r.held + unread)
+        r.start = r.held
+    }
+    let taken = std.num.min(bytes.len(), r.limit - r.buffer.len())
+    r.buffer.push_bytes(bytes[..taken])
+    taken
+}
+
+/// The bytes of the buffer that a message takes, and what it is.
+@derive(Copy)
+struct Found {
+    opcode: Opcode
+    from: u64
+    to: u64
+    /// The peer's close code may not travel, so the echo and the message name a violation.
+    violation: bool = false
+}
+
+/// The next whole message, or none when it needs more input. One call can read several fragments.
+pub fn Reader.next(mut r: Reader) -> Option<Message> from { r } fails { Error } {
+    if r.message is .None { r.held = 0 }
+    // Each pass takes one frame out of the buffer, or returns.
+    while true {
+        let .Some(frame) = r.take_frame()? else { return .None }
+        if r.read(frame)? is .Some(found) { return .Some(r.show(found)) }
+    }
+    .None
+}
+
+fn Reader.show(r: Reader, f: Found) -> Message from { r } {
+    let bytes = r.buffer[f.from..f.to]
+    match f.opcode {
+        .Binary => .Binary(bytes),
+        .Ping => .Ping(bytes),
+        .Pong => .Pong(bytes),
+        .Close if f.violation => .Close { code: .Some(1002), reason: std.bytes.of_str(PROTOCOL_VIOLATION) },
+        .Close if bytes.is_empty() => .Close { code: .None, reason: [] },
+        .Close => .Close { code: .Some(std.bytes.load_u16_be(bytes, 0)), reason: bytes[2..].to_vec() },
+        .Text | .Continuation => .Text(bytes),
+    }
+}
+
+/// Reports the end of input, which fails before the closing handshake.
+pub fn Reader.finish(r: Reader) fails { Error } { if r.can_read() { fail Error.ResetWithoutClosingHandshake } }
+
+fn Reader.can_read(r: Reader) -> bool { r.state == .Active || r.state == .ClosedByUs }
+
+/// Records that the host sends a close. False when a close was sent or answered already, and the host then
+/// sends nothing.
+pub fn Reader.send_close(mut r: Reader) -> bool {
+    if r.state != .Active { return false }
+    r.state = .ClosedByUs
+    true
+}
+
+@derive(Copy)
+struct Frame {
+    fin: bool
+    /// A reserved bit is set.
+    reserved: bool
+    opcode: Opcode
+    masked: bool
+    from: u64
+    to: u64
+}
+
+/// Takes one whole frame from the input, and unmasks its payload in place.
+fn Reader.take_frame(mut r: Reader) -> Option<Frame> fails { Error } {
+    let at = r.start
+    let unread = r.buffer.len() - at
+    if unread < 2 { return .None }
+    let first = r.buffer[at]
+    let second = r.buffer[at + 1]
+    let masked = second >= 0x80
+    let length = (second & 0x7F).to_u64()
+    let extended: u64 = if length == 126 { 2 } else if length == 127 { 8 } else { 0 }
+    let head = 2 + extended + (if masked { 4u64 } else { 0u64 })
+    // The fragments held so far can leave less room than a header needs, and no more input would fit.
+    let room = r.limit - r.held
+    if head > room { fail Error.MessageTooLong }
+    if unread < head { return .None }
+    if extended == 2 { length = std.bytes.load_u16_be(r.buffer, at + 2).to_u64() }
+    if extended == 8 { length = std.bytes.load_u64_be(r.buffer, at + 2) }
+    let opcode = opcode_of(first & 15)?
+    if length > room - head { fail Error.MessageTooLong }
+    if unread < head + length { return .None }
+    let from = at + head
+    let to = from + length
+    r.start = to
+    if r.role == .Server {
+        if !masked { fail Error.UnmaskedFrameFromClient }
+        let key: [u8; 4] = [r.buffer[from - 4], r.buffer[from - 3], r.buffer[from - 2], r.buffer[from - 1]]
+        mask(mut r.buffer.slice_mut(from, to), key, 0)
+    }
+    .Some(Frame { fin: first >= 0x80, reserved: first & 0x70 != 0, opcode, masked, from, to })
+}
+
+fn Reader.read(mut r: Reader, f: Frame) -> Option<Found> fails { Error } {
+    if !r.can_read() { fail Error.ReceivedAfterClosing }
+    if f.reserved { fail Error.NonZeroReservedBits }
+    if r.role == .Client && f.masked { fail Error.MaskedFrameFromServer }
+    if !f.opcode.is_control() { return r.data(f)? }
+    if !f.fin { fail Error.FragmentedControlFrame }
+    if f.to - f.from > MAX_CONTROL { fail Error.ControlFrameTooBig }
+    if f.opcode == .Close { return .Some(r.close(f)?) }
+    if f.opcode == .Ping && r.state == .Active { r.reply = .Some(Reply { opcode: .Pong, payload: r.buffer[f.from..f.to].to_vec() }) }
+    .Some(Found { opcode: f.opcode, from: f.from, to: f.to })
+}
+
+fn Reader.close(mut r: Reader, f: Frame) -> Found fails { Error } {
+    let found = Found { opcode: .Close, from: f.from, to: f.to }
+    let size = f.to - f.from
+    if size == 1 { fail Error.InvalidCloseSequence }
+    if size > 2 && !std.bytes.is_valid_utf8(r.buffer[f.from + 2..f.to]) { fail Error.InvalidUtf8 }
+    if r.state == .ClosedByUs {
+        r.state = .CloseAcknowledged
+        return found
+    }
+    r.state = .ClosedByPeer
+    let echo = r.buffer[f.from..f.to].to_vec()
+    if size > 0 && !may_travel(std.bytes.load_u16_be(echo, 0)) {
+        found.violation = true
+        echo = close_payload(1002, PROTOCOL_VIOLATION)
+    }
+    r.reply = .Some(Reply { opcode: .Close, payload: move echo })
+    found
+}
+
+fn Reader.data(mut r: Reader, f: Frame) -> Option<Found> fails { Error } {
+    if f.opcode == .Continuation {
+        let .Some(opcode) = r.message else { fail Error.UnexpectedContinueFrame }
+        r.extend(opcode, f)?
+        if !f.fin { return .None }
+        r.message = .None
+        if opcode == .Text && r.checked != r.held { fail Error.InvalidUtf8 }
+        return .Some(Found { opcode, from: 0, to: r.held })
+    }
+    if r.message is .Some(_) { fail Error.ExpectedFragment }
+    if f.fin {
+        if f.opcode == .Text && !std.bytes.is_valid_utf8(r.buffer[f.from..f.to]) { fail Error.InvalidUtf8 }
+        return .Some(Found { opcode: f.opcode, from: f.from, to: f.to })
+    }
+    assert r.held == 0
+    r.message = .Some(f.opcode)
+    r.checked = 0
+    r.extend(f.opcode, f)?
+    .None
+}
+
+/// Moves a fragment's payload behind the fragments before it. Text fails at its first wrong byte.
+fn Reader.extend(mut r: Reader, opcode: Opcode, f: Frame) fails { Error } {
+    let size = f.to - f.from
+    r.buffer.copy_within(r.held, f.from, size)
+    r.held += size
+    assert r.held <= r.start
+    if opcode == .Text { r.checked += whole_characters(r.buffer[r.checked..r.held])? }
+}
+
+/// The length of the part of `text` that is whole characters. What follows is the start of one more, and
+/// anything else fails.
+fn whole_characters(text: [u8]) -> u64 fails { Error } {
+    let size = text.len()
+    for back in 1..4 {
+        if back > size { break }
+        let lead = text[size - back]
+        if lead & 0xC0 == 0x80 { continue }
+        let need: u64 = if lead >= 0xF0 { 4 } else if lead >= 0xE0 { 3 } else if lead >= 0xC0 { 2 } else { 1 }
+        if need <= back { break }
+        // The least continuation bytes complete a start that is right so far, but for its second byte.
+        let whole = text[size - back..].to_vec()
+        if back == 1 { whole.push(if lead == 0xE0 { 0xA0 } else if lead == 0xF0 { 0x90 } else { 0x80 }) }
+        if whole.len() < need { whole.resize_u8(need, 0x80) }
+        if !std.bytes.is_valid_utf8(whole) || !std.bytes.is_valid_utf8(text[..size - back]) { fail Error.InvalidUtf8 }
+        return size - back
+    }
+    if !std.bytes.is_valid_utf8(text) { fail Error.InvalidUtf8 }
+    size
+}
+
+/// Whether a peer may send close code `code`: 1005, 1006, 1015 and those from 1016 to 2999 are reserved.
+fn may_travel(code: u16) -> bool { code >= 1000 && code <= 1004 || code >= 1007 && code <= 1014 || code >= 3000 && code <= 4999 }
+
+/// Appends the header of a frame whose payload has `size` bytes. A client passes the key it masks the
+/// payload with, and a server none.
+pub fn push_header(mut out: Vec<u8>, opcode: Opcode, fin: bool, size: u64, key: Option<[u8; 4]>) {
+    assert !opcode.is_control() || fin && size <= MAX_CONTROL
+    out.push(opcode.code() | (if fin { 0x80 } else { 0 }))
+    let bit: u8 = if key.is_some() { 0x80 } else { 0 }
+    if size < 126 {
+        out.push(bit | size.to_u8())
+    } else if size <= 0xFFFF {
+        out.push(bit | 126)
+        out.push_u16_be(size.to_u16())
+    } else {
+        out.push(bit | 127)
+        out.push_u64_be(size)
+    }
+    if key is .Some(k) { out.push_bytes(k) }
+}
+
+/// Masks `bytes` with `key` in place, or unmasks them. They start `offset` bytes into the payload, so a
+/// host can mask a payload in pieces.
+pub fn mask(mut bytes: [u8], key: [u8; 4], offset: u64) {
+    let shift = offset & 3
+    for i in 0..bytes.len() { bytes[i] = bytes[i] ^ key[(i + shift) & 3] }
+}
+
+/// The payload of a close frame.
+pub fn close_payload(code: u16, reason: [u8]) -> Vec<u8> {
+    assert reason.len() <= MAX_CONTROL - 2
+    let out: Vec<u8> = []
+    out.push_u16_be(code)
+    out.push_bytes(reason)
+    out
+}
+
+/// `Sec-WebSocket-Accept` for a `Sec-WebSocket-Key` (RFC 6455, section 4.2.2).
+pub fn accept_key(key: [u8]) -> Vec<u8> {
+    let text = key.to_vec()
+    text.push_bytes("258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    let out: Vec<u8> = []
+    core.text.push_base64(mut out, std.crypto.sha1(text))
+    out
+}

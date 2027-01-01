@@ -1,0 +1,200 @@
+// The Anthropic Messages protocol: the reducer of its stream, and the writers of its request. Ports
+// src/core/protocol/anthropic_messages.zig at 1ae7751b.
+//
+// The reducer keeps no history. Text and tool input leave it as deltas, so the caller owns the only copy
+// of the reply, and a streamed token allocates nothing once `texts` has grown.
+//
+// Stop reasons map as follows: end_turn and stop_sequence stop, tool_use calls tools, max_tokens is cut
+// off, and refusal is filtered. A reply must reach `message_stop`, and its stop reason must agree with
+// whether it called tools. Thinking passes through with its signature, so a later request can send it back.
+//
+// An event has no size limit here, where Zig fails with `ScratchTooSmall` past a buffer that its engine
+// grows with the event.
+namespace core.protocol.messages
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidEvent, IncompleteStream, InconsistentFinishReason, StreamClosed }
+
+@derive(Copy, Eq)
+enum Phase { Initial, Streaming, Closed }
+
+pub struct Reducer {
+    /// What the last event produced, one output at most.
+    pub outputs: Vec<core.protocol.Output> = []
+    pub texts: Vec<u8> = []
+    phase: Phase = .Initial
+    usage: core.protocol.Usage = core.protocol.Usage {}
+    stop: Option<core.protocol.StopReason> = .None
+    /// The stop reason as the server wrote it, its first bytes.
+    stop_raw: Vec<u8> = []
+    called: bool = false
+    /// The open block when its type is unknown, whose deltas go unread as its start did.
+    skipped: Option<u32> = .None
+}
+
+/// The most bytes of a stop reason that a reply keeps.
+const MAX_STOP: u64 = 32
+
+/// Starts the next reply, and keeps the buffers.
+pub fn Reducer.reset(mut r: Reducer) {
+    r.stop_raw.clear()
+    r.clear()
+    r.phase = .Initial
+    r.usage = core.protocol.Usage {}
+    r.stop = .None
+    r.called = false
+    r.skipped = .None
+}
+
+fn Reducer.clear(mut r: Reducer) {
+    r.outputs.clear()
+    r.texts.clear()
+}
+
+/// Reduces the data of one event. Its JSON `type` decides, and the event's name only repeats it.
+pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    if r.phase == .Closed { fail .StreamClosed }
+    r.clear()
+    if r.phase == .Streaming && plain_text_delta(data) is .Some((index, text)) {
+        if !r.skips(index) { r.outputs.push(.Text(core.text.put(mut r.texts, text))) }
+        return
+    }
+    let read: Option<Event> = try read_event(mut r.texts, data)
+    let .Some(event) = read else { return r.unread(data)? }
+    let .Some(kind) = event_type(event.kind.of(r.texts)) else { return }
+    match kind {
+        .MessageStart => {
+            if r.phase != .Initial || !event.message { fail .InvalidEvent }
+            r.phase = .Streaming
+            r.add_usage(event.message_usage)
+        },
+        .Ping => {},
+        .BlockStart => {
+            let index = r.index_of(event)?
+            let .Some(block) = event.block else { fail .InvalidEvent }
+            r.start_block(index, block)?
+        },
+        .BlockDelta => {
+            let index = r.index_of(event)?
+            if r.skips(index) { return }
+            let .Some(delta) = event.delta else { fail .InvalidEvent }
+            r.accept_delta(delta)?
+        },
+        .BlockStop => {
+            let index = r.index_of(event)?
+            if r.skips(index) { r.skipped = .None } else { r.outputs.push(.BlockStop) }
+        },
+        .MessageDelta => {
+            if r.phase != .Streaming { fail .InvalidEvent }
+            r.add_usage(event.usage)
+            let .Some(delta) = event.delta else { return }
+            let .Some(raw) = delta[STOP_REASON] else { return }
+            let text = raw.of(r.texts)
+            let reason = stop_reason_of(text)
+            // A second, different stop reason is a contradiction of the server.
+            if r.stop is .Some(earlier) && earlier != reason { fail .InconsistentFinishReason }
+            r.stop = .Some(reason)
+            r.stop_raw.clear()
+            r.stop_raw.push_bytes(text[..std.num.min(text.len(), MAX_STOP)])
+        },
+        .MessageStop => {
+            if r.phase != .Streaming { fail .InvalidEvent }
+            let .Some(reason) = r.stop else { fail .IncompleteStream }
+            // Only a finished reply must agree with its calls. A reply that was cut off may stop anywhere.
+            if reason == .Stop && r.called || reason == .ToolCalls && !r.called { fail .InconsistentFinishReason }
+            r.phase = .Closed
+            r.outputs.push(.Finished { reason, raw: core.text.put(mut r.texts, r.stop_raw), usage: r.usage })
+        },
+        .Error => {
+            r.phase = .Closed
+            r.outputs.push(.Failed { raw: event.error[0] ?? core.text.Range {}, message: event.error[1] ?? core.text.Range {} })
+        },
+    }
+}
+
+/// Fails for a stream that ended before its reply did.
+pub fn Reducer.end(r: Reducer) fails { Error } { if r.phase != .Closed { fail .IncompleteStream } }
+
+fn Reducer.skips(r: Reducer, index: u32) -> bool { r.skipped is .Some(open) && open == index }
+
+fn Reducer.index_of(r: Reducer, event: Event) -> u32 fails { Error } {
+    if r.phase != .Streaming { fail .InvalidEvent }
+    let .Some(index) = event.index else { fail .InvalidEvent }
+    index
+}
+
+fn Reducer.start_block(mut r: Reducer, index: u32, block: [Option<core.text.Range>; 7]) fails { Error } {
+    let .Some(kind) = block[0] else { fail .InvalidEvent }
+    match block_type(kind.of(r.texts)) {
+        .Some(.Text) => { if block[1] is .Some(text) && text.start < text.end { r.outputs.push(.Text(text)) } },
+        .Some(.Thinking) => {},
+        .Some(.RedactedThinking) => r.outputs.push(.RedactedThinking(required(block[4])?)),
+        .Some(.Compaction) => r.outputs.push(.Compaction { content: required(block[5])?, signature: required(block[6])? }),
+        .Some(.ToolUse) => {
+            r.called = true
+            r.outputs.push(.ToolStart { id: required(block[2])?, name: required(block[3])? })
+        },
+        .None => { r.skipped = .Some(index) },
+    }
+}
+
+fn Reducer.accept_delta(mut r: Reducer, delta: [Option<core.text.Range>; 6]) fails { Error } {
+    let kind = required(delta[0])?
+    match delta_type(kind.of(r.texts)) {
+        .Some(.Text) => r.outputs.push(.Text(required(delta[1])?)),
+        .Some(.Thinking) => r.outputs.push(.Thinking(required(delta[2])?)),
+        .Some(.Signature) => r.outputs.push(.Signature(required(delta[3])?)),
+        .Some(.InputJson) => r.outputs.push(.ToolInput(required(delta[4])?)),
+        .None => {},
+    }
+}
+
+fn required(field: Option<core.text.Range>) -> core.text.Range fails { Error } {
+    let .Some(range) = field else { fail .InvalidEvent }
+    range
+}
+
+/// An event that `read_event` does not describe. An unknown event, block or delta type may give a field
+/// another shape, as a `web_search_tool_result` block's `content` is an array, so it is skipped. Any other
+/// event is malformed.
+@cold
+fn Reducer.unread(mut r: Reducer, data: [u8]) fails { Error } {
+    r.clear()
+    let read: Option<Loose> = try read_loosely(mut r.texts, data)
+    let .Some(event) = read else { fail .InvalidEvent }
+    let .Some(kind) = event_type(event.kind.of(r.texts)) else { return }
+    let starts = kind == .BlockStart
+    if !starts && kind != .BlockDelta || r.phase != .Streaming { fail .InvalidEvent }
+    let .Some(index) = whole_number(event.index.of(data)) else { fail .InvalidEvent }
+    if !starts && r.skips(index) { return }
+    let part = if starts { event.block } else { event.delta }
+    let typed: Option<core.text.Range> = try core.protocol.read_type(mut r.texts, data, part)
+    let .Some(range) = typed else { fail .InvalidEvent }
+    let name = range.of(r.texts)
+    if if starts { block_type(name).is_some() } else { delta_type(name).is_some() } { fail .InvalidEvent }
+    if starts { r.skipped = .Some(index) }
+}
+
+/// The value of an integer that may be `-0`.
+fn whole_number(s: [u8]) -> Option<u32> {
+    if s == b"-0" { return .Some(0) }
+    .Some(core.json.plain_uint(s, std.u32.MAX.to_u64())?.to_u32())
+}
+
+/// Later counts replace earlier ones, since `message_delta` reports the running total.
+fn Reducer.add_usage(mut r: Reducer, counts: [Option<u64>; 4]) {
+    r.usage = core.protocol.Usage {
+        input_tokens: counts[0] ?? r.usage.input_tokens,
+        output_tokens: counts[1] ?? r.usage.output_tokens,
+        cache_read_tokens: counts[2] ?? r.usage.cache_read_tokens,
+        cache_write_tokens: counts[3] ?? r.usage.cache_write_tokens,
+    }
+}
+
+pub fn stop_reason_of(raw: [u8]) -> core.protocol.StopReason {
+    if raw.eq("end_turn") || raw.eq("stop_sequence") { return .Stop }
+    if raw.eq("tool_use") { return .ToolCalls }
+    if raw.eq("max_tokens") || raw.eq("model_context_window_exceeded") { return .Length }
+    if raw.eq("refusal") { return .ContentFilter }
+    if raw.eq("pause_turn") { .Pause } else { .Other }
+}

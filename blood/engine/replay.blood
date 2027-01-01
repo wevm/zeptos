@@ -107,7 +107,8 @@ fn Engine.restore_context(mut e: Engine) {
     let .Some(at) = e.log.next_record() else { return }
     let record = e.log.records[at]
     if record.tag != .Intent || !record.kind.is_call() { return }
-    e.history.truncate(e.log.mark)
+    let mark = e.log.mark
+    e.history.truncate(mark)
     e.digest = core.journal.Conversation.new()
     let bytes = e.log.payloads[at].clone()
     let r = Reader {}
@@ -128,6 +129,7 @@ fn Engine.restore_context(mut e: Engine) {
     // The stored segments replace this process's after the mark, and the round's head before it stays, so only the core's length
     // moves (specs/005-compaction).
     e.comp.state.len = e.history.len().to_u32()
+    e.trace_restore(mark)
 }
 
 /// The digest of the conversation, the input of a model step.

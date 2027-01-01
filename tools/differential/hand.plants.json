@@ -1,0 +1,50 @@
+[
+  {
+    "name": "known-model",
+    "file": "blood/core/models/models.blood",
+    "find": "\"mimo-v2.6-pro\", \"mimo\",",
+    "replace": "\"mimo-v2.6-pro\", \"mino\","
+  },
+  {
+    "name": "repeated-field",
+    "file": "blood/core/json/member.blood",
+    "find": "            if found is .Some(_) { fail Malformed {} }\n",
+    "replace": ""
+  },
+  {
+    "name": "other-frames-checked",
+    "file": "blood/core/remote/read.blood",
+    "find": "        if d.present(top, \"freeform\")? is .None { fail core.json.Malformed {} }\n",
+    "replace": ""
+  },
+  {
+    "name": "both-answers",
+    "file": "blood/core/remote/read.blood",
+    "find": "(.Some(value), .None) => .Ok(value)",
+    "replace": "(.Some(value), _) => .Ok(value)"
+  },
+  {
+    "name": "cut-character",
+    "file": "blood/core/offload/offload.blood",
+    "find": "from < std.num.min(3, size) && bytes[from] & 0xC0 == 0x80",
+    "replace": "from < std.num.min(2, size) && bytes[from] & 0xC0 == 0x80"
+  },
+  {
+    "name": "last-piece",
+    "file": "blood/core/offload/offload.blood",
+    "find": "c.piece * PIECE_BYTES < c.bytes",
+    "replace": "c.piece * PIECE_BYTES <= c.bytes"
+  },
+  {
+    "name": "refusal-before-the-command",
+    "file": "blood/core/offload/offload.blood",
+    "find": "if c.phase == .Run { c.phase = .Put }",
+    "replace": ""
+  },
+  {
+    "name": "turn-length",
+    "file": "blood/capi/hand.blood",
+    "find": "const MAX_TURN_ID_BYTES: u64 = 512",
+    "replace": "const MAX_TURN_ID_BYTES: u64 = 513"
+  }
+]

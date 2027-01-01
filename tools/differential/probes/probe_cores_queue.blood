@@ -1,0 +1,37 @@
+// The prompt queue under a script of events.
+namespace capi
+
+@export("zeptos_blood_probe_queue")
+pub fn probe_queue(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let state = core.queue.State { limit: s.below(64).to_u8() + 1, steer_limit: s.below(64).to_u8() + 1 }
+    while s.more() {
+        let kind = s.below(9)
+        let id = s.below(80).to_u32()
+        let event: core.queue.Event = match kind {
+            0 => .Send { id, steer: s.flag() },
+            1 => .Resend { id, steer: s.flag() },
+            2 => .Steer(id),
+            3 => .Move { id, before: if s.flag() { .Some(s.below(80).to_u32()) } else { .None } },
+            4 => .Cancel(id),
+            5 => .Start,
+            6 => .NextCall,
+            7 => .Hold,
+            _ => .End(match s.below(3) {
+                0 => .Completed,
+                1 => .Failed,
+                _ => .Cancelled,
+            }),
+        }
+        let fits = match event {
+            .Send { .. } => !state.queue.contains(id) && (state.turn == .Idle || state.running != id),
+            .End(outcome) => outcome != .Completed || state.steers.is_empty(),
+            _ => true,
+        }
+        if !fits { continue }
+        out.push_bytes("${core.queue.step(mut state, event)} ${state.limit} ${state.steer_limit} ${state.taken} ")
+        out.push_bytes("${state.turn} ${state.running} ${state.queue}${state.steers}\n")
+    }
+    Shim.give(reply, out)
+}

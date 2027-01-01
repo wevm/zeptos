@@ -1,0 +1,50 @@
+[
+  {
+    "name": "grace-past-ten",
+    "file": "blood/cells/cells.blood",
+    "find": "if ms >= 10_000 {",
+    "replace": "if ms > 10_000 {"
+  },
+  {
+    "name": "cancel-before-end",
+    "file": "blood/cells/cells.blood",
+    "find": "        c.push_ended(mut acts, at, i, .Cancelled, b\"\")\n        cancel(mut acts, mut next, op)\n",
+    "replace": "        cancel(mut acts, mut next, op)\n        c.push_ended(mut acts, at, i, .Cancelled, b\"\")\n"
+  },
+  {
+    "name": "thaw-prints-twice",
+    "file": "blood/cells/report.blood",
+    "find": "if !thawing { c.print(at, r.output) }",
+    "replace": "c.print(at, r.output)"
+  },
+  {
+    "name": "no-quiet-time",
+    "file": "blood/cells/report.blood",
+    "find": "quiet_ms > c.cells[at].yield_ms && !c.cells[at].seen.reported()",
+    "replace": "quiet_ms > c.cells[at].yield_ms && c.cells[at].seen.items.is_empty()"
+  },
+  {
+    "name": "writes-only-when-completed",
+    "file": "blood/cells/report.blood",
+    "find": "        if !entries.is_empty() {",
+    "replace": "        if !entries.is_empty() && status == 1 {"
+  },
+  {
+    "name": "one-unit-per-character",
+    "file": "blood/cells/cells.blood",
+    "find": "if b >= 0xF0 { 2 } else",
+    "replace": "if b >= 0xF8 { 2 } else"
+  },
+  {
+    "name": "link-title-first",
+    "file": "blood/cells/mcp_result.blood",
+    "find": "\"uri\", \"name\", \"title\", \"description\"",
+    "replace": "\"uri\", \"title\", \"name\", \"description\""
+  },
+  {
+    "name": "blank-text-sent",
+    "file": "blood/cells/mcp_result.blood",
+    "find": "        if kind == b\"text\" && is_blank(text_of(d, block) ?? \"\") { continue }\n",
+    "replace": ""
+  }
+]

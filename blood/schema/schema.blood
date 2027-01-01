@@ -1,0 +1,266 @@
+// Checks a structured output against the session's JSON schema, as the `StructuredOutput` tool of Claude
+// Code 2.1.325 does, which compiles the schema with ajv 8 and joins every error as
+// `<instancePath or root>: <message>`. Ports src/schema.zig at 1ae7751b.
+//
+// The errors come in ajv's order of keywords with its English messages. Differences from ajv:
+//
+// - A keyword outside `KEYWORDS`, such as `pattern`, makes the schema invalid.
+// - Numbers compare as exact decimals, and print with their decimal digits.
+// - A check reports at most `MAX_ERRORS` errors.
+//
+// The checker does not recurse. A stack of frames, at most `MAX_FRAMES` in all, walks the schema and the
+// value. An object that repeats a key has it once, at its first place with its last value, as `JSON.parse`
+// reads it.
+namespace schema
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidSchema, InvalidValue, TooComplex }
+
+/// The most errors that one check reports.
+const MAX_ERRORS: u64 = 100
+/// The most frames that one check walks, which bounds a schema that refers to itself.
+const MAX_FRAMES: u64 = 1 << 18
+/// The deepest nesting of a schema or a value.
+const MAX_DEPTH: u64 = 64
+
+/// The keywords that a schema may hold, in the order in which ajv applies them. The last ones check
+/// nothing.
+const KEYWORDS: [str; 34] = [
+    "$$ref", "const", "enum", "anyOf", "oneOf", "allOf",
+    "maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum",
+    "maxLength", "minLength",
+    "maxItems", "minItems", "items",
+    "maxProperties", "minProperties", "required", "additionalProperties", "properties",
+    "type", "format", "$$defs", "definitions", "$$schema", "$$id", "$$comment", "title", "description", "default",
+    "examples", "deprecated", "readOnly", "writeOnly",
+]
+const REF: u64 = 0
+const CONST: u64 = 1
+const ENUM: u64 = 2
+const ANY_OF: u64 = 3
+const ONE_OF: u64 = 4
+const ALL_OF: u64 = 5
+const MAXIMUM: u64 = 6
+const MINIMUM: u64 = 7
+const EXCLUSIVE_MAXIMUM: u64 = 8
+const EXCLUSIVE_MINIMUM: u64 = 9
+const MAX_LENGTH: u64 = 10
+const MIN_LENGTH: u64 = 11
+const MAX_ITEMS: u64 = 12
+const MIN_ITEMS: u64 = 13
+const ITEMS: u64 = 14
+const MAX_PROPERTIES: u64 = 15
+const MIN_PROPERTIES: u64 = 16
+const REQUIRED: u64 = 17
+const ADDITIONAL: u64 = 18
+const PROPERTIES: u64 = 19
+const TYPE: u64 = 20
+const FORMAT: u64 = 21
+const DEFS: u64 = 22
+const DEFINITIONS: u64 = 23
+
+fn keyword_of(name: [u8]) -> Option<u64> {
+    for i in 0..KEYWORDS.len() { if name.eq(KEYWORDS[i]) { return .Some(i) } }
+    .None
+}
+
+/// Reads one JSON value, or none past the limits.
+fn read(bytes: [u8]) -> Option<core.json.Doc> from { bytes } {
+    if bytes.len() > std.u32.MAX.to_u64() { return .None }
+    let parsed: Option<core.json.Doc> = try core.json.parse(bytes)
+    let d = move parsed?
+    if is_deep(d, core.json.ROOT) { .None } else { .Some(move d) }
+}
+
+/// The items of an array, or the values of an object's members.
+fn children(d: core.json.Doc, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(d.count(n).to_u64())
+    let twice = d.kind(n) == .Object && d.names_twice(n)
+    let at = d.first(n)
+    while at is .Some(m) {
+        if !twice {
+            out.push(m)
+        } else if first_named(d, n, d.key(m)) == m {
+            out.push(d.get(n, d.key(m)) ?? m)
+        }
+        at = d.next(n, m)
+    }
+    out
+}
+
+/// The first member of `n` with the name `key`, which it has.
+fn first_named(d: core.json.Doc, n: u32, key: [u8]) -> u32 {
+    let at = d.first(n)
+    while at is .Some(m) {
+        if d.key(m) == key { return m }
+        at = d.next(n, m)
+    }
+    n
+}
+
+/// Checks that `validate` can apply the schema at `root`: every subschema is an object or a boolean, every
+/// keyword is known and well formed, and every `$ref` names such a subschema, from `root` on.
+pub fn check(d: core.json.Doc, root: u32) fails { Error } {
+    if d.kind(root) != .Object || is_deep(d, root) { fail .InvalidSchema }
+    let stack: Vec<u32> = [root]
+    // What a `$ref` names may lie outside every subschema, such as in a `title`. Each is checked once, so a
+    // schema that refers to itself ends.
+    let targets: Vec<u32> = []
+    let walked: u64 = 0
+    while !stack.is_empty() {
+        let schema = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if walked >= MAX_FRAMES { fail .TooComplex }
+        walked += 1
+        match d.kind(schema) {
+            .True | .False => { continue },
+            .Object => {},
+            .Null | .Number | .String | .Array => fail .InvalidSchema,
+        }
+        for m in children(d, schema) { check_keyword(d, root, m, mut stack)? }
+        let .Some(ref) = d.get_text(schema, "$$ref") else { continue }
+        let .Some(target) = resolve(d, root, ref) else { fail .InvalidSchema }
+        let known = false
+        for t in targets { if t == target { known = true } }
+        if known { continue }
+        targets.push(target)
+        stack.push(target)
+    }
+}
+
+/// Whether more than `MAX_DEPTH` arrays and objects from `root` on hold one another.
+fn is_deep(d: core.json.Doc, root: u32) -> bool {
+    let ends: Vec<u32> = []
+    for n in root..d.end(root) {
+        while !ends.is_empty() && ends[ends.len() - 1] <= n { ends.truncate(ends.len() - 1) }
+        if d.kind(n) != .Object && d.kind(n) != .Array { continue }
+        ends.push(d.end(n))
+        if ends.len() > MAX_DEPTH { return true }
+    }
+    false
+}
+
+/// Checks the value `v` of a schema's member, and adds the subschemas in it to `stack`.
+fn check_keyword(d: core.json.Doc, root: u32, v: u32, mut stack: Vec<u32>) fails { Error } {
+    let .Some(keyword) = keyword_of(d.key(v)) else { fail .InvalidSchema }
+    let kind = d.kind(v)
+    let good = match keyword {
+        PROPERTIES | DEFS | DEFINITIONS => {
+            if kind == .Object { for sub in children(d, v) { stack.push(sub) } }
+            kind == .Object
+        },
+        ITEMS | ADDITIONAL => {
+            stack.push(v)
+            kind == .Object || kind == .True || kind == .False
+        },
+        ANY_OF | ONE_OF | ALL_OF => {
+            if kind == .Array { for sub in children(d, v) { stack.push(sub) } }
+            kind == .Array && d.count(v) > 0
+        },
+        TYPE => {
+            let names = types_of(d, v)
+            let known = !names.is_empty()
+            for n in names { if d.kind(n) != .String || !is_type(d.text(n)) { known = false } }
+            known
+        },
+        REQUIRED => {
+            let texts = kind == .Array
+            if texts { for n in children(d, v) { if d.kind(n) != .String { texts = false } } }
+            texts
+        },
+        ENUM => kind == .Array,
+        REF => kind == .String && resolve(d, root, d.text(v)).is_some(),
+        MAXIMUM | MINIMUM | EXCLUSIVE_MAXIMUM | EXCLUSIVE_MINIMUM => kind == .Number,
+        MAX_LENGTH | MIN_LENGTH | MAX_ITEMS | MIN_ITEMS | MAX_PROPERTIES | MIN_PROPERTIES => {
+            kind == .Number && {
+                let limit = Decimal.of(d.text(v))
+                !limit.negative && limit.is_integer()
+            }
+        },
+        _ => true,
+    }
+    if !good { fail .InvalidSchema }
+}
+
+/// The names in the value of `type`, which is one name or a list.
+fn types_of(d: core.json.Doc, v: u32) -> Vec<u32> { if d.kind(v) == .Array { children(d, v) } else { [v] } }
+
+fn is_type(name: [u8]) -> bool {
+    for known in ["null", "boolean", "object", "array", "number", "integer", "string"] { if name.eq(known) { return true } }
+    false
+}
+
+/// The subschema that a local `$ref` names: `#`, or a JSON Pointer after it.
+fn resolve(d: core.json.Doc, root: u32, ref: [u8]) -> Option<u32> {
+    if ref.is_empty() || ref[0] != '#' { return .None }
+    let at = root
+    if ref.len() == 1 { return .Some(at) }
+    if ref[1] != '/' { return .None }
+    let from: u64 = 2
+    while true {
+        let to = std.bytes.find_byte(ref, from, ref.len(), '/')
+        if to - from > 256 { return .None }
+        let part = unescape_part(ref[from..to])
+        match d.kind(at) {
+            .Object => { at = d.get(at, part)? },
+            .Array => { at = item_at(d, at, index_of(part)?)? },
+            _ => { return .None },
+        }
+        if to == ref.len() { return .Some(at) }
+        from = to + 1
+    }
+    .None
+}
+
+fn item_at(d: core.json.Doc, n: u32, index: u64) -> Option<u32> {
+    let at = d.first(n)
+    for _ in 0..std.num.min(index, d.count(n).to_u64()) { at = d.next(n, at?) }
+    at
+}
+
+/// A part of a JSON Pointer without its escapes, `~0` for `~` and `~1` for `/`.
+fn unescape_part(part: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < part.len() {
+        let escaped = part[i] == '~' && i + 1 < part.len() && (part[i + 1] == '0' || part[i + 1] == '1')
+        out.push(if !escaped { part[i] } else if part[i + 1] == '0' { '~' } else { '/' })
+        i += if escaped { 2 } else { 1 }
+    }
+    out
+}
+
+/// An index as Zig's `parseInt` reads it: digits with a sign before them and `_` between them.
+fn index_of(part: [u8]) -> Option<u64> {
+    if part.is_empty() { return .None }
+    let digits = if part[0] == '+' || part[0] == '-' { part[1..] } else { part }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for b in digits {
+        if b == '_' { continue }
+        if !core.json.is_digit(b) { return .None }
+        v = v * 10 + (b - '0').to_u64()
+        if v > std.u32.MAX.to_u64() || part[0] == '-' && v > 0 { return .None }
+    }
+    .Some(v)
+}
+
+fn code_points(s: [u8]) -> u64 {
+    let count: u64 = 0
+    for b in s { if b & 0xC0 != 0x80 { count += 1 } }
+    count
+}
+
+/// The first `count` characters of `s`, and an ellipsis when that leaves some out.
+fn push_prefix(mut out: Vec<u8>, s: [u8], count: u64) {
+    let left = count
+    for i in 0..s.len() {
+        if s[i] & 0xC0 == 0x80 { continue }
+        if left == 0 {
+            out.push_bytes(s[..i])
+            return
+        }
+        left -= 1
+    }
+    out.push_bytes(s)
+}

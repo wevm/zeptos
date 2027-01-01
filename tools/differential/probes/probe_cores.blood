@@ -1,0 +1,45 @@
+// What the test-only exports of the pure cores share (probe_cores.c): the reader of a script, which
+// reads the same bytes as `Script` of tools/differential/oracle/probe_cores.zig.
+namespace capi
+
+/// Reads a script. Past the end every number is 0 and every text is empty.
+struct Script {
+    bytes: [u8]
+    at: u64 = 0
+}
+
+fn Script.more(s: Script) -> bool { s.at < s.bytes.len() }
+
+/// A little-endian number of `size` bytes.
+fn Script.int(mut s: Script, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..size {
+        if s.at < s.bytes.len() {
+            n |= s.bytes[s.at].to_u64() << (8 * i)
+            s.at += 1
+        }
+    }
+    n
+}
+
+/// One byte, folded below `n`.
+fn Script.below(mut s: Script, n: u64) -> u64 { s.int(1) % n }
+
+fn Script.flag(mut s: Script) -> bool { s.int(1) & 1 == 1 }
+
+/// A text after its `u32` length.
+fn Script.text(mut s: Script) -> Vec<u8> {
+    let len = std.num.min(s.int(4), s.bytes.len() - s.at)
+    s.at += len
+    s.bytes[s.at - len..s.at].to_vec()
+}
+
+/// A text that may be absent, after a flag.
+fn Script.maybe(mut s: Script) -> Option<Vec<u8>> { if s.flag() { .Some(s.text()) } else { .None } }
+
+fn view(text: Option<Vec<u8>>) -> Option<[u8]> from { text } {
+    match text {
+        .Some(t) => .Some(t),
+        .None => .None,
+    }
+}

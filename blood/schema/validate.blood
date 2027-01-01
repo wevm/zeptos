@@ -1,0 +1,432 @@
+// The walk of a schema and a value in ajv's order.
+namespace schema
+
+/// One step that is still to do. `schema` is a value of the schema's document, and `value` of the other.
+@derive(Copy)
+enum Frame {
+    /// Applies `schema` to `value`.
+    Check { schema: u32, value: u32 }
+    /// Applies one keyword of `schema`. For `TYPE` it reports that the type is wrong.
+    Keyword { schema: u32, value: u32, keyword: u64 }
+    /// The `anyOf` or `oneOf` at this place of `combos` takes up its next branch, or ends.
+    Branch(u64)
+}
+
+/// An `anyOf` or a `oneOf` in progress.
+struct Combo {
+    value: u32
+    one: bool
+    branches: Vec<u32>
+    next: u64 = 0
+    /// How many branches held.
+    passed: u64 = 0
+    /// The count of errors before the first branch, and before the last one.
+    start: u64
+    last: u64
+}
+
+struct Checker {
+    schema: core.json.Doc
+    value: core.json.Doc
+    frames: Vec<Frame>
+    combos: Vec<Combo> = []
+    /// The errors, and where each one ends. `count` has those past `MAX_ERRORS` too.
+    errors: Vec<u8> = []
+    ends: Vec<u64> = []
+    count: u64 = 0
+}
+
+/// Applies a schema that `check` accepts to a value, and appends the errors, joined as Claude Code joins
+/// them. A value that holds appends nothing.
+pub fn validate(schema: [u8], value: [u8], mut errors: Vec<u8>) fails { Error } {
+    let .Some(s) = read(schema) else { fail .InvalidSchema }
+    check(s, core.json.ROOT)?
+    let .Some(v) = read(value) else { fail .InvalidValue }
+    let c = Checker { schema: move s, value: move v, frames: [.Check { schema: core.json.ROOT, value: core.json.ROOT }] }
+    let walked: u64 = 0
+    while !c.frames.is_empty() {
+        let frame = c.frames[c.frames.len() - 1]
+        c.frames.truncate(c.frames.len() - 1)
+        if walked >= MAX_FRAMES { fail .TooComplex }
+        walked += 1
+        match frame {
+            .Check { schema: at, value: n } => c.plan(at, n),
+            .Keyword { schema: at, value: n, keyword } => c.apply(at, n, keyword),
+            .Branch(i) => c.branch(i),
+        }
+    }
+    let from: u64 = 0
+    for end in c.ends {
+        if from > 0 { errors.push_bytes(", ") }
+        errors.push_bytes(c.errors[from..end])
+        from = end
+    }
+}
+
+/// Reports an error at the value `n`.
+fn Checker.report(mut c: Checker, n: u32, message: [u8]) {
+    c.count += 1
+    if c.ends.len() >= MAX_ERRORS { return }
+    push_path(mut c.errors, c.value, n)
+    c.errors.push_bytes(": ")
+    c.errors.push_bytes(message)
+    c.ends.push(c.errors.len())
+}
+
+/// Appends the JSON Pointer of the value `n`, or `root`.
+fn push_path(mut out: Vec<u8>, d: core.json.Doc, n: u32) {
+    if n == core.json.ROOT {
+        out.push_bytes("root")
+        return
+    }
+    let holder = core.json.ROOT
+    while holder != n {
+        // The holder's child that is `n` or has it inside.
+        let child = holder + 1
+        let index: u64 = 0
+        while d.end(child) <= n {
+            child = d.end(child)
+            index += 1
+        }
+        out.push('/')
+        if d.kind(holder) == .Array {
+            core.json.push_uint(mut out, index)
+        } else {
+            for b in d.key(child) {
+                match b {
+                    '~' => { out.push_bytes("~0") },
+                    '/' => { out.push_bytes("~1") },
+                    _ => { out.push(b) },
+                }
+            }
+        }
+        holder = child
+    }
+}
+
+/// The values of a schema's keywords, in the order of `KEYWORDS`.
+fn Checker.fields(c: Checker, schema: u32) -> [Option<u32>; 34] {
+    let found: [Option<u32>; 34] = [.None; 34]
+    // A key that repeats has its last value.
+    let at = c.schema.first(schema)
+    while at is .Some(m) {
+        if keyword_of(c.schema.key(m)) is .Some(k) { found[k] = .Some(m) }
+        at = c.schema.next(schema, m)
+    }
+    found
+}
+
+/// The keywords of each kind of value: numbers, strings, arrays and objects.
+const GROUPS: [(u64, u64, core.json.Kind); 4] = [
+    (MAXIMUM, MAX_LENGTH, .Number), (MAX_LENGTH, MAX_ITEMS, .String), (MAX_ITEMS, MAX_PROPERTIES, .Array), (MAX_PROPERTIES, TYPE, .Object),
+]
+
+/// Plans one schema against one value: its keywords in ajv's order, pushed in reverse.
+fn Checker.plan(mut c: Checker, schema: u32, value: u32) {
+    if c.schema.kind(schema) != .Object {
+        if c.schema.kind(schema) == .False { c.report(value, "boolean schema is false") }
+        return
+    }
+    let fields = c.fields(schema)
+    let kind = c.value.kind(value)
+    let steps: Vec<u64> = []
+    // ajv checks a single type with the keywords of its kind, when the schema has any.
+    let single: Option<core.json.Kind> = .None
+    if fields[TYPE] is .Some(t) {
+        let types = types_of(c.schema, t)
+        if types.len() == 1 { single = kind_of(c.schema.text(types[0])) }
+        let grouped = false
+        for (from, to, group) in GROUPS { if single == .Some(group) && has_group(fields, from, to, group) { grouped = true } }
+        if !grouped {
+            single = .None
+            if !c.matches_any(value, types) { steps.push(TYPE) }
+        }
+    }
+    for k in REF..MAXIMUM { if fields[k].is_some() { steps.push(k) } }
+    for (from, to, group) in GROUPS {
+        if !has_group(fields, from, to, group) { continue }
+        if kind != group {
+            if single == .Some(group) { steps.push(TYPE) }
+            continue
+        }
+        for k in from..to { if fields[k].is_some() { steps.push(k) } }
+        // `format` checks nothing, but it is a step of ajv too.
+        if (group == .Number || group == .String) && fields[FORMAT].is_some() { steps.push(FORMAT) }
+    }
+    for i in 0..steps.len() { c.frames.push(.Keyword { schema, value, keyword: steps[steps.len() - 1 - i] }) }
+}
+
+fn has_group(fields: [Option<u32>; 34], from: u64, to: u64, group: core.json.Kind) -> bool {
+    for k in from..to { if fields[k].is_some() { return true } }
+    (group == .Number || group == .String) && fields[FORMAT].is_some()
+}
+
+/// The kind whose keywords the type `name` brings.
+fn kind_of(name: [u8]) -> Option<core.json.Kind> {
+    if name.eq("number") { return .Some(.Number) }
+    if name.eq("string") { return .Some(.String) }
+    if name.eq("array") { return .Some(.Array) }
+    if name.eq("object") { .Some(.Object) } else { .None }
+}
+
+fn Checker.matches_any(c: Checker, value: u32, types: [u32]) -> bool {
+    let kind = c.value.kind(value)
+    for t in types {
+        let name = c.schema.text(t)
+        let holds = if name.eq("null") {
+            kind == .Null
+        } else if name.eq("boolean") {
+            kind == .True || kind == .False
+        } else if name.eq("integer") {
+            // A literal with a fraction or an exponent is an integer when its value is.
+            kind == .Number && Decimal.of(c.value.text(value)).is_integer()
+        } else {
+            kind_of(name) == .Some(kind)
+        }
+        if holds { return true }
+    }
+    false
+}
+
+/// Applies one keyword of a schema, which has it.
+fn Checker.apply(mut c: Checker, schema: u32, value: u32, keyword: u64) {
+    let .Some(v) = c.schema.get(schema, KEYWORDS[keyword]) else { return }
+    let message: Vec<u8> = []
+    match keyword {
+        TYPE => {
+            message.push_bytes("must be ")
+            let types = types_of(c.schema, v)
+            for i in 0..types.len() {
+                if i > 0 { message.push(',') }
+                message.push_bytes(c.schema.text(types[i]))
+            }
+            c.report(value, message)
+        },
+        REF => { if resolve(c.schema, core.json.ROOT, c.schema.text(v)) is .Some(target) { c.frames.push(.Check { schema: target, value }) } },
+        CONST => {
+            if equal(c.value, value, c.schema, v) { return }
+            message.push_bytes("must be equal to constant: ")
+            push_allowed(mut message, c.schema, v)
+            c.report(value, message)
+        },
+        ENUM => {
+            for option in children(c.schema, v) { if equal(c.value, value, c.schema, option) { return } }
+            message.push_bytes("must be equal to one of the allowed values: ")
+            push_allowed(mut message, c.schema, v)
+            c.report(value, message)
+        },
+        ANY_OF | ONE_OF => {
+            c.combos.push(Combo { value, one: keyword == ONE_OF, branches: children(c.schema, v), start: c.count, last: c.count })
+            c.frames.push(.Branch(c.combos.len() - 1))
+        },
+        ALL_OF => {
+            let subs = children(c.schema, v)
+            for i in 0..subs.len() { c.frames.push(.Check { schema: subs[subs.len() - 1 - i], value }) }
+        },
+        MAXIMUM | MINIMUM | EXCLUSIVE_MAXIMUM | EXCLUSIVE_MINIMUM => c.limit(value, keyword, v),
+        MAX_LENGTH | MIN_LENGTH | MAX_ITEMS | MIN_ITEMS | MAX_PROPERTIES | MIN_PROPERTIES => c.size(value, keyword, v),
+        ITEMS => {
+            let items = children(c.value, value)
+            for i in 0..items.len() { c.frames.push(.Check { schema: v, value: items[items.len() - 1 - i] }) }
+        },
+        REQUIRED => {
+            for name in children(c.schema, v) {
+                let key = c.schema.text(name)
+                if c.value.get(value, key).is_some() { continue }
+                message.clear()
+                message.push_bytes("must have required property '")
+                message.push_bytes(key)
+                message.push('\'')
+                c.report(value, message)
+            }
+        },
+        ADDITIONAL => c.additional(schema, value, v),
+        PROPERTIES => {
+            let declared = children(c.schema, v)
+            for i in 0..declared.len() {
+                let sub = declared[declared.len() - 1 - i]
+                let .Some(member) = c.value.get(value, c.schema.key(sub)) else { continue }
+                c.frames.push(.Check { schema: sub, value: member })
+            }
+        },
+        _ => {},
+    }
+}
+
+fn Checker.limit(mut c: Checker, value: u32, keyword: u64, v: u32) {
+    let limit = Decimal.of(c.schema.text(v))
+    let order = compare(Decimal.of(c.value.text(value)), limit)
+    let (holds, sign): (bool, str) = match keyword {
+        MAXIMUM => (order <= 0, "<= "),
+        MINIMUM => (order >= 0, ">= "),
+        EXCLUSIVE_MAXIMUM => (order < 0, "< "),
+        _ => (order > 0, "> "),
+    }
+    if holds { return }
+    let message: Vec<u8> = b"must be "
+    message.push_bytes(sign)
+    limit.push(mut message)
+    c.report(value, message)
+}
+
+fn Checker.size(mut c: Checker, value: u32, keyword: u64, v: u32) {
+    let (count, noun): (u64, str) = match c.value.kind(value) {
+        .String => (code_points(c.value.text(value)), " characters"),
+        .Array => (c.value.count(value).to_u64(), " items"),
+        _ => (children(c.value, value).len(), " properties"),
+    }
+    let printed: Vec<u8> = []
+    Decimal.of(c.schema.text(v)).push(mut printed)
+    let limit = core.json.plain_uint(printed, std.u64.MAX) ?? std.u64.MAX
+    let most = keyword == MAX_LENGTH || keyword == MAX_ITEMS || keyword == MAX_PROPERTIES
+    if if most { count <= limit } else { count >= limit } { return }
+    let message: Vec<u8> = []
+    message.push_bytes(if most { "must NOT have more than " } else { "must NOT have fewer than " })
+    message.push_bytes(printed)
+    message.push_bytes(noun)
+    message.push_bytes(" (got ")
+    core.json.push_uint(mut message, count)
+    message.push(')')
+    c.report(value, message)
+}
+
+/// Applies `additionalProperties`, the schema `v`, to the members that `properties` does not declare.
+fn Checker.additional(mut c: Checker, schema: u32, value: u32, v: u32) {
+    let extra = children(c.value, value)
+    if c.schema.get(schema, "properties") is .Some(declared) {
+        extra.retain({ m => c.schema.get(declared, c.value.key(m)).is_none() })
+    }
+    if c.schema.kind(v) != .False {
+        for i in 0..extra.len() { c.frames.push(.Check { schema: v, value: extra[extra.len() - 1 - i] }) }
+        return
+    }
+    for m in extra {
+        let key = c.value.key(m)
+        let message: Vec<u8> = b"must NOT have additional properties ('"
+        push_cut(mut message, key, code_points(key) > 80, 80)
+        message.push_bytes("' is not allowed)")
+        c.report(value, message)
+    }
+}
+
+/// Counts whether the branch before held, then plans the next one, or ends the combination. `oneOf` stops
+/// at its second branch that holds and `anyOf` at its first, as ajv does, and a combination that holds
+/// drops the errors of its branches.
+fn Checker.branch(mut c: Checker, i: u64) {
+    if c.combos[i].next > 0 && c.count == c.combos[i].last { c.combos[i].passed += 1 }
+    c.combos[i].last = c.count
+    let one = c.combos[i].one
+    let passed = c.combos[i].passed
+    let value = c.combos[i].value
+    let next = c.combos[i].next
+    if passed < (if one { 2 } else { 1 }) && next < c.combos[i].branches.len() {
+        let schema = c.combos[i].branches[next]
+        c.combos[i].next = next + 1
+        c.frames.push(.Branch(i))
+        c.frames.push(.Check { schema, value })
+        return
+    }
+    if if one { passed == 1 } else { passed > 0 } {
+        c.count = c.combos[i].start
+        if c.ends.len() > c.count {
+            c.ends.truncate(c.count)
+            c.errors.truncate(if c.count == 0 { 0 } else { c.ends[c.count - 1] })
+        }
+        return
+    }
+    c.report(value, if one { "must match exactly one schema in oneOf" } else { "must match a schema in anyOf" })
+}
+
+/// Appends the allowed values as Claude Code does: as `JSON.stringify` writes them, cut at 300 characters
+/// when they are longer than 300 bytes.
+fn push_allowed(mut out: Vec<u8>, d: core.json.Doc, n: u32) {
+    let text: Vec<u8> = []
+    push_value(mut text, d, n)
+    push_cut(mut out, text, text.len() > 300, 300)
+}
+
+fn push_cut(mut out: Vec<u8>, s: [u8], cut: bool, most: u64) {
+    if !cut {
+        out.push_bytes(s)
+        return
+    }
+    push_prefix(mut out, s, most)
+    out.push_bytes("\u{2026}")
+}
+
+/// Appends a value as `JSON.stringify` writes it.
+fn push_value(mut out: Vec<u8>, d: core.json.Doc, n: u32) {
+    // What is still to write: a value after a mark and, in an object, its key, or a holder's end.
+    let stack: Vec<(Option<u32>, u8, bool)> = [(.Some(n), 0, false)]
+    while !stack.is_empty() {
+        let (next, mark, named) = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if mark != 0 { out.push(mark) }
+        let .Some(at) = next else { continue }
+        if named {
+            core.json.push_string(mut out, d.key(at))
+            out.push(':')
+        }
+        let holder_end: u8 = match d.kind(at) {
+            .Null => {
+                out.push_bytes("null")
+                continue
+            },
+            .True => {
+                out.push_bytes("true")
+                continue
+            },
+            .False => {
+                out.push_bytes("false")
+                continue
+            },
+            .Number => {
+                Decimal.of(d.text(at)).push(mut out)
+                continue
+            },
+            .String => {
+                core.json.push_string(mut out, d.text(at))
+                continue
+            },
+            .Array => ']',
+            .Object => '}',
+        }
+        out.push(if holder_end == ']' { '[' } else { '{' })
+        stack.push((.None, holder_end, false))
+        let held = children(d, at)
+        for i in 0..held.len() {
+            let comma: u8 = if i + 1 < held.len() { ',' } else { 0 }
+            stack.push((.Some(held[held.len() - 1 - i]), comma, holder_end == '}'))
+        }
+    }
+}
+
+/// Whether two values are equal as ajv compares them, with numbers by value.
+fn equal(a: core.json.Doc, x: u32, b: core.json.Doc, y: u32) -> bool {
+    let stack: Vec<(u32, u32)> = [(x, y)]
+    while !stack.is_empty() {
+        let (m, n) = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if a.kind(m) != b.kind(n) { return false }
+        match a.kind(m) {
+            .Null | .True | .False => {},
+            .Number => { if compare(Decimal.of(a.text(m)), Decimal.of(b.text(n))) != 0 { return false } },
+            .String => { if a.text(m) != b.text(n) { return false } },
+            .Array => {
+                let left = children(a, m)
+                let right = children(b, n)
+                if left.len() != right.len() { return false }
+                for i in 0..left.len() { stack.push((left[i], right[i])) }
+            },
+            .Object => {
+                let left = children(a, m)
+                if left.len() != children(b, n).len() { return false }
+                for l in left {
+                    let .Some(r) = b.get(n, a.key(l)) else { return false }
+                    stack.push((l, r))
+                }
+            },
+        }
+    }
+    true
+}

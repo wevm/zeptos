@@ -7,8 +7,6 @@ namespace tree
 const HEAD: u64 = 512
 const TURN_HEAD: u64 = 256
 
-fn contains(text: [u8], needle: [u8]) -> bool { std.bytes.find(text, 0, text.len(), needle) != text.len() }
-
 fn head_of(event: [u8], most: u64) -> [u8] { if event.len() > most { event[..most] } else { event } }
 
 /// Reads a run event of child `id`'s engine, or a final assistant message. Any other event changes
@@ -17,12 +15,12 @@ pub fn Table.on_run(mut t: Table, id: u32, event: [u8]) needs { Hooks } {
     t.on_turn(id, event)
     t.on_report(id, event)
     let head = head_of(event, HEAD)
-    let started = contains(head, "\"type\":\"run.started\"")
-    let failed = contains(head, "\"type\":\"run.failed\"")
-    if !started && !failed && !contains(head, "\"type\":\"run.completed\"") { return }
+    let started = core.text.contains(head, "\"type\":\"run.started\"")
+    let failed = core.text.contains(head, "\"type\":\"run.failed\"")
+    if !started && !failed && !core.text.contains(head, "\"type\":\"run.completed\"") { return }
     // A conversation's turn carries its request id from start to end (D-9).
-    let chat = contains(head, "\"request_id\":\"host-message-")
-        || (t.agents[id.to_u64()].conversation && contains(head, "\"request_id\":\"agent-task\""))
+    let chat = core.text.contains(head, "\"request_id\":\"host-message-")
+        || (t.agents[id.to_u64()].conversation && core.text.contains(head, "\"request_id\":\"agent-task\""))
     if started { t.begin(id, chat) } else { t.end(id, chat, failed, event) }
     t.resume_reports()
 }
@@ -185,7 +183,7 @@ pub fn Table.on_turn(mut t: Table, id: u32, event: [u8]) needs { Hooks } {
     if id == core.tree.ROOT { t.resume_reports() }
     let at = id.to_u64()
     let head = head_of(event, TURN_HEAD)
-    if contains(head, "\"type\":\"run.started\"") {
+    if core.text.contains(head, "\"type\":\"run.started\"") {
         let marker: str = "\"request_id\":\"$REPORT_PREFIX"
         let start = std.bytes.find(head, 0, head.len(), marker)
         if start != head.len() {
@@ -195,13 +193,13 @@ pub fn Table.on_turn(mut t: Table, id: u32, event: [u8]) needs { Hooks } {
         }
     }
     if t.agents[at].steered.is_empty() { return }
-    if contains(head, "\"type\":\"run.steered\"") {
+    if core.text.contains(head, "\"type\":\"run.steered\"") {
         let .Ok(request) = try read_steered(event) else { return }
         t.agents[at].steered.retain { key => !holds_completion(request, key.0, key.1) }
         return
     }
-    let failed = contains(head, "\"type\":\"run.failed\"")
-    if contains(head, "\"type\":\"run.completed\"") {
+    let failed = core.text.contains(head, "\"type\":\"run.failed\"")
+    if core.text.contains(head, "\"type\":\"run.completed\"") {
         t.agents[at].steered.clear()
         return
     }

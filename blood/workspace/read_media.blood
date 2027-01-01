@@ -1,0 +1,114 @@
+// Read of a file that is not text: an image, a PDF or a Jupyter notebook.
+namespace workspace
+
+const MAX_NOTEBOOK_BYTES: u64 = 16 << 20
+/// How to read part of a notebook, in Claude Code's words.
+const NOTEBOOK_HINT: str = "Use Bash with jq to read specific portions:\n  cat <notebook_path> | jq '.cells[:20]' # First 20 cells\n  cat <notebook_path> | jq '.cells[100:120]' # Cells 100-120\n  cat <notebook_path> | jq '.cells | length' # Count total cells\n  cat <notebook_path> | jq '.cells[] | select(.cell_type==\"code\") | .source' # All code sources"
+const PDF_HINT: str = "Use Bash to read parts of it as text, for example with `pdftotext -f 1 -l 5 FILE -`."
+
+/// The result for an image, a PDF or a notebook, or none for a text file. A name decides, and the first
+/// bytes of a file whose name says nothing.
+fn Workspace.media(mut w: Workspace, p: Input, real: [u8]) -> Option<Reply> needs { fs.Files } fails { Failed } {
+    let prefix: Vec<u8> = std.Vec.zeroed_u8(16)
+    let n = read_at(real, 0, mut prefix)?
+    prefix.truncate(n)
+    let extension = core.text.to_lower(paths.extension(paths.file_name(real) ?? "") ?? "")
+    if extension == b"ipynb" { return .Some(w.notebook(real)?) }
+    if extension == b"pdf" || std.bytes.starts_with(prefix, "%PDF-") { return .Some(read_pdf(real, p.has("pages"))?) }
+    let named = false
+    let names: [str; 5] = ["png", "jpg", "jpeg", "gif", "webp"]
+    for name in names { named = named || std.bytes.eq(extension, name) }
+    if !named && media.format_of(prefix) is .None { return .None }
+    .Some(read_image(real, prefix)?)
+}
+
+/// The first `most` bytes of a file.
+fn first_bytes(real: [u8], most: u64) -> Vec<u8> needs { fs.Files } fails { Failed } {
+    let .Some(stat) = stat_of(real) else { fail failed(["read: ", fs.Problem.NotFound.text()]) }
+    let bytes: Vec<u8> = std.Vec.zeroed_u8(std.num.min(stat.size, most))
+    let len: u64 = 0
+    while len < bytes.len() {
+        let n = read_at(real, len, mut bytes[len..])?
+        if n == 0 { break }
+        len += n
+    }
+    bytes.truncate(len)
+    bytes
+}
+
+fn read_image(real: [u8], head: [u8]) -> Reply needs { fs.Files } fails { Failed } {
+    if head.is_empty() { fail failed(["Image file is empty: ", real]) }
+    let .Some(format) = media.format_of(head) else {
+        fail failed([
+            "File has an image extension but its content is not a valid PNG/JPEG/GIF/WebP. Detected: ", media.detected(first_bytes(real, 64)?)
+            ". This usually means a download saved an error/login page instead of the image. Use `file \"", real
+            "\"` to confirm, or read it as text with Bash (e.g. `head -c 500`)."
+        ])
+    }
+    // Every header but a JPEG's with long metadata lies in the first bytes.
+    let bytes = first_bytes(real, media.MAX_IMAGE_BYTES + 1)?
+    let .Some(size) = media.size_of(format, bytes) else {
+        fail failed(["Unable to resize image \u{2014} image processing is unavailable and dimensions could not be read from the file header. Please convert the image to PNG, JPEG, GIF, or WebP."])
+    }
+    let large = bytes.len() > media.MAX_IMAGE_BYTES
+    if size.side() > media.MAX_SIDE || large {
+        let side = core.text.decimal(media.MAX_SIDE.to_u64())
+        fail failed([
+            "The image is ", core.text.decimal(size.width.to_u64()), "x", core.text.decimal(size.height.to_u64()), " pixels"
+            if large { " and too large a file" } else { "" }, ", and a read returns at most ", side, " pixels a side and "
+            core.text.size(media.MAX_IMAGE_BYTES), ". Make a smaller copy with Bash and read that, for example with `magick IN -resize ", side
+            "x", side, " OUT.jpg` or, on macOS, `sips -s format jpeg -Z ", side, " IN --out OUT.jpg`."
+        ])
+    }
+    let items = media.Items {}
+    items.image(format, bytes)
+    Reply { text: items.finish() }
+}
+
+fn read_pdf(real: [u8], has_pages: bool) -> Reply needs { fs.Files } fails { Failed } {
+    let bytes = first_bytes(real, media.MAX_PDF_BYTES + 1)?
+    if bytes.is_empty() { fail failed(["PDF file is empty: ", real]) }
+    if !std.bytes.starts_with(bytes, "%PDF-") { fail failed(["File is not a valid PDF (missing %PDF- header): ", real]) }
+    let longest = core.text.decimal(media.MAX_PAGES)
+    if has_pages {
+        fail failed(["zeptos reads a PDF whole and takes no pages. Leave out pages for a PDF of at most ", longest, " pages. ", PDF_HINT])
+    }
+    let pages = media.pages_of(bytes)
+    if pages is .Some(n) && n > media.MAX_PAGES {
+        fail failed(["The PDF has ", core.text.decimal(n), " pages, more than the ", longest, " a read returns. ", PDF_HINT])
+    }
+    let most = if pages is .None { media.MAX_UNCOUNTED_BYTES } else { media.MAX_PDF_BYTES }
+    if bytes.len() > most {
+        fail failed([
+            "The PDF is larger than the ", core.text.size(most), " a read returns"
+            if pages is .None { " when it does not name its page count" } else { "" }, ". ", PDF_HINT
+        ])
+    }
+    let items = media.Items {}
+    items.text(core.text.concat(["PDF file read: ", real, " (", core.text.size(bytes.len()), ")"]))
+    items.pdf(bytes)
+    Reply { text: items.finish() }
+}
+
+fn Workspace.notebook(mut w: Workspace, real: [u8]) -> Reply needs { fs.Files } fails { Failed } {
+    let modified = match stat_of(real) { .Some(s) => s.modified, .None => 0 }
+    let bytes = first_bytes(real, MAX_NOTEBOOK_BYTES + 1)?
+    if bytes.len() > MAX_NOTEBOOK_BYTES {
+        fail failed(["Notebook file is larger than ", core.text.size(MAX_NOTEBOOK_BYTES), ". ", NOTEBOOK_HINT])
+    }
+    let text = (media.notebook(bytes) catch { e => fail failed([e.text]) }) ?? b""
+    if text.len() > MAX_READ_BYTES {
+        fail failed([
+            "Notebook content (", core.text.size(text.len()), ") exceeds maximum allowed size (", core.text.size(MAX_READ_BYTES), "). ", NOTEBOOK_HINT
+        ])
+    }
+    let tokens = (text.len() + BYTES_PER_TOKEN - 1) / BYTES_PER_TOKEN
+    if tokens > MAX_READ_TOKENS {
+        fail failed([
+            "File content (", core.text.decimal(tokens), " tokens) exceeds maximum allowed tokens (", core.text.decimal(MAX_READ_TOKENS), "). ", NOTEBOOK_HINT
+        ])
+    }
+    // The result leaves out the JSON around the cells, so an Edit still names the file unread.
+    w.remember(real, modified, .Whole(digest(bytes)))
+    Reply { text: if text.is_empty() { b"(Read completed with no output)" } else { text } }
+}
