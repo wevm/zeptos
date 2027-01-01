@@ -379,6 +379,11 @@ fn Engine.trim_summary(mut e: Engine, from: u32) {
     assert from > s.from && from < s.cut
     s.from = from
     e.comp.running = .Some(s)
+    // A turn that no request can name fails the run before the next attempt, as in `start_summary`.
+    if e.on(.Generic) && (try e.write_ask(s)).is_err() {
+        e.fail(UNREADABLE_HISTORY)
+        return
+    }
     e.summarize_by_prompt()
 }
 

@@ -57,10 +57,7 @@ fn read_offers(c: Command, list: u32) -> Vec<Offer> fails { Error } {
     let next = c.doc.first(list)
     while next is .Some(at) {
         next = c.doc.next(list, at)
-        let schema = match c.doc.get(at, b"input_schema") {
-            .Some(s) => s,
-            .None => fail Error.InvalidCommand,
-        }
+        let .Some(schema) = only_member(c.doc, at, "input_schema")? else { fail Error.InvalidCommand }
         if c.doc.kind(schema) != .Object { fail Error.InvalidCommand }
         let .Some(effect) = effect_of((entry_option(c.doc, at, "effect")? ?? "external")) else { fail Error.InvalidCommand }
         out.push(Offer {
@@ -240,8 +237,9 @@ fn HostTools.listing(h: HostTools, o: Offer) -> Listed fails { Error } {
         out.push_bytes("\\n\\n")
         core.json.push_escaped(mut out, declaration)
     } else {
-        for part in [o.description[..], instructions[..], declaration[..]] {
-            if !out.is_empty() { out.push_bytes(r"\n\n") }
+        core.json.push_escaped(mut out, o.description)
+        for part in [instructions[..], declaration[..]] {
+            out.push_bytes(r"\n\n")
             core.json.push_escaped(mut out, part)
         }
     }
@@ -343,7 +341,6 @@ fn provider_field(c: Command, list: u32) -> Field fails { Error } {
         ids.push(id.to_vec())
         let models: u32 = 0
         if c.doc.get(at, b"models") is .Some(m) {
-            if c.doc.kind(m) != .Array || !holds_each(c.doc, m, .String) { fail Error.InvalidCommand }
             models = c.doc.count(m)
             let model = c.doc.first(m)
             while model is .Some(one) && models <= LISTED_MODELS {

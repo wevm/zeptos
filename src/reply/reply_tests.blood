@@ -76,3 +76,17 @@ test "a warm reply takes tokens without the heap" {
         assert r.text(r.calls[0].input) == b"{\"a\":1}"
     }
 }
+
+test "an input that a damaged record ends past its closing quote keeps the quote" {
+    let r = Reply.new(1000, 1000, 4)
+    r.content.push_bytes("{\\\"a\\\":\\u0007}\",\"x\\q")
+    let len = r.content.len().to_u32()
+    for (end, want) in [(len - 6, "{\"a\":\x07}"), (len - 5, "{\"a\":\x07}\""), (len - 2, "{\"a\":\x07}\",\"x")] {
+        r.calls = [Call { input: core.text.Range { start: 0, end } }]
+        let out: Vec<u8> = []
+        try r.push_input(mut out, 0)
+        assert out == std.bytes.of_str(want)
+    }
+    r.calls = [Call { input: core.text.Range { start: 0, end: len } }]
+    assert (try r.push_input(mut [], 0)).is_err()
+}

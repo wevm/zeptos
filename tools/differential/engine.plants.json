@@ -3,7 +3,7 @@
     "id": "seed_ignored",
     "breaks": "sessions retry a 429 at spread times (F11)",
     "table": "specs/003-retry/dst/retry.mutations.json",
-    "file": "blood/engine/settings.blood",
+    "file": "src/engine/settings.blood",
     "find": "if c.uint(\"retry_seed\") is .Some(n) { e.set.retry_seed = n.to_u32() }\n",
     "replace": "",
     "check": [
@@ -15,7 +15,7 @@
     "id": "codex_header_dropped",
     "breaks": "the Responses lane obeys x-should-retry (R11)",
     "table": "specs/003-retry/dst/retry.mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": ".ResponsesHttp(http),\n        .Generic",
     "replace": ".ResponsesHttp(core.retry.Http { status: http.status, body: http.body, should_retry: .None, retry_after_ms: http.retry_after_ms, retry_after: http.retry_after }),\n        .Generic",
     "check": [
@@ -27,7 +27,7 @@
     "id": "codex_body_dropped",
     "breaks": "a used-up quota ends a Responses call (R11)",
     "table": "specs/003-retry/dst/retry.mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": ".ResponsesHttp(http),\n        .Generic",
     "replace": ".ResponsesHttp(core.retry.Http { status: http.status, body: b\"\", should_retry: http.should_retry, retry_after_ms: http.retry_after_ms, retry_after: http.retry_after }),\n        .Generic",
     "check": [
@@ -39,7 +39,7 @@
     "id": "chat_body_dropped",
     "breaks": "a used-up quota ends a Chat Completions call (R11)",
     "table": "specs/003-retry/dst/retry.mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": "=> .ChatHttp(http),",
     "replace": "=> .ChatHttp(core.retry.Http { status: http.status, body: b\"\", should_retry: http.should_retry, retry_after_ms: http.retry_after_ms, retry_after: http.retry_after }),",
     "check": [
@@ -51,7 +51,7 @@
     "id": "late_body_stalls",
     "breaks": "R12",
     "table": "specs/003-retry/tla/mutations.json",
-    "file": "blood/engine/stream.blood",
+    "file": "src/engine/stream.blood",
     "find": "if e.run.http_status / 100 != 2 {\n        if status == 0 &&",
     "replace": "if e.run.http_status / 100 != 2 && status != 2 {\n        if status == 0 &&",
     "check": [
@@ -63,7 +63,7 @@
     "id": "unrun_calls_unanswered",
     "breaks": "C20",
     "table": "specs/005-compaction/tla/mutations.json",
-    "file": "blood/engine/turn.blood",
+    "file": "src/engine/turn.blood",
     "find": "    if count > 0 && reason != .ToolCalls { e.answer_unrun() }\n",
     "replace": "",
     "check": [
@@ -75,7 +75,7 @@
     "id": "replayed_fallback_commits",
     "breaks": "C19",
     "table": "specs/005-compaction/tla/mutations.json",
-    "file": "blood/engine/compact.blood",
+    "file": "src/engine/compact.blood",
     "find": "    if logged == .Compact { e.comp.state.provider = e.logged_server() }\n",
     "replace": "",
     "check": [
@@ -87,7 +87,7 @@
     "id": "logged_switch_forgotten",
     "breaks": "C18",
     "table": "specs/005-compaction/tla/mutations.json",
-    "file": "blood/engine/compact.blood",
+    "file": "src/engine/compact.blood",
     "find": "let foreign = e.head_foreign() || logged",
     "replace": "let foreign = e.head_foreign() || (logged && false)",
     "check": [
@@ -99,7 +99,7 @@
     "id": "next_turn_early",
     "breaks": "J15",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": "if !journaled || (unrecorded && !waited) {",
     "replace": "if true || !journaled || (unrecorded && !waited) {",
     "check": [
@@ -111,7 +111,7 @@
     "id": "forget_queued",
     "breaks": "J16",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/restore.blood",
+    "file": "src/engine/restore.blood",
     "find": "if request.state != .Queued { continue }",
     "replace": "if request.state != .Queued || true { continue }",
     "check": [
@@ -123,7 +123,7 @@
     "id": "replay_blocked",
     "breaks": "J16",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": "&& (unrecorded || e.log.state.made == 0)\n",
     "replace": "&& (unrecorded || e.log.state.made == 0) && false\n",
     "check": [
@@ -135,7 +135,7 @@
     "id": "thaw_reruns_stored",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if e.log.records.is_empty() { return .None }\n    // A call",
     "replace": "if e.log.records.len() != 1 << 60 { return .None }\n    // A call",
     "check": [
@@ -147,7 +147,7 @@
     "id": "thaw_cut_call_returns",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "let _ = e.answer_nested(r.op, 1, CRASH)",
     "replace": "let _ = e.answer_nested(r.op, 0, CRASH)",
     "check": [
@@ -159,7 +159,7 @@
     "id": "no_thaw",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if bytes == 0 { continue }",
     "replace": "if bytes == 0 || r.step != 1 << 30 { continue }",
     "check": [
@@ -171,7 +171,7 @@
     "id": "no_replay",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if from.snapshot.is_empty() && start.is_empty() { return }",
     "replace": "if from.snapshot.is_empty() { return }",
     "check": [
@@ -183,7 +183,7 @@
     "id": "thaw_taken_cell",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if e.cells.thaws.is_empty() || !e.is_cell_call(index)",
     "replace": "if e.cells.thaws.len() != 1 << 60 || !e.is_cell_call(index)",
     "check": [
@@ -195,7 +195,7 @@
     "id": "thaw_replay_order",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/command.blood",
+    "file": "src/engine/command.blood",
     "find": "let at = e.next_replay()",
     "replace": "let at: u64 = 0",
     "check": [
@@ -207,7 +207,7 @@
     "id": "thaw_before_step",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if t.step >= e.log.state.step { waiting",
     "replace": "if t.step > 1 << 30 { waiting",
     "check": [
@@ -219,7 +219,7 @@
     "id": "thaw_skips_post_hook",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/nest.blood",
+    "file": "src/engine/nest.blood",
     "find": "if status != 0 || !e.hooked(.PostToolUse) {",
     "replace": "if status != 0 || !e.hooked(.PostToolUse) || e.hooks.nests[index].logged {",
     "check": [
@@ -231,7 +231,7 @@
     "id": "thaw_status_in_output",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if first.starts_with(RUNNING) { return true }",
     "replace": "if first.starts_with(RUNNING) || core.text.contains(result, RUNNING) { return true }",
     "check": [
@@ -243,7 +243,7 @@
     "id": "thaw_drops_output",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if e.output_read(t) { [] }",
     "replace": "if t.cell != 0 { [] }",
     "check": [
@@ -255,7 +255,7 @@
     "id": "thaw_hook_stale_input",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/nest.blood",
+    "file": "src/engine/nest.blood",
     "find": "let stored = intent_payload(e.log.payloads[at.to_u64()]).to_vec()",
     "replace": "let stored = payload.to_vec()",
     "check": [
@@ -267,7 +267,7 @@
     "id": "reopen_reuses_cell_id",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/restore.blood",
+    "file": "src/engine/restore.blood",
     "find": "for segment in e.history { e.cells.number_after(top_cell(segment)) }",
     "replace": "if e.history.is_empty() { e.cells.number_after(1) }",
     "check": [
@@ -279,7 +279,7 @@
     "id": "cell_id_overflows",
     "breaks": "J10",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if n > 2_147_483_647 { return .None }",
     "replace": "if n > 4_294_967_295 { return .None }",
     "check": [
@@ -291,7 +291,7 @@
     "id": "rebuild_context",
     "breaks": "J18",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/replay.blood",
+    "file": "src/engine/replay.blood",
     "find": "if record.tag != .Intent || !record.kind.is_call() { return }\n    let mark",
     "replace": "if record.tag != .Intent || !record.kind.is_call() || record.step > 0 { return }\n    let mark",
     "check": [
@@ -303,7 +303,7 @@
     "id": "nested_unstored",
     "breaks": "J19",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/nest.blood",
+    "file": "src/engine/nest.blood",
     "find": "let _ = e.append(move frame, .Nested { op, ok: status == 0, text: bytes.to_vec() })\n    e.begin_nests()\n",
     "replace": "let _ = e.append(move frame, .Turn)\n    e.begin_nests()\n    let _ = e.answer_nested(op, if status == 0 { 0 } else { 1 }, bytes)\n",
     "check": [
@@ -315,7 +315,7 @@
     "id": "steer_again",
     "breaks": "J20",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/restore.blood",
+    "file": "src/engine/restore.blood",
     "find": " || (record.tag == .Intent && record.kind == .Model && record.step != 0) {",
     "replace": " {",
     "check": [
@@ -327,7 +327,7 @@
     "id": "steer_before_summary_lost",
     "breaks": "J20",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/restore.blood",
+    "file": "src/engine/restore.blood",
     "find": "record.tag == .Intent && record.kind == .Model && record.step != 0",
     "replace": "record.tag == .Intent && record.kind.is_call() && record.step != 0",
     "check": [
@@ -339,7 +339,7 @@
     "id": "steer_before_mark",
     "breaks": "J18",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/compact.blood",
+    "file": "src/engine/compact.blood",
     "find": "    e.read_steers(held)\n",
     "replace": "    e.read_steers(held)\n    e.log.mark = e.history.len()\n",
     "check": [
@@ -351,7 +351,7 @@
     "id": "start_as_resume",
     "breaks": "J22",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "if e.prompts > 0 { \"\\\"source",
     "replace": "if e.log.bytes > 0 { \"\\\"source",
     "check": [
@@ -363,7 +363,7 @@
     "id": "cut_output_lost",
     "breaks": "J4",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/replay.blood",
+    "file": "src/engine/replay.blood",
     "find": "if e.is_output_tool(e.reply.tool_name(index)) {\n        e.answer_cut",
     "replace": "if e.is_output_tool(e.reply.tool_name(index)) && e.log.records.is_empty() {\n        e.answer_cut",
     "check": [
@@ -375,7 +375,7 @@
     "id": "no_report",
     "breaks": "J17",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/queue.blood",
+    "file": "src/engine/queue.blood",
     "find": "&& end.known == known {",
     "replace": "&& end.known == known && end.calls == 4_294_967_295 {",
     "check": [
@@ -387,7 +387,7 @@
     "id": "blocked_as_cancelled",
     "breaks": "J17",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/store.blood",
+    "file": "src/engine/store.blood",
     "find": "let failure: [u8] = match end {\n        .Failed { message, .. } => message,\n        _ => b\"\",\n    }\n",
     "replace": "let failure: [u8] = b\"\"\n",
     "check": [
@@ -399,7 +399,7 @@
     "id": "forget_failure",
     "breaks": "J17",
     "table": "specs/006-journal/tla/mutations.json",
-    "file": "blood/engine/store.blood",
+    "file": "src/engine/store.blood",
     "find": ".Some(end) => Failure.of(end).code(),",
     "replace": ".Some(_) => 0,",
     "check": [
@@ -411,7 +411,7 @@
     "id": "resend_thawed",
     "breaks": "G1",
     "table": "specs/012-delegate/tla/mutations.json",
-    "file": "blood/engine/nest.blood",
+    "file": "src/engine/nest.blood",
     "find": "    if e.journaling() {\n        match try e.stored_nest",
     "replace": "    if e.journaling() && false {\n        match try e.stored_nest",
     "check": [
@@ -423,7 +423,7 @@
     "id": "unknown_as_success",
     "breaks": "G2",
     "table": "specs/012-delegate/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "let _ = e.answer_nested(r.op, 1, CRASH)",
     "replace": "let _ = e.answer_nested(r.op, 0, CRASH)",
     "check": [
@@ -435,7 +435,7 @@
     "id": "compare_base",
     "breaks": "G5",
     "table": "specs/012-delegate/tla/mutations.json",
-    "file": "blood/engine/thaw.blood",
+    "file": "src/engine/thaw.blood",
     "find": "if without_base(original) != without_base(now.input()) ||",
     "replace": "if original != now.input() ||",
     "check": [
@@ -447,7 +447,7 @@
     "id": "run_a_cut_call",
     "breaks": "V4",
     "table": "specs/014-providers/tla/mutations.json",
-    "file": "blood/engine/stream.blood",
+    "file": "src/engine/stream.blood",
     "find": "if e.on(.Generic) && stream.chat.is_finished() { e.on_event(mut stream, b\"[DONE]\") }",
     "replace": "if e.on(.Generic) {\n            // A chunk with a finish reason stands for the one that the cut took.\n            if !stream.chat.is_finished() { e.on_event(mut stream, b\"{\\\"choices\\\":[{\\\"index\\\":0,\\\"delta\\\":{},\\\"finish_reason\\\":\\\"tool_calls\\\"}]}\") }\n            e.on_event(mut stream, b\"[DONE]\")\n        }",
     "check": [
@@ -459,7 +459,7 @@
     "id": "session_every_turn",
     "breaks": "K1",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "if !e.hooks.session_started && e.hooked(.SessionStart) {\n        e.send",
     "replace": "if e.hooked(.SessionStart) {\n        e.send",
     "check": [
@@ -471,7 +471,7 @@
     "id": "session_hook_lost",
     "breaks": "K1",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "if !e.hooks.session_started && e.hooked(.SessionStart) {\n        e.send",
     "replace": "if !e.hooks.session_started && e.hooked(.SessionStart) {\n        e.hooks.session_started = true\n        e.send",
     "check": [
@@ -483,7 +483,7 @@
     "id": "session_context_again",
     "breaks": "K10",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "        if e.holds_session_text(part) { continue }\n",
     "replace": "",
     "check": [
@@ -495,7 +495,7 @@
     "id": "blocked_prompt_sent",
     "breaks": "K2",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "if outcome.decision == .Deny {\n                // Claude",
     "replace": "if outcome.decision == .Ask {\n                // Claude",
     "check": [
@@ -507,7 +507,7 @@
     "id": "prompt_hook_skipped",
     "breaks": "K2",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "else if e.hooked(.UserPromptSubmit) { e.send",
     "replace": "else if e.hooked(.UserPromptSubmit) && e.prompts > 0 { e.send",
     "check": [
@@ -519,7 +519,7 @@
     "id": "steer_hook_skipped",
     "breaks": "K2",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/queue.blood",
+    "file": "src/engine/queue.blood",
     "find": "if steers.is_empty() || !e.hooked(.UserPromptSubmit) {",
     "replace": "if steers.len() < 99 {",
     "check": [
@@ -531,7 +531,7 @@
     "id": "steer_block_silent",
     "breaks": "K2",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/queue.blood",
+    "file": "src/engine/queue.blood",
     "find": "        e.out.event(e.run.id, .InputBlocked { steer: e.requests[at].id, reason: outcome.reason })\n",
     "replace": "",
     "check": [
@@ -543,7 +543,7 @@
     "id": "steer_context_lost",
     "breaks": "K2",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "if r.context.is_empty() { return }",
     "replace": "if r.context.len() < 1 << 60 { return }",
     "check": [
@@ -555,7 +555,7 @@
     "id": "ask_runs_in_bypass",
     "breaks": "K3",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": ".Ask => if e.set.ask { e.dispatch(index, .Permit) } else { e.deny_call(index, if outcome.reason.is_empty() { DENIED } else { outcome.reason[..] }) },",
     "replace": ".Ask => e.permit(index, true),",
     "check": [
@@ -567,7 +567,7 @@
     "id": "waiting_call_unasked",
     "breaks": "K3",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/tools.blood",
+    "file": "src/engine/tools.blood",
     "find": "e.hooks.calls[i].permit || e.pre_hooked(i)",
     "replace": "e.hooks.calls[i].permit || (e.batch.calls[i].gated && e.pre_hooked(i))",
     "check": [
@@ -579,7 +579,7 @@
     "id": "stop_fixed_at_start",
     "breaks": "K6",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/turn.blood",
+    "file": "src/engine/turn.blood",
     "find": ".Start { schema, stop: true }",
     "replace": ".Start { schema, stop: e.hooked(.Stop) }",
     "check": [
@@ -591,7 +591,7 @@
     "id": "verdict_asked_again",
     "breaks": "K4",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "e.hooks.calls[index].logged = logged\n    if logged.is_some() { return }\n",
     "replace": "e.hooks.calls[index].logged = .None\n    if logged.is_some() && false { return }\n",
     "check": [
@@ -603,7 +603,7 @@
     "id": "resume_forgets_denial",
     "breaks": "K4",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "if e.intent_of(later) is .Some(at) { return .Some(.Denied { at: .Some(at) }) }",
     "replace": "if e.intent_of(later).is_some() { return .None }",
     "check": [
@@ -615,7 +615,7 @@
     "id": "post_after_error",
     "breaks": "K5",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "if ok && e.hooked(.PostToolUse)",
     "replace": "if e.hooked(.PostToolUse)",
     "check": [
@@ -627,7 +627,7 @@
     "id": "stop_blocks_once",
     "breaks": "K6",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "blocked: outcome.decision == .Deny })",
     "replace": "blocked: outcome.decision == .Deny && e.run.turn.continues == 0 })",
     "check": [
@@ -639,7 +639,7 @@
     "id": "failed_hook_denies",
     "breaks": "K7",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "let outcome = outcome_of(event, status, bytes)\n    match event {",
     "replace": "let outcome = if status == 0 { outcome_of(event, status, bytes) } else { core.hooks.Outcome { decision: .Deny } }\n    if bytes == b\"[null]\" || bytes == b\"[]\" { return e.fail(b\"a hook failed\") }\n    match event {",
     "check": [
@@ -651,7 +651,7 @@
     "id": "cancel_waits_for_hook",
     "breaks": "K8",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": "if e.phase == .Closing { return }\n    // J12",
     "replace": "if e.phase == .Closing || e.phase == .Hooking { return }\n    // J12",
     "check": [
@@ -663,7 +663,7 @@
     "id": "hook_cancel_unsent",
     "breaks": "K8",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": ".Holding | .Retrying | .Hooking | .Selecting => e.out.cancel(e.run.waiting),\n        .Idle",
     "replace": ".Holding | .Retrying | .Selecting => e.out.cancel(e.run.waiting),\n        .Hooking | .Idle",
     "check": [
@@ -675,7 +675,7 @@
     "id": "lost_stop_answer",
     "breaks": "K9",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/hooks.blood",
+    "file": "src/engine/hooks.blood",
     "find": "        .Stop => {\n            let plan",
     "replace": "        .Stop => {\n            if status != 0 || bytes == b\"[null]\" || bytes == b\"[]\" { return }\n            let plan",
     "check": [
@@ -687,7 +687,7 @@
     "id": "post_asked_again",
     "breaks": "K4",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "(e.log.state.cancelling || e.later_call())",
     "replace": "e.log.state.cancelling",
     "check": [
@@ -699,7 +699,7 @@
     "id": "held_result_lost",
     "breaks": "K8",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "e.reply.calls[i].is_error = !ok\n                continue\n",
     "replace": "e.reply.calls[i].is_error = !ok\n",
     "check": [
@@ -711,7 +711,7 @@
     "id": "nested_ask_runs",
     "breaks": "K3",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/nest.blood",
+    "file": "src/engine/nest.blood",
     "find": "e.end_nest(index, 1, if outcome.reason.is_empty() { DENIED } else { outcome.reason[..] })",
     "replace": "e.run_hooked(index, .None)",
     "check": [
@@ -723,7 +723,7 @@
     "id": "nested_permit_ignored",
     "breaks": "K3",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/nest.blood",
+    "file": "src/engine/nest.blood",
     "find": "if status == 0 { e.run_hooked(index, .None) }",
     "replace": "if status != 9 { e.run_hooked(index, .None) }",
     "check": [
@@ -735,7 +735,7 @@
     "id": "cancelled_replay_ends",
     "breaks": "K8",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/fail.blood",
+    "file": "src/engine/fail.blood",
     "find": "if e.phase != .Selecting && e.log_goes_on(false) {\n            e.cancel_replay()\n            return\n        }\n",
     "replace": "",
     "check": [
@@ -747,7 +747,7 @@
     "id": "verdict_of_earlier_reply",
     "breaks": "K4",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "r.kind.is_call() || r.step < e.log.state.step { continue }",
     "replace": "r.kind.is_call() { continue }",
     "check": [
@@ -759,7 +759,7 @@
     "id": "context_not_stored",
     "breaks": "K4",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "let parts = stored_parts(stored).to_vec()",
     "replace": "let parts: Vec<u8> = []",
     "check": [
@@ -771,7 +771,7 @@
     "id": "nested_texts_not_stored",
     "breaks": "K4",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/cells.blood",
+    "file": "src/engine/cells.blood",
     "find": "            frame.push_bytes(e.hooks.nest_parts)\n",
     "replace": "",
     "check": [
@@ -783,7 +783,7 @@
     "id": "denial_not_stored",
     "breaks": "K11",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "let denials = e.unstored_denial(index)",
     "replace": "let denials = false",
     "check": [
@@ -795,7 +795,7 @@
     "id": "denial_context_lost",
     "breaks": "K11",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "push_blob(mut frame, e.hooks.calls[i].parts)",
     "replace": "push_blob(mut frame, b\"\")",
     "check": [
@@ -807,7 +807,7 @@
     "id": "denial_lost_at_cancel",
     "breaks": "K11",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/store.blood",
+    "file": "src/engine/store.blood",
     "find": "if due && e.unstored_denial(n) {",
     "replace": "if due && e.phase != .Tools && e.unstored_denial(n) {",
     "check": [
@@ -819,7 +819,7 @@
     "id": "denial_lost_at_hold",
     "breaks": "K11",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/store.blood",
+    "file": "src/engine/store.blood",
     "find": "let due = e.phase == .Tools || e.phase == .Holding || e.phase == .Hooking",
     "replace": "let due = e.phase == .Tools",
     "check": [
@@ -831,7 +831,7 @@
     "id": "cancel_loses_nested_texts",
     "breaks": "K12",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "    e.join_part(mut parts, e.hooks.nest_parts)\n",
     "replace": "    if plan is .Send(_) || plan is .Hold { e.join_part(mut parts, e.hooks.nest_parts) }\n",
     "check": [
@@ -843,7 +843,7 @@
     "id": "cancel_loses_texts",
     "breaks": "K12",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "let goes_on = plan is .Send(_) || plan is .Hold\n",
     "replace": "let goes_on = plan is .Send(_) || plan is .Hold\n    if !goes_on { return }\n",
     "check": [
@@ -855,7 +855,7 @@
     "id": "cut_call_keeps_texts",
     "breaks": "K12",
     "table": "specs/015-hooks/tla/mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "            e.hooks.calls[i].parts.clear()\n",
     "replace": "",
     "check": [
@@ -867,7 +867,7 @@
     "id": "unrun_call_unanswered",
     "breaks": "a call that a cut reply never ran has a result in history",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/turn.blood",
+    "file": "src/engine/turn.blood",
     "find": "    if count > 0 && reason != .ToolCalls { e.answer_unrun() }\n",
     "replace": "",
     "check": [
@@ -879,7 +879,7 @@
     "id": "malformed_arguments_sent",
     "breaks": "no host gets arguments that are not JSON",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/calls.blood",
+    "file": "src/engine/calls.blood",
     "find": "malformed = !core.json.valid(input)",
     "replace": "malformed = false && !core.json.valid(input)",
     "check": [
@@ -891,7 +891,7 @@
     "id": "malformed_input_runs",
     "breaks": "no call runs with another input than the model wrote",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/stream.blood",
+    "file": "src/engine/stream.blood",
     "find": "if reason == .ToolCalls && e.reply.calls.any",
     "replace": "if false && e.reply.calls.any",
     "check": [
@@ -903,7 +903,7 @@
     "id": "retry_keeps_partial_reply",
     "breaks": "a retried reply holds nothing of the cut one (S2)",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/send.blood",
+    "file": "src/engine/send.blood",
     "find": "    e.reply.reset(e.harness().protocol(), e.chat_tag())\n",
     "replace": "    if e.run.attempt.attempt <= 1 { e.reply.reset(e.harness().protocol(), e.chat_tag()) }\n",
     "check": [
@@ -915,7 +915,7 @@
     "id": "retry_keeps_partial_frame",
     "breaks": "a retried stream starts with an empty frame buffer (S2)",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/send.blood",
+    "file": "src/engine/send.blood",
     "find": "    e.stream.reset()\n",
     "replace": "    if e.run.attempt.attempt <= 1 { e.stream.framer.reset() }\n    e.stream.messages.reset()\n    e.stream.responses.reset()\n    e.stream.chat.reset()\n    e.stream.interactions.reset()\n",
     "check": [
@@ -927,7 +927,7 @@
     "id": "cut_completes",
     "breaks": "a stream without its last event is retried, not taken (S2)",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/stream.blood",
+    "file": "src/engine/stream.blood",
     "find": "    if bytes.is_empty() {\n        // Some",
     "replace": "    if bytes.is_empty() && !e.reply.is_empty() {\n        e.on_finished(stream, if e.reply.calls.is_empty() { .Stop } else { .ToolCalls }, b\"end\", core.protocol.Usage {})\n    } else if bytes.is_empty() {\n        // Some",
     "check": [
@@ -939,7 +939,7 @@
     "id": "shared_id_kept",
     "breaks": "no two calls of history share an id",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/stream.blood",
+    "file": "src/engine/stream.blood",
     "find": "!= e.reply.text(e.reply.calls[j].id) { continue }",
     "replace": "!= e.reply.text(e.reply.calls[j].id) || i < e.reply.calls.len() { continue }",
     "check": [
@@ -951,7 +951,7 @@
     "id": "frame_never_grows",
     "breaks": "an event larger than the opening buffer reaches the reducer (S3)",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/send.blood",
+    "file": "src/engine/send.blood",
     "find": "    e.stream.reset()\n",
     "replace": "    e.stream.reset()\n    e.stream.framer = core.sse.Framer.new(e.limits.event_bytes.to_u64())\n",
     "check": [
@@ -963,7 +963,7 @@
     "id": "scratch_never_grows",
     "breaks": "the strings of a large event decode (S3)",
     "table": "specs/018-streams/dst/engine.mutations.json",
-    "file": "blood/engine/stream.blood",
+    "file": "src/engine/stream.blood",
     "find": "            .Ok(.Some(event)) => e.on_event(mut stream, event.data),\n",
     "replace": "            .Ok(.Some(event)) => if event.data.len() > e.limits.scratch_bytes.to_u64() {\n                e.bad_stream(\"TooLarge\")\n            } else {\n                e.on_event(mut stream, event.data)\n            },\n",
     "check": [
