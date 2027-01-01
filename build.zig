@@ -504,6 +504,30 @@ pub fn build(b: *std.Build) void {
         check.dependOn(&t.step);
     }
 
+    // The engine's tests that left src/engine.zig, on the Zig engine, or on Blood's when `-Dlibrary` names a library of
+    // tests/engine/library.sh. That one also serves the Chat Completions reducer.
+    const moved_step = b.step("engine-tests", "Run the engine's tests from src/engine.zig on either engine");
+    const moved_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/engine/engine.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine } },
+    }) });
+    for ([_][]const u8{ "anthropic_hello.sse", "claude_cell.json", "codex_cell.json", "codex_exec_echo.json", "codex_ping.json" }) |name| {
+        const path = b.fmt("core/fixtures/{s}", .{name});
+        moved_tests.root_module.addAnonymousImport(path, .{ .root_source_file = b.path(b.fmt("src/{s}", .{path})) });
+    }
+    const moved_run = b.addRunArtifact(moved_tests);
+    moved_run.setCwd(b.path("."));
+    moved_step.dependOn(&moved_run.step);
+    if (library) |path| {
+        const blood_chat = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("tests/engine/chat.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+        blood_chat.root_module.addObjectFile(.{ .cwd_relative = path });
+        const blood_chat_run = b.addRunArtifact(blood_chat);
+        blood_chat_run.setCwd(b.path("."));
+        moved_step.dependOn(&blood_chat_run.step);
+    }
+
     // Tidy: layering, banned APIs, formatting.
     const tidy_exe = devTool(b, "tidy", "tools/tidy.zig", &.{});
     const tidy_run = parallel(b.addRunArtifact(tidy_exe));

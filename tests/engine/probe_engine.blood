@@ -1,0 +1,20 @@
+// The Blood half of tests/engine/probe_engine.c, which tests/engine/library.sh adds to `blood/capi` in a copy of the tree.
+namespace capi
+
+@export("zeptos_blood_engine_internals")
+pub fn engine_internals(raw: u64, reply: u64) -> u32 needs { Shim } {
+    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return 0 }
+    let out: Vec<u8> = []
+    e.push_internals(mut out)
+    std.hot.box_restore(move lease, move e)
+    Shim.give(reply, out)
+}
+
+/// The status of an engine that opens with these limits, which `zeptos_open` hides behind NULL.
+@export("zeptos_blood_engine_refusal")
+pub fn engine_refusal(queue: u32, model_calls: u32) -> i32 {
+    match try engine.Engine.open(engine.Limits { queue, model_calls }) {
+        .Ok(_) => 0,
+        .Err(refused) => status_of(refused),
+    }
+}
