@@ -1,0 +1,50 @@
+[
+  {
+    "name": "repeated-key",
+    "file": "blood/schema/schema.blood",
+    "find": "out.push(d.get(n, d.key(m)) ?? m)",
+    "replace": "out.push(m)"
+  },
+  {
+    "name": "pointer-escape",
+    "file": "blood/schema/schema.blood",
+    "find": "if part[i + 1] == '0' { '~' } else { '/' }",
+    "replace": "if part[i + 1] == '0' { '/' } else { '~' }"
+  },
+  {
+    "name": "reference-from-document",
+    "file": "blood/schema/schema.blood",
+    "find": "    let at = root\n",
+    "replace": "    let at = core.json.ROOT\n"
+  },
+  {
+    "name": "one-more-level",
+    "file": "blood/schema/schema.blood",
+    "find": "ends.len() > MAX_DEPTH",
+    "replace": "ends.len() > MAX_DEPTH + 1"
+  },
+  {
+    "name": "bytes-for-characters",
+    "file": "blood/schema/validate.blood",
+    "find": ".String => (code_points(c.value.text(value)), \" characters\")",
+    "replace": ".String => (c.value.text(value).len(), \" characters\")"
+  },
+  {
+    "name": "branch-errors-stay",
+    "file": "blood/schema/validate.blood",
+    "find": "        c.count = c.combos[i].start\n",
+    "replace": "        c.count = c.combos[i].last\n"
+  },
+  {
+    "name": "digits-by-length",
+    "file": "blood/schema/decimal.blood",
+    "find": "    if x != y { return if x < y { -1 } else { 1 } }\n",
+    "replace": "    if a.digits.len() != b.digits.len() { return if a.digits.len() < b.digits.len() { -1 } else { 1 } }\n"
+  },
+  {
+    "name": "first-exponent",
+    "file": "blood/schema/decimal.blood",
+    "find": "if n > 0 && n <= 21",
+    "replace": "if n > 0 && n <= 20"
+  }
+]

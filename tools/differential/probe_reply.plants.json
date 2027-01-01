@@ -1,0 +1,50 @@
+[
+  {
+    "name": "chat-drops-blank",
+    "file": "blood/reply/reply.blood",
+    "find": "r.drop_blank = protocol != .Chat",
+    "replace": "r.drop_blank = true"
+  },
+  {
+    "name": "byte-order-mark-blank",
+    "file": "blood/reply/reply.blood",
+    "find": "\"\\u{3000}\", \"\\u{feff}\",",
+    "replace": "\"\\u{3000}\", \" \","
+  },
+  {
+    "name": "result-stays",
+    "file": "blood/reply/reply.blood",
+    "find": "        r.results.truncate(start)\n",
+    "replace": ""
+  },
+  {
+    "name": "empty-error",
+    "file": "blood/reply/messages.blood",
+    "find": "if call.raw { core.text.trim(result, b\"\\\"[]\") } else { result }",
+    "replace": "result"
+  },
+  {
+    "name": "echo-goes-to-all",
+    "file": "blood/reply/messages.blood",
+    "find": "push_own(mut out, tag, group)",
+    "replace": "out.push_bytes(group)"
+  },
+  {
+    "name": "signature-for-all",
+    "file": "blood/reply/steps.blood",
+    "find": "        if !thought { r.begin_only()? }\n        r.raw(\",\\\"signature\\\":\\\"\")?",
+    "replace": "        r.raw(\",\\\"signature\\\":\\\"\")?"
+  },
+  {
+    "name": "newest-over-budget",
+    "file": "blood/reply/transcript.blood",
+    "find": "if first < count && bytes + size > most",
+    "replace": "if bytes + size > most"
+  },
+  {
+    "name": "joined-turn",
+    "file": "blood/reply/summary.blood",
+    "find": "t.open = t.tools.len() > first_tool",
+    "replace": "t.open = false"
+  }
+]
