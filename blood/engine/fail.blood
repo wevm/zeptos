@@ -288,7 +288,8 @@ fn Engine.cancel(mut e: Engine) {
 /// none, so the host stops asking at once.
 fn Engine.cancel_replay(mut e: Engine) {
     assert e.log.state.cancelling
-    let count = e.reply.calls.len()
+    // A reply whose calls never ran left no batch.
+    let count = std.num.min(e.reply.calls.len(), e.batch.calls.len())
     for i in 0..count {
         if e.batch.calls[i].phase != .Permitting || e.reply.calls[i].op == 0 { continue }
         e.hooks.calls[i].asking = .None
