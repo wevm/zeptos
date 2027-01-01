@@ -543,7 +543,8 @@ export async function create<
       throw error
     },
   )
-  state.hands = configured.hands
+  // Each turn runs on the session's own hand when it has one. The others take commands only.
+  state.hands = configured.workspace ? new Map() : configured.hands
   // Each child can outlive the root turn that spawned it. Never share a mutable selection.
   function route(sessionId: string, child?: AgentTree.Child) {
     const own = child && configured.workspace?.forAgent?.(child.agent)
@@ -627,17 +628,24 @@ export async function create<
     // A cell's call has one receipt key, which its steps must not share.
     const { operation_id: _, ...rest } = call
     const reach = async (hand: string) => {
-      const workspace = state.hands.get(hand)
+      const workspace = configured.hands.get(hand)
       const catalog = await workspace?.selectHand?.(call.signal, false).catch(() => undefined)
       return catalog && (catalog.workspace ?? workspace?.environment.workdir)
     }
     const own = target.hand ?? ''
     let count = 0
-    return configured.offload!.codec.offload({
-      here: (await reach(own)) ?? '',
+    let release: (() => void) | undefined
+    const ended = configured.offload!.codec.offload({
+      here:
+        (target.hand === undefined
+          ? target.workspace?.environment.workdir
+          : await reach(target.hand)) ?? '',
       input: call.raw,
       own,
-      reach,
+      reach(hand) {
+        release = configured.hands.get(hand)?.hold?.()
+        return reach(hand)
+      },
       async run(step) {
         const reply = await run(
           {
@@ -646,13 +654,14 @@ export async function create<
             name: 'sh.command',
             raw: step.input,
           },
-          { ...target, workspace: state.hands.get(step.hand) },
+          step.hand === own ? target : { ...target, workspace: configured.hands.get(step.hand) },
         )
         // No record holds a step's reply, so the hand need not keep it.
         reply.ack?.()
         return reply
       },
     })
+    return ended.finally(() => release?.())
   }
 
   /** Returns whether work under `signal` may still start, inside the owner's lease and a deadline. */

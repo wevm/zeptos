@@ -29,6 +29,8 @@ export type Plugin<id extends string = string, actions = unknown, clientActions 
   config?: ((context: Context) => Configuration | Promise<Configuration>) | undefined
   /** @internal The hand selector. An unnamed hand sets it to undefined. */
   handId?: string | undefined
+  /** @internal Whether a hand says what it is good for, so `run_on_hand` reaches it. */
+  handDescribed?: boolean | undefined
   /**
    * The name of the plugin's namespaces, such as `tools`. It cannot be the name of a built-in
    * member of a session or a client, such as `send` or `inbox`, or of an emitter method.
@@ -163,6 +165,8 @@ export type Workspace = {
         step(step: Cell.Step): Promise<Cell.Answer>
       }
     | undefined
+  /** @internal Keeps a hand between the steps of a `run_on_hand` call, until the returned function. */
+  hold?: (() => () => void) | undefined
   /** @internal What a described hand is good for, and its frame module (`internal/Hand.ts`). */
   offload?: { codec: () => Promise<Hand.Codec>; description: string } | undefined
   /**
@@ -413,6 +417,8 @@ export async function configure(
       .map((plugin) => ({ fallback: true, plugin })),
   ]
 
+  // Whether `configured.workspace` is a hand.
+  let ownHand = false
   for (const { fallback, plugin } of entries) {
     // A default's slots are known only from its config, so one that yields has run it.
     const config = await plugin.config?.(context)
@@ -439,8 +445,15 @@ export async function configure(
       configured.stream = config.stream
     }
     if (config?.workspace) {
-      if (configured.workspace || (configured.hands.size > 0 && plugin.handId === undefined))
+      // Two workspaces go together only as hands, of which one may have no id.
+      const isHand = 'handId' in plugin
+      if (
+        configured.workspace
+          ? !ownHand || plugin.handId === undefined
+          : configured.hands.size > 0 && !isHand
+      )
         throw new ConflictError({ configuration: 'workspace' })
+      if (plugin.handId === undefined) ownHand = isHand
       if (plugin.handId === undefined) configured.workspace = config.workspace
       else configured.hands.set(plugin.handId, config.workspace)
     }
@@ -460,7 +473,8 @@ export async function configure(
 
 /** Offers `run_on_hand` once two hands exist and one has a description. */
 async function offload(configured: Configured) {
-  if (configured.hands.size < 2) return
+  // A hand without an id is the session's own, and only `run_on_hand` reaches the ones beside it.
+  if (configured.hands.size < (configured.workspace ? 1 : 2)) return
   const described = [...configured.hands].flatMap(([id, workspace]) =>
     workspace.offload ? [{ ...workspace.offload, id }] : [],
   )

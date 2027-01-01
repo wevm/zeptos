@@ -68,7 +68,9 @@ public enum Hand {
     /// the files of the session's workspace and brings back what the command changed. Both
     /// workspaces are clones of one git repository. `allowedTools`, if set, needs `sh.command`.
     public var description: String?
-    /// The selector for session creation and individual turns. Multiple hands require ids.
+    /// The selector for session creation and individual turns. One hand of a client may have none
+    /// if each other one has a `description`. Every turn then runs on it, and the others only take
+    /// `run_on_hand` calls.
     public var id: String?
     /// With `workspace`, closes the connection or ends the command's process this many milliseconds
     /// after a turn that used the hand. Nil keeps the hand until the session closes.
@@ -225,6 +227,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
         run: { call in try await connection.run(call) })
       workspace.cells = connection.cells
       workspace.description = options.description
+      workspace.hold = { connection.hold() }
       workspace.selectHand = { root in try await connection.select(root: root) }
       if options.scope == .isolate {
         workspace.forAgent = { [weak session = context.session] agent in
@@ -245,6 +248,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       return .init(workspace: workspace)
     })
   plugin.handId = .some(options.id)
+  plugin.handDescribed = options.description != nil
   return plugin
 }
 
@@ -449,6 +453,16 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     if declared != nil, let refusal = await reach(call.signal) { return (true, refusal) }
     guard catalog != nil, !closing else { throw BaseError("The hand is not attached.") }
     return await enqueue(.call(call)).value
+  }
+
+  /// Keeps the hand between the steps of a `run_on_hand` call, until the returned function runs.
+  func hold() -> @ZeptosActor () -> Void {
+    running += 1
+    return {
+      self.running -= 1
+      // No end of a turn follows the call of an agent that outlives the session's.
+      if !self.inTurn { self.rest() }
+    }
   }
 
   /// Counts a call or a script of `sessionId` that uses the hand.

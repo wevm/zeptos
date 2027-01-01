@@ -936,12 +936,16 @@ pub const Session = struct {
                 .login = loginOf(provider),
                 .limiter = limiter,
                 .harness = treeHarness(harness),
-                .settings = try self.sharedSettings(options, self.places.facts.?, .{
-                    .provider = try identityOf(data, provider.*),
-                    .plan = provider.plan != null,
-                    .code_mode = self.cells != null and code,
-                    .agents = try self.agentProviders(data, provider, harness),
-                }),
+                .settings = try self.agentSettings(try self.sharedSettings(
+                    options,
+                    self.places.facts.?,
+                    .{
+                        .provider = try identityOf(data, provider.*),
+                        .plan = provider.plan != null,
+                        .code_mode = self.cells != null and code,
+                        .agents = try self.agentProviders(data, provider, harness),
+                    },
+                )),
                 .models = .{ .ctx = &place.opened, .of = Opened.known },
             },
         };
@@ -1061,8 +1065,9 @@ pub const Session = struct {
             c.window_tokens != null
         else
             false;
-        if (client.hands.count() > 0 and (options.deadline_ms != null or
+        if (client.picks() and (options.deadline_ms != null or
             (client.hands.count() > 1 and options.hand == null))) return error.HandUnavailable;
+        if (options.hand != null and !client.picks()) return error.HandUnavailable;
         const workspace = if (options.hand) |id|
             client.hands.get(id) orelse return error.HandUnavailable
         else if (client.workspace) |p| p.workspace else null;
@@ -1099,9 +1104,11 @@ pub const Session = struct {
             if (client.code_mode == .requested) Orchestration.code_mode else null;
         // One place for every turn's cells, whichever hand it selects.
         const on_hand = hand_target != null and hand_target.?.cells == .hand;
-        var named = client.hands.valueIterator();
-        while (named.next()) |w| if ((w.hand.?.cells == .hand) != on_hand)
-            return error.HandUnavailable;
+        if (client.picks()) {
+            var named = client.hands.valueIterator();
+            while (named.next()) |w| if ((w.hand.?.cells == .hand) != on_hand)
+                return error.HandUnavailable;
+        }
         if (on_hand) if (client.sandbox) |s| if (s.files.len > 0 or s.image != null)
             return error.HandUnavailable;
         // Asked for, Code Mode runs without a workspace too, and its cells call the plugin tools.
@@ -1367,6 +1374,7 @@ pub const Session = struct {
                 .resolve = resolveHand,
                 .context = &self.hand_context,
             } else null,
+            .offload = if (client.offload != null) .{ .ctx = self, .resolve = resolveHand } else null,
         });
         errdefer if (self.agents) |t| t.destroy();
         if (self.agents) |t| if (self.workspace) |*w| t.watchRoot(w);
@@ -1717,13 +1725,11 @@ pub const Session = struct {
 
     fn closeHands(self: *Session) void {
         if (self.cells) |c| if (c.limits.on_hand) self.dropCells();
-        if (self.default_hand == null) {
-            if (self.hand) |h| h.close();
-        } else {
-            var hands = self.attached.valueIterator();
-            while (hands.next()) |h| h.*.close();
-            self.attached.deinit(self.gpa);
-        }
+        // A selected hand is one of `attached`.
+        if (self.default_hand == null) if (self.hand) |h| h.close();
+        var hands = self.attached.valueIterator();
+        while (hands.next()) |h| h.*.close();
+        self.attached.deinit(self.gpa);
         self.hand = null;
     }
 
@@ -2201,7 +2207,7 @@ pub const Session = struct {
             if (s.status == .closed) return error.Closed;
             try s.checkLost();
             const t = s.agents orelse return error.ChildRefused;
-            if (options.hand) |h| if (!s.client.hands.contains(h)) return error.HandUnavailable;
+            if (options.hand) |h| if (!s.selects(h)) return error.HandUnavailable;
             const id = t.createChild(
                 options.parent_id,
                 options.request_id orelse &uuid(s.io),
@@ -2456,7 +2462,7 @@ pub const Session = struct {
     /// another media type, data that is not base64, more than 20 attachments, or other `meta`.
     pub fn send(self: *Session, options: SendOptions) Error!Request {
         if (self.status == .closed) return error.Closed;
-        if (options.hand) |id| if (!self.client.hands.contains(id)) return error.HandUnavailable;
+        if (options.hand) |id| if (!self.selects(id)) return error.HandUnavailable;
         if (options.request_id) |id| if (self.requests.get(id)) |sent| {
             if (options.steer and sent.status == .queued) _ = try self.steer(id);
             return self.requests.get(id).?;
@@ -3047,7 +3053,19 @@ pub const Session = struct {
         defer bytes.deinit();
         writeOwn(&bytes.writer, self, prefix, known) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
-        return prefix;
+        return self.agentSettings(prefix);
+    }
+
+    /// `shared` with the one client tool that an agent's own loop runs, `run_on_hand`.
+    fn agentSettings(self: *Session, shared: []const u8) error{OutOfMemory}![]const u8 {
+        const o = self.client.offload orelse return shared;
+        var bytes: std.Io.Writer.Allocating = .init(self.gpa);
+        defer bytes.deinit();
+        bytes.writer.print("{s},\"tools\":[", .{shared}) catch return error.OutOfMemory;
+        var json: std.json.Stringify = .{ .writer = &bytes.writer };
+        writeTool(&json, o.tool.name, &o.tool) catch return error.OutOfMemory;
+        bytes.writer.writeByte(']') catch return error.OutOfMemory;
+        return self.data.allocator().dupe(u8, bytes.written());
     }
 
     /// What a node's settings name of its provider.
@@ -3114,24 +3132,7 @@ pub const Session = struct {
             try json.beginArray();
             // In plugin order, then the defaults that joined, as the model sees them.
             for (self.client.routes.items) |r| {
-                const tool = r.tool;
-                try json.beginObject();
-                try json.objectField("name");
-                try json.write(r.name);
-                try json.objectField("description");
-                try json.write(tool.description);
-                // The schema goes to the engine as the host wrote it.
-                try json.objectField("input_schema");
-                try json.beginWriteRaw();
-                try json.writer.writeAll(tool.input_schema);
-                json.endWriteRaw();
-                try json.objectField("effect");
-                try json.write(@tagName(tool.effect));
-                if (tool.server.len > 0) {
-                    try json.objectField("server");
-                    try json.write(tool.server);
-                }
-                try json.endObject();
+                try writeTool(&json, r.name, r.tool);
             }
             try json.endArray();
         }
@@ -3152,6 +3153,31 @@ pub const Session = struct {
         };
         if (servers) try w.writeByte(']');
         try w.writeByte('}');
+    }
+
+    /// Writes `tool` as the model sees it, under `name`.
+    fn writeTool(
+        json: *std.json.Stringify,
+        name: []const u8,
+        tool: *const plugin.Tool,
+    ) std.Io.Writer.Error!void {
+        try json.beginObject();
+        try json.objectField("name");
+        try json.write(name);
+        try json.objectField("description");
+        try json.write(tool.description);
+        // The schema goes to the engine as the host wrote it.
+        try json.objectField("input_schema");
+        try json.beginWriteRaw();
+        try json.writer.writeAll(tool.input_schema);
+        json.endWriteRaw();
+        try json.objectField("effect");
+        try json.write(@tagName(tool.effect));
+        if (tool.server.len > 0) {
+            try json.objectField("server");
+            try json.write(tool.server);
+        }
+        try json.endObject();
     }
 
     fn writeSettings(
@@ -3598,12 +3624,16 @@ pub const Session = struct {
         try self.engine.complete(op.header.id, 0, h.workspace orelse self.workdir);
     }
 
+    /// Whether a turn can run on the hand `id`.
+    fn selects(self: *const Session, id: []const u8) bool {
+        return self.default_hand != null and self.client.hands.contains(id);
+    }
+
     // A restored child and its parent can need the same connection before either attaches.
     fn resolveHand(ctx: *anyopaque, name: []const u8) error{OutOfMemory}!?*host.hand.Hand {
         const self: *Session = @ptrCast(@alignCast(ctx));
         const w = self.client.hands.get(name) orelse return null;
         std.debug.assert(self.workspace == null);
-        std.debug.assert(self.default_hand != null);
         self.attach_mutex.lockUncancelable(self.io);
         defer self.attach_mutex.unlock(self.io);
         if (self.attached.get(name)) |h| return h;
@@ -3774,7 +3804,6 @@ pub const Session = struct {
     fn offload(self: *Session, op: Op) Error!void {
         const h = self.hand orelse
             return self.engine.complete(op.header.id, 1, "This turn has no hand.");
-        std.debug.assert(self.default_hand != null);
         try self.followModel();
         h.beginTurn();
         return host.drive.offloadOp(self.engine, h, self.hand_context, op.header, op.payload, .{

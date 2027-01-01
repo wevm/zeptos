@@ -16,7 +16,7 @@ import * as Path from 'node:path'
 import * as Readline from 'node:readline'
 import * as Tls from 'node:tls'
 import { WebSocket, WebSocketServer } from 'ws'
-import { Client, Session, Store } from 'zeptos'
+import { Client, type Plugin, Session, Store } from 'zeptos'
 import { HandServer } from 'zeptos/hand'
 import { hand, sandbox } from 'zeptos/plugins'
 import { anthropic, openai } from 'zeptos/providers'
@@ -539,7 +539,7 @@ describe('hand', () => {
     const providers = [openai({ apiKey: 'sk-test' })]
     expect(() => Client.create({ plugins: [cloud, cloud], providers })).toThrow('hand:cloud')
     expect(() => Client.create({ plugins: [cloud, hand({ command })], providers })).toThrow(
-      'an id on each hand',
+      'a description on each hand',
     )
 
     // An untyped caller can supply selectors the literal types exclude.
@@ -1275,6 +1275,79 @@ describe('hand', () => {
     },
   )
 
+  test("an agent saved without a second hand runs a command there, with its own hand's files", async () => {
+    // `hand-offload-agents.json`, as the test of this name in `src/sdk/test.zig`.
+    const dir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hands-')))
+    ChildProcess.execFileSync('sh', [
+      '-c',
+      `cd ${dir} && git init -q work && cd work && ` +
+        'git -c user.name=a -c user.email=a@b commit -q --allow-empty -m one && ' +
+        'git clone -q . ../mac',
+    ])
+    const server = await Replay.start({
+      fixture: 'zeptos/hand-offload-agents.json',
+      mode: 'script',
+    })
+    const store = Store.memory()
+    const open = (plugins: Plugin.Plugin[]) =>
+      Client.create({
+        plugins,
+        providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+        store,
+      })
+    const own = hand({
+      command:
+        `echo "agent=\${ZEPTOS_AGENT_SESSION-root}" >> ${dir}/started; ` +
+        `exec ${zeptos} hand --stdio -C ${dir}/work`,
+      root: dir,
+      scope: 'isolate',
+      workspace: `${dir}/work`,
+    })
+    const mac = hand({
+      command: `echo $$ >> ${dir}/mac-started; exec ${zeptos} hand --stdio -C ${dir}/mac`,
+      description: 'A Mac with Xcode.',
+      id: 'mac',
+      idleMs: 20,
+      root: dir,
+      workspace: `${dir}/mac`,
+    })
+    const options = { id: 's1', maxDepth: 2, model: 'custom-claude' }
+    const first = open([own])
+    // The order of the two hands does not matter.
+    const second = open([mac, own])
+    try {
+      const saved = await first.session.create(options)
+      await saved.send({ prompt: 'start', requestId: 'r1' })
+      await saved.settle()
+      await first.dispose()
+
+      const session = await second.session.create(options)
+      // No turn runs on a hand that only takes commands.
+      await expect(session.send({ hand: 'mac', prompt: 'x' })).rejects.toMatchObject({
+        name: 'Session.InvalidOptionError',
+      })
+      // The command outlives the session's own turn.
+      await session.wait(await session.send({ prompt: 'build it', requestId: 'r2' }))
+      await Fs.writeFile(`${dir}/release`, '')
+      await session.settle()
+
+      for (const file of ['mac/draft', 'mac/built', 'work/built'])
+        expect(await Fs.readFile(`${dir}/${file}`, 'utf8')).toBe('words\n')
+      // Only the agent's own hand gave the files, once in each process of the session.
+      const line = `agent=${session.tree().nodes[1]!.sessionId}\n`
+      expect(await Fs.readFile(`${dir}/started`, 'utf8')).toBe(line + line)
+      // The second hand ends after its idle time, with no turn of the session to end it.
+      // Its steps pause longer than that, so a hand that rested between them would start again.
+      const pids = (await Fs.readFile(`${dir}/mac-started`, 'utf8')).trim().split('\n')
+      expect(pids).toHaveLength(1)
+      await expect.poll(() => alive(Number(pids[0])), { timeout: 5000 }).toBe(false)
+    } finally {
+      await Promise.all([first.dispose(), second.dispose()])
+      await server.close()
+      await Fs.rm(dir, { force: true, recursive: true })
+    }
+  })
+
   test("sends the recorded frames to a hand that plays the golden's hand side", async () => {
     // The golden's brain frames, with machine facts named (`tests/golden/README.md`). The close
     // frame is the WebSocket's, which the stdio transport does not send.
@@ -1701,6 +1774,20 @@ describe('hand', () => {
       client.session.create({ harness: 'plain', model: 'custom-gpt' }),
     ).rejects.toMatchObject({ name: 'Session.InvalidOptionError' })
     await client.dispose()
+  })
+
+  test('refuses a hand that nothing could reach beside one without an id', () => {
+    const create = (...plugins: Plugin.Plugin[]) =>
+      Client.create({ plugins, providers: [openai({ apiKey: 'sk-test' })] })
+    const own = hand({ command: 'true' })
+    expect(() => create(own, own)).toThrowErrorMatchingInlineSnapshot(
+      `[Session.InvalidOptionError: The option \`hand\` needs an id on each hand but one.]`,
+    )
+    expect(() =>
+      create(own, hand({ command: 'true', id: 'mac' })),
+    ).toThrowErrorMatchingInlineSnapshot(
+      `[Session.InvalidOptionError: The option \`hand\` needs a description on each hand beside one without an id.]`,
+    )
   })
 
   test('fails to attach when the host opens no connection', async () => {
