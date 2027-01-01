@@ -1,0 +1,98 @@
+// The rows of the inbox log, read from and written to JSON.
+namespace inbox
+
+/// The last lease row's content.
+priv struct Lease {
+    owner: Vec<u8>
+    until: u64
+    host: Vec<u8>
+    pid: u32
+    crashes: u32
+    cut: bool
+}
+
+/// What a row does. A row that names several kinds is the first of them.
+priv enum Row {
+    Lease {
+        lease: Lease
+        /// The messages that waited when the row landed.
+        open: Option<Vec<u64>>
+    }
+    Message { command: Vec<u8> }
+    Claim { seq: u64 }
+    Withdraw { seq: u64 }
+    Answer { seq: u64, text: Vec<u8> }
+    /// Another writer's row, which takes its position alone.
+    Unknown
+}
+
+/// Reads a row. A known field of the wrong kind refuses the whole row, also one that it does not use.
+priv fn read_row(bytes: [u8]) -> Row fails { core.json.Malformed } {
+    let d = core.json.parse(bytes)?
+    let root = core.json.ROOT
+    if d.kind(root) != .Object { fail core.json.Malformed {} }
+    let most = std.u32.MAX.to_u64()
+    let owner = d.string(root, "lease")?
+    let until = d.uint(root, "until", std.u64.MAX)?
+    let host = d.string(root, "host")?
+    let pid = d.uint(root, "pid", most)?
+    let crashes = d.uint(root, "crashes", most)?
+    let cut = d.present(root, "cut")? is .Some(_) && d.flag(root, "cut")?
+    let open = read_open(d)?
+    let message = d.member(root, "msg")?
+    let claim = d.uint(root, "claim", std.u64.MAX)?
+    let withdraw = d.uint(root, "withdraw", std.u64.MAX)?
+    let answer = d.uint(root, "answer", std.u64.MAX)?
+    let text = d.string(root, "text")?
+    if owner is .Some(name) {
+        let lease = Lease {
+            owner: name.to_vec(),
+            until: until ?? 0,
+            host: (host ?? b"").to_vec(),
+            pid: (pid ?? 0).to_u32(),
+            crashes: (crashes ?? 0).to_u32(),
+            cut,
+        }
+        return .Lease { lease: move lease, open: move open }
+    }
+    if message is .Some(at) { return .Message(d.raw(at).to_vec()) }
+    if claim is .Some(seq) { return .Claim(seq) }
+    if withdraw is .Some(seq) { return .Withdraw(seq) }
+    if answer is .Some(seq) { return .Answer { seq, text: (text ?? b"").to_vec() } }
+    .Unknown
+}
+
+/// The command of a message row, or empty for another row.
+priv fn read_command(bytes: [u8]) -> Vec<u8> {
+    // A row that does not read holds no command, whatever its `msg`.
+    if (try read_row(bytes)).is_err() { return [] }
+    let .Ok(d) = try core.json.parse(bytes) else { return [] }
+    let .Some(at) = d.get(core.json.ROOT, "msg") else { return [] }
+    d.raw(at).to_vec()
+}
+
+priv fn read_open(d: core.json.Doc) -> Option<Vec<u64>> fails { core.json.Malformed } {
+    let .Some(open) = d.present(core.json.ROOT, "open")? else { return .None }
+    if d.kind(open) != .Array { fail core.json.Malformed {} }
+    let seqs: Vec<u64> = []
+    let item = d.first(open)
+    while item is .Some(at) {
+        seqs.push(d.uint_at(at, std.u64.MAX)?)
+        item = d.next(open, at)
+    }
+    .Some(move seqs)
+}
+
+/// Whether `row` is a lease row with `open`, from which a reader may start.
+pub fn is_base(row: [u8]) -> bool {
+    let .Ok(.Lease { open, .. }) = try read_row(row) else { return false }
+    open is .Some(_)
+}
+
+/// A row with one number, such as `{"claim":7}`.
+pub fn number_row(head: [u8], seq: u64) -> Vec<u8> {
+    let out = head.to_vec()
+    core.json.push_uint(mut out, seq)
+    out.push('}')
+    out
+}

@@ -1,0 +1,415 @@
+// One device's side of a session it shares through a remote store: the rows of its pending list and of the
+// session's inbox, over the decisions of `core.follow` (`specs/009-follow`, F1 to F10). The host reads rows
+// into it, asks for the next step, and carries out the plan on its stores. Ports src/remote/device.zig at
+// 1ae7751b.
+//
+// The pending list is the scope `pending/<session>` of the device's own store. A row is one JSON object:
+//
+// - `{"add":COMMAND}`: the user sent COMMAND, an engine `send`. Its id is its row's position plus one, so
+//   ids follow the order in which the device's processes wrote them. `"tried":true` beside it says that the
+//   process sends it at once.
+// - `{"try":ID}`: the device is about to send an input for the first time, or to admit it as the brain. An
+//   input without this row or `tried` cannot run yet, so a refusal ends it (F7).
+// - `{"drop":ID}` and `{"refuse":ID,"code":WORD}`: the input left the list, done or refused.
+//   `"code":"withdrawn"` says that the user took it back before any attempt. `"empty":true` on either marks
+//   that nothing waits after it, so a reader may start there.
+//
+// An input's files travel ahead of it, from the device's store to the remote one (`remote.files`). The
+// device plans an `Upload` for each before the first attempt, so a `try` row also says that the server holds
+// them (F10).
+//
+// One process of a device syncs at a time, under a lease in the device's store. The others read the same
+// rows, add inputs, and take back those that no attempt marked. A process that takes over starts a new
+// `Device`, which is a restart to the core.
+namespace remote
+
+/// An input of the pending list.
+struct Input {
+    id: u64
+    request: Vec<u8>
+    command: Vec<u8>
+    tried: bool
+    /// The files it names, of which the server holds the first `held`.
+    files: Vec<remote.files.File>
+    held: u64 = 0
+}
+
+/// What a pending row does. A row that names several kinds is the first of them.
+enum PendingRow {
+    Add { command: Vec<u8>, tried: bool }
+    Try { id: u64 }
+    Drop { id: u64 }
+    Refuse { id: u64, code: Vec<u8> }
+    Other
+}
+
+/// What the host does next.
+pub enum Plan {
+    None
+    /// Append `row` to the inbox.
+    Send { id: u64, row: Vec<u8> }
+    /// Admit `command` into the journal without the inbox.
+    Admit { id: u64, command: Vec<u8> }
+    /// Ask the server to start the fallback brain.
+    Wake
+    /// Append `row` to the pending list: the input is done.
+    Drop { id: u64, row: Vec<u8> }
+    /// Append `row` to the pending list and report the refusal.
+    Refuse { id: u64, row: Vec<u8> }
+    /// Append the log rows after the first `skip` to the copy.
+    Copy { skip: u32 }
+    /// Read the log again from this position.
+    Read { at: u32 }
+    /// Append `row` to the pending list, then ask again.
+    Mark { id: u64, row: Vec<u8> }
+    /// Store the file with this digest, which fills `rows` rows, in the remote store.
+    Upload { id: u64, rows: u32, sha256: Vec<u8> }
+}
+
+/// What `add` answers.
+pub enum Added {
+    /// The row to append at `length`.
+    Row { row: Vec<u8> }
+    /// The list is full (F8).
+    Full
+    /// The command is longer than a server takes.
+    TooLarge
+    /// The list holds the command's request already.
+    Kept
+}
+
+pub struct Device {
+    state: core.follow.State
+    /// The session's inbox as this device reads it.
+    pub log: inbox.Log
+    inbox_limit: u32
+    /// The pending list's rows read, the length the next append names.
+    pub length: u32 = 0
+    inputs: Vec<Input> = []
+    /// The message whose answer the device waits for.
+    way: Option<u64> = .None
+    /// The host read every row that an earlier process wrote, so this process sends each input it reads
+    /// from here on first.
+    started: bool = false
+}
+
+/// `me` names this process, `pending` is `limits.pending`, and `inbox_limit` is `limits.inbox`.
+pub fn Device.new(me: [u8], pending: u32, inbox_limit: u32) -> Device {
+    Device {
+        state: core.follow.State { limit: pending },
+        log: inbox.Log.new(me, inbox_limit),
+        inbox_limit,
+    }
+}
+
+/// Whether a reader of the pending list may start at `row`.
+pub fn is_pending_base(row: [u8]) -> bool {
+    let .Ok((_, empty)) = try read_pending(row) else { return false }
+    empty
+}
+
+/// Starts the pending list at `position`, a row `is_pending_base` accepts. Only before any row.
+pub fn Device.begin(mut d: Device, position: u32) { if d.length == 0 { d.length = position } }
+
+/// The host read the stored list to its end.
+pub fn Device.start(mut d: Device) { d.started = true }
+
+/// The pending row that adds `command`. With `ready` the host sends it at once, so the row counts as its
+/// `Mark`. One with files waits for them first.
+pub fn Device.add(d: Device, command: [u8], ready: bool) -> Added {
+    // No server takes it, and each attempt would hold back the inputs after it.
+    if command.len() > remote.rules.MAX_APPEND_BYTES { return .TooLarge }
+    // Another process of the device may keep the same request first. A second input would still run after a
+    // user took back the first.
+    if !d.inputs.is_empty() && request_of(command) is .Some(request) && d.named(request) is .Some(_) { return .Kept }
+    // The core forgets an input it refused, which waits here until its row lands. The row may not land, since
+    // another process of the device may take the lease first.
+    if d.inputs.len() >= d.state.limit || d.state.entries.len() >= d.state.limit { return .Full }
+    let row: Vec<u8> = Vec.with_capacity(command.len() + 22)
+    row.push_bytes("{\"add\":")
+    row.push_bytes(command)
+    row.push_bytes(if ready && remote.files.named(command).is_empty() { ",\"tried\":true}" } else { "}" })
+    .Row(row)
+}
+
+/// Reads the pending row at position `length`. A row that does not read changes nothing.
+pub fn Device.pending(mut d: Device, row: [u8]) {
+    d.length += 1
+    let .Ok((read, _)) = move try read_pending(row) else { return }
+    match move read {
+        .Add { command, tried } => d.restore(move command, tried),
+        .Try(id) => {
+            let .Some(i) = d.index_of(id) else { return }
+            d.inputs[i].tried = true
+            // An earlier process sent it, which the core reads only from `Restore`.
+            if !d.started { d.rebuild() }
+        },
+        .Drop(id) | .Refuse { id, .. } => d.forget(id),
+        .Other => {},
+    }
+}
+
+fn Device.restore(mut d: Device, move command: Vec<u8>, tried: bool) {
+    let .Some(request) = request_of(command) else { return }
+    // Only a writer that skips `add` fills the list past its limit.
+    if d.state.entries.len() >= core.follow.MAX_PENDING { return }
+    let id = d.length.to_u64()
+    let _ = core.follow.step(mut d.state, .Restore { id, fresh: !tried || d.started })
+    let files = remote.files.named(command)
+    d.inputs.push(Input { id, request: move request, command: move command, tried, files: move files })
+}
+
+/// Input `id` left the list.
+fn Device.forget(mut d: Device, id: u64) {
+    if d.index_of(id) is .None { return }
+    let _ = core.follow.step(mut d.state, .Dropped(id))
+    // No attempt was under way, so the inputs after it keep what this process knows of them.
+    let _ = core.follow.step(mut d.state, .Withdraw(id))
+    d.inputs.retain { input => input.id != id }
+    // Another process of the device settled the input, so this core never saw it end.
+    if d.state.find(id) is .Some(_) { d.rebuild() }
+}
+
+/// Starts the core again on the inputs left, for a process that only reads the list.
+fn Device.rebuild(mut d: Device) {
+    let state = core.follow.State { limit: d.state.limit, holding: d.state.holding, copied: d.state.copied }
+    for input in d.inputs { let _ = core.follow.step(mut state, .Restore { id: input.id, fresh: !input.tried }) }
+    d.state = move state
+}
+
+fn Device.index_of(d: Device, id: u64) -> Option<u64> { d.inputs.find_index { input => input.id == id } }
+
+/// The place of the input that carries `request`.
+fn Device.named(d: Device, request: [u8]) -> Option<u64> { d.inputs.find_index { input => input.request[..] == request } }
+
+/// Reads the inbox row at position `log.length`.
+pub fn Device.ingest(mut d: Device, row: [u8]) {
+    d.log.ingest(row)
+    if !row.starts_with(b"{\"msg\":") { return }
+    let .Ok(.Some(request)) = try read_message(row) else { return }
+    let .Some(at) = d.named(request) else { return }
+    let id = d.inputs[at].id
+    let seq = d.log.length.to_u64()
+    let _ = core.follow.step(mut d.state, .Sent { id, seq })
+    let .Some(i) = d.state.find(id) else { return }
+    // The brain on this device may have admitted the input before its message landed. Then the device waits
+    // for no answer to it, but may wait for one to the next input's message.
+    if d.state.entries[i].sent != .Some(seq) || d.state.entries[i].admitted { return }
+    d.way = .Some(seq)
+    d.log.watch(seq)
+}
+
+/// This device became the brain, or stopped being it.
+pub fn Device.hold(mut d: Device, holding: bool) { let _ = core.follow.step(mut d.state, .Lease(holding)) }
+
+/// The brain on this device admitted its own input `id`.
+pub fn Device.direct(mut d: Device, id: u64) -> Plan {
+    let plan = core.follow.step(mut d.state, .Direct(id))
+    d.settle(plan, [])
+}
+
+/// The server refused the append of input `id`'s message for good, or the brain on this device refused the
+/// input, with `code`. No step when an earlier message may have run it.
+pub fn Device.deny(mut d: Device, id: u64, code: [u8]) -> Plan {
+    let plan = core.follow.step(mut d.state, .Denied(id))
+    d.settle(plan, code)
+}
+
+/// The row that takes back the input of `request`, or no step once an attempt to send it began. Any process
+/// of the device appends it at `length`, without the lease. The first attempt marks the input in this list
+/// before it leaves (`next`), so of the two rows only one lands there, and the other's writer reads it first.
+pub fn Device.withdraw(d: Device, request: [u8]) -> Plan {
+    let .Some(i) = d.named(request) else { return .None }
+    if d.inputs[i].tried { return .None }
+    // The input leaves once its row is read back, so the core only answers here.
+    let state = d.state.clone()
+    d.settle(core.follow.step(mut state, .Withdraw(d.inputs[i].id)), b"withdrawn")
+}
+
+/// The device read `count` rows of the log from position `from` (F6).
+pub fn Device.rows(mut d: Device, from: u32, count: u32) -> Plan {
+    match core.follow.step(mut d.state, .Rows { from, count }) {
+        .Copy(skip) => .Copy(skip),
+        .Read(at) => .Read(at),
+        _ => .None,
+    }
+}
+
+/// The device's copy of the log holds `length` rows.
+pub fn Device.copied(mut d: Device, length: u32) { let _ = core.follow.step(mut d.state, .Copied(length)) }
+
+/// The copy holds `row`. Only a device with pending inputs needs to report one.
+pub fn Device.show(mut d: Device, row: [u8]) -> Plan {
+    if d.inputs.is_empty() { return .None }
+    let .Ok(requests) = try read_log_row(row) else { return .None }
+    for request in requests {
+        let .Some(i) = d.named(request) else { continue }
+        let plan = core.follow.step(mut d.state, .Shown(d.inputs[i].id))
+        return d.settle(plan, [])
+    }
+    .None
+}
+
+/// The device's next step at `now`, once it read the inbox to its end. `current`: the copy holds every row
+/// of the log.
+pub fn Device.next(mut d: Device, now: u64, current: bool) -> Plan {
+    let live = d.log.holder(now) != .Free
+    let answered = d.answer(live)
+    if answered is .Drop { .. } | .Refuse { .. } { return move answered }
+    let state = d.state.clone()
+    let plan = core.follow.step(mut state, .Next {
+        unclaimed: d.log.unclaimed(),
+        limit: d.inbox_limit,
+        live,
+        cut: d.log.cut_short(now),
+        current,
+    })
+    let found: Option<u64> = match plan {
+        .Send(id) | .Admit(id) => d.index_of(id),
+        _ => .None,
+    }
+    if found is .Some(i) && !d.inputs[i].tried {
+        // The device's store learns of the first attempt before the attempt can land.
+        return d.prepare(i)
+    }
+    d.state = move state
+    let .Some(i) = found else { return if plan == .Wake { .Wake } else { .None } }
+    let input = d.inputs[i]
+    if plan is .Admit(_) { return .Admit { id: input.id, command: input.command.clone() } }
+    let row: Vec<u8> = Vec.with_capacity(input.command.len() + 8)
+    row.push_bytes("{\"msg\":")
+    row.push_bytes(input.command)
+    row.push('}')
+    .Send { id: input.id, row }
+}
+
+/// What comes before the first attempt to send input `i`.
+fn Device.prepare(d: Device, i: u64) -> Plan {
+    let input = d.inputs[i]
+    // F10: the server holds the input's files before its message can land.
+    if input.held < input.files.len() {
+        let file = input.files[input.held]
+        return .Upload { id: input.id, rows: file.rows(), sha256: file.sha256.clone() }
+    }
+    .Mark { id: input.id, row: inbox.number_row(b"{\"try\":", input.id) }
+}
+
+/// The remote store holds the whole file that the last `Upload` of input `id` named.
+pub fn Device.uploaded(mut d: Device, id: u64) { if d.index_of(id) is .Some(i) { d.inputs[i].held += 1 } }
+
+/// Reports how the message on its way stands.
+fn Device.answer(mut d: Device, live: bool) -> Plan {
+    let .Some(seq) = d.way else { return .None }
+    let .Some((standing, word)) = d.log.standing(seq) else { return .None }
+    let (status, ended): (core.follow.Status, bool) = match standing {
+        .Queued => (.Queued, false),
+        // Only a sender that gives up withdraws, and another process took the lease from the claimer of a
+        // lost message, so the input goes again.
+        .Withdrawn | .Lost => (.Claimed, true),
+        // The claim is lost once the lease that wrote it ended.
+        .Claimed => (.Claimed, !live),
+        .Answered => (if admits(word) { .Admitted } else { .Refused }, false),
+    }
+    if ended || standing == .Answered { d.way = .None }
+    let plan = core.follow.step(mut d.state, .Message { seq, status, ended })
+    d.settle(plan, word)
+}
+
+fn admits(word: [u8]) -> bool { word == b"queued" || word == b"steered" || word == b"existing" || word == b"sent" }
+
+/// The row of `Drop`, `Refuse` or `Mark` for the list as it stands, after another process's rows took its
+/// place. No step once the input left the list. An input kept meanwhile still waits, so the new row does not
+/// mark the list as empty.
+pub fn Device.again(d: Device, row: [u8]) -> Plan {
+    let .Ok((read, _)) = move try read_pending(row) else { return .None }
+    match move read {
+        .Try(id) if d.index_of(id) is .Some(_) => .Mark { id, row: row.to_vec() },
+        .Drop(id) if d.index_of(id) is .Some(_) => d.settle(.Drop(id), []),
+        .Refuse { id, code } if d.index_of(id) is .Some(_) => d.settle(.Refuse(id), code),
+        _ => .None,
+    }
+}
+
+/// The code of a refusal without a word of its own.
+const REFUSED: [u8; 7] = b"refused"
+
+/// Writes the row that ends an input.
+fn Device.settle(d: Device, plan: core.follow.Plan, code: [u8]) -> Plan {
+    let (id, done) = match plan {
+        .Drop(id) => (id, true),
+        .Refuse(id) => (id, false),
+        _ => { return .None },
+    }
+    let row: Vec<u8> = if done { b"{\"drop\":" } else { b"{\"refuse\":" }
+    core.json.push_uint(mut row, id)
+    if !done {
+        row.push_bytes(",\"code\":\"")
+        row.push_bytes(if is_word(code) { code } else { REFUSED[..] })
+        row.push('"')
+    }
+    row.push_bytes(if d.inputs.len() == 1 { ",\"empty\":true}" } else { "}" })
+    if done { .Drop { id, row } } else { .Refuse { id, row } }
+}
+
+/// Whether an answer is one of the brain's kebab-case words.
+fn is_word(text: [u8]) -> bool {
+    for c in text { if c != '-' && (c < 'a' || c > 'z') { return false } }
+    !text.is_empty()
+}
+
+/// Reads a pending row, and whether nothing waits after it.
+fn read_pending(row: [u8]) -> (PendingRow, bool) fails { core.json.Malformed } {
+    let d = core.json.parse(row)?
+    let root = core.json.ROOT
+    if d.kind(root) != .Object { fail core.json.Malformed {} }
+    let add = d.member(root, "add")?
+    let tried = d.flag(root, "tried")?
+    let attempt = d.uint(root, "try", std.u64.MAX)?
+    let drop = d.uint(root, "drop", std.u64.MAX)?
+    let refuse = d.uint(root, "refuse", std.u64.MAX)?
+    let code = d.string(root, "code")?
+    let empty = d.flag(root, "empty")?
+    let read: PendingRow = if add is .Some(at) {
+        .Add { command: d.raw(at).to_vec(), tried }
+    } else if attempt is .Some(id) {
+        .Try(id)
+    } else if drop is .Some(id) {
+        .Drop(id)
+    } else if refuse is .Some(id) {
+        .Refuse { id, code: (code ?? b"").to_vec() }
+    } else {
+        .Other
+    }
+    (move read, empty)
+}
+
+/// The request id of an engine command, or none for text that does not read.
+fn request_of(command: [u8]) -> Option<Vec<u8>> {
+    let .Ok(d) = try core.json.parse(command) else { return .None }
+    (try read_request(d, core.json.ROOT)).ok() ?? .None
+}
+
+fn read_request(d: core.json.Doc, at: u32) -> Option<Vec<u8>> fails { core.json.Malformed } {
+    if d.kind(at) != .Object { fail core.json.Malformed {} }
+    let .Some(id) = d.string(at, "request_id")? else { return .None }
+    .Some(id.to_vec())
+}
+
+/// The request that an inbox row's message names.
+fn read_message(row: [u8]) -> Option<Vec<u8>> fails { core.json.Malformed } {
+    let d = core.json.parse(row)?
+    let .Some(message) = d.present(core.json.ROOT, "msg")? else { return .None }
+    read_request(d, message)?
+}
+
+/// The requests that a log row names: its own, then the one a steered prompt first appears as, in the
+/// payload of the running request.
+fn read_log_row(row: [u8]) -> Vec<Vec<u8>> fails { core.json.Malformed } {
+    let d = core.json.parse(row)?
+    let requests: Vec<Vec<u8>> = []
+    if read_request(d, core.json.ROOT)? is .Some(request) { requests.push(move request) }
+    if d.present(core.json.ROOT, "payload")? is .Some(at) {
+        if read_request(d, at)? is .Some(request) { requests.push(move request) }
+    }
+    requests
+}
