@@ -1,222 +1,251 @@
 {
-  "about": "Planted bugs in src/engine.zig that bindings/zig/sim/engine.zig must catch. restored_mark_stale is the bug the sim found. `zig build mutate -Dpackets=sim-engine` requires the simulation to catch each.",
-  "file": "src/engine.zig",
+  "about": "Planted bugs in src/engine that bindings/zig/sim/engine.zig must catch. restored_mark_stale is the bug the sim found. `zig build mutate -Dpackets=sim-engine` requires the simulation to catch each.",
+  "file": "src/engine/fail.blood",
   "code": [
     {
       "id": "restored_mark_stale",
       "breaks": "contract: the tool results go into history once",
-      "find": "        // The intent holds these segments, so a later record must not store them again.\n        self.mark = @intCast(self.history.items.len);\n",
+      "file": "src/engine/replay.blood",
+      "find": "    // The intent holds these segments, so a later record does not store them again.\n    e.log.mark = e.history.len()\n",
       "replace": ""
     },
     {
       "id": "rewrite_borrowed_request",
       "breaks": "borrow: a fetch's request stays unchanged until its close (engine.Sink)",
-      "find": "        self.sink.op(self.sink.ctx, &header, self.request.items);\n    }\n",
-      "replace": "        self.sink.op(self.sink.ctx, &header, self.request.items);\n        self.request.items[self.request.items.len - 1] = ' ';\n    }\n"
+      "file": "src/engine/stream.blood",
+      "find": "    e.phase = .Streaming\n    e.read()\n",
+      "replace": "    e.phase = .Streaming\n    let last = e.request.len() - 1\n    e.request[last] = ' '\n    e.read()\n"
     },
     {
       "id": "end_before_finished",
       "breaks": "one end per request across crashes (J7)",
-      "find": "if (!journaled or (unrecorded and !waited)) {",
-      "replace": "if (true) {"
+      "find": "    if !journaled || (unrecorded && !waited) {\n",
+      "replace": "    if true {\n"
     },
     {
       "id": "refuse_late_fetch",
       "breaks": "late answers are dropped without an error",
-      "find": "            .fetching => {\n                if (id != self.waiting) return;",
-      "replace": "            .fetching => {\n                if (id != self.waiting) return error.Busy;"
+      "file": "src/engine/command.blood",
+      "find": "    if id != e.run.waiting { return }\n",
+      "replace": "    if id != e.run.waiting {\n        if e.phase == .Fetching { fail Error.Busy }\n        return\n    }\n"
     },
     {
       "id": "steer_without_result",
       "breaks": "every request ends",
-      "find": "        self.emitFor(request.id, .{ .result = .{ .steered = request.state == .steered } });",
+      "file": "src/engine/queue.blood",
+      "find": "    e.out.event(r.id, .Result { steered: r.state == .Steered })\n",
       "replace": ""
     },
     {
       "id": "cancel_drops_results",
       "breaks": "contract: every tool use has a result",
-      "find": "if (self.phase == .tools and !self.tool_reply.finished) self.carryOut(tools.step(&self.tool_reply, .cancel));",
+      "find": "    if e.phase == .Tools && !e.batch.finished {\n        let plan = core.tools.step(mut e.batch, .Cancel)\n        e.carry_out(plan)\n    }\n",
       "replace": ""
     },
     {
       "id": "steer_unrecorded",
       "breaks": "a steered request has a record before a crash forgets it",
-      "find": "        self.storeRequest(known);\n        self.preemptCells();\n",
-      "replace": "        self.reportEnd(known);\n        self.preemptCells();\n"
+      "file": "src/engine/queue.blood",
+      "find": "    e.store_request(known)\n    // A steer yields",
+      "replace": "    e.report_end(known)\n    // A steer yields"
     },
     {
       "id": "restore_forgets_ended",
       "breaks": "one end per request: a restored request that a turn or an earlier record names is not queued again",
-      "find": "            if (self.findRequest(request.id)) |known| {\n                const held",
-      "replace": "            if (@as(?queue.Id, null)) |known| {\n                const held"
+      "file": "src/engine/restore.blood",
+      "find": "        let known = e.find_request(request.id)\n",
+      "replace": "        let known: Option<u32> = .None\n"
     },
     {
       "id": "store_failure_ends_run",
       "breaks": "one end per request: a stopped engine publishes no end",
-      "find": "        self.ending = null;\n        self.cancel_mark = null;\n        self.stopped = true;\n",
-      "replace": "        self.cancel_mark = null;\n        self.stopped = self.phase == .idle;\n        if (self.ending) |ending| {\n            self.ending = null;\n            if (!self.manual) self.emit(ending.payload);\n            return self.release(ending.outcome, true);\n        }\n        if (self.phase != .idle) self.failWith(self.broken.?);\n"
+      "file": "src/engine/store.blood",
+      "find": "    e.run.ending = .None\n    e.run.cancel_mark = .None\n    e.stopped = true\n",
+      "replace": "    e.run.cancel_mark = .None\n    e.stopped = e.phase == .Idle\n    if std.mem.take(mut e.run.ending) is .Some(end) {\n        e.report(end)\n        e.release(end.outcome(), true)\n        return\n    }\n    if e.phase != .Idle && e.broken is .Some(text) {\n        let message = text.clone()\n        e.fail(message)\n    }\n"
     },
     {
       "id": "resume_after_cancel",
       "breaks": "a stored cancel holds (J12)",
-      "find": "            .cancel => self.cancel(),\n            .end, .yielded => unreachable,",
-      "replace": "            .cancel => self.firstAttempt(),\n            .end, .yielded => unreachable,"
+      "file": "src/engine/store.blood",
+      "find": "        .Cancel => e.cancel(),\n",
+      "replace": "        .Cancel => e.first_attempt(),\n"
     },
     {
       "id": "retrying_stale_wait",
       "breaks": "a retry waits for its own timer, and a cancelled wait fires nothing (R5, R8)",
-      "find": "            .retrying => {\n                if (id != self.waiting) return;\n",
-      "replace": "            .retrying => {\n"
+      "file": "src/engine/command.blood",
+      "find": "    if id != e.run.waiting { return }\n",
+      "replace": "    if id != e.run.waiting && e.phase != .Retrying { return }\n"
     },
     {
       "id": "begin_keeps_state",
       "breaks": "each turn starts from a new turn state, so a finished turn stays finished (L1)",
-      "find": "        self.state = .{ .max_calls = self.limits.model_calls };\n",
-      "replace": "        self.state.max_calls = self.limits.model_calls;\n"
+      "file": "src/engine/turn.blood",
+      "find": "    e.run = Run.new(id, e.limits.model_calls)\n",
+      "replace": "    let turn = e.run.turn\n    turn.max_calls = e.limits.model_calls\n    e.run = Run.new(id, e.limits.model_calls)\n    e.run.turn = turn\n"
     },
     {
       "id": "cancel_leaves_tool",
       "breaks": "cancel stops waiting for a hung tool call (F10)",
-      "find": "                if (self.reply.calls.items[i].op != 0) self.cancelTool(index);\n",
+      "file": "src/engine/calls.blood",
+      "find": "            if e.reply.calls[i].op != 0 { e.cancel_tool(i) }\n",
       "replace": ""
     },
     {
       "id": "cancel_leaves_hold",
       "breaks": "cancel stops waiting for a hung hold (F10)",
-      "find": "if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or",
-      "replace": "if (self.phase == .retrying or self.phase == .hooking or"
+      "find": "        .Holding | .Retrying | .Hooking | .Selecting => e.out.cancel(e.run.waiting),\n        .Idle |",
+      "replace": "        .Retrying | .Hooking | .Selecting => e.out.cancel(e.run.waiting),\n        .Holding | .Idle |"
     },
     {
       "id": "failed_batch_without_results",
       "breaks": "contract: a run that fails during a batch still answers its calls",
-      "find": "        if (self.phase == .tools and !self.tool_reply.finished) {\n            _ = self.tstep(.cancel);",
-      "replace": "        if (false) {\n            _ = self.tstep(.cancel);"
+      "find": "    if e.phase == .Tools && !e.batch.finished {\n        let _ = e.turn_step(.Cancel)\n",
+      "replace": "    if false {\n        let _ = e.turn_step(.Cancel)\n"
     },
     {
       "id": "unrun_calls_unanswered",
       "breaks": "contract: the calls of a reply cut off by the output limit have results",
-      "find": "        if (calls > 0 and reason != .tool_calls) self.answerUnrun()",
-      "replace": "        if (false) self.answerUnrun()"
+      "file": "src/engine/turn.blood",
+      "find": "    if count > 0 && reason != .ToolCalls { e.answer_unrun() }\n",
+      "replace": ""
     },
     {
       "id": "ended_summary_falls_back",
       "breaks": "a run that ends during the provider's summary leaves the compaction core idle (C4)",
-      "find": "if (self.cstate.phase == .compacting) _ = self.cstep(.cancelled);",
-      "replace": "if (self.cstate.phase == .compacting) _ = self.cstep(.failed);"
+      "file": "src/engine/compact.blood",
+      "find": "{ let _ = e.compact_step(.Cancelled) }\n        assert",
+      "replace": "{ let _ = e.compact_step(.Failed) }\n        assert"
     },
     {
       "id": "resume_asks_verdict_again",
       "breaks": "asked once: a call that ran meets no hook and no permit again (K4)",
-      "find": "        if (try self.intentOf(index)) |at| return .{ .ran = at };\n",
+      "file": "src/engine/calls.blood",
+      "find": "    if e.intent_of(index) is .Some(at) { return .Some(.Ran { at: .Some(at) }) }\n",
       "replace": ""
     },
     {
       "id": "resume_forgets_denial",
       "breaks": "asked once: a denied call stays denied across a crash (K4)",
-      "find": "        if (self.laterCall()) return .{ .denied = no_intent };\n",
+      "file": "src/engine/calls.blood",
+      "find": "    if e.later_call() { return .Some(.Denied { at: .None }) }\n",
       "replace": ""
     },
     {
       "id": "replaced_input_unrecorded",
       "breaks": "a resumed turn makes the steps its log holds, with the input a hook replaced (J6)",
-      "find": "        if (hook.input == null and hook.parts.items.len == 0 and !denials) return;",
-      "replace": "        if (!denials) return;"
+      "file": "src/engine/calls.blood",
+      "find": "    if e.hooks.calls[index].input.is_none() && !parts && !denials { return }\n",
+      "replace": "    if !denials { return }\n"
     },
     {
       "id": "resume_weighs_again",
       "breaks": "a resumed turn repeats its log's choice between a model call and a summary (J6)",
-      "find": ".logged = logged,",
-      "replace": ".logged = .none,"
+      "file": "src/engine/compact.blood",
+      "find": "tokens, logged })\n",
+      "replace": "tokens, logged: .None })\n"
     },
     {
       "id": "failed_replay_keeps_step",
       "breaks": "J7: the finished record of a turn that failed in its last replayed batch follows the log's steps",
-      "find": "        const plan = journal.step(&self.jstate, .skip);\n        std.debug.assert(plan == .none);\n",
+      "file": "src/engine/store.blood",
+      "find": "    let _ = core.journal.step(mut e.log.state, .Skip)\n",
       "replace": ""
     },
     {
       "id": "overflow_stored_twice",
       "breaks": "a crash after a refused model call's record resumes from it",
-      "find": "        if (self.journal_on and from == .provider) {",
-      "replace": "        if (self.journal_on and (from == .provider or !self.replaying())) {"
+      "file": "src/engine/replay.blood",
+      "find": "    if stored[0] == 2 {\n",
+      "replace": "    if stored[0] == 2 {\n        if !e.replaying() {\n            e.overflow(\"the provider refused this model call for its size\", b\"\")\n            return\n        }\n"
     },
     {
       "id": "session_hook_lost",
       "breaks": "SessionStart runs again after a cancel ended the run before it answered (K1)",
-      "find": "        if (!self.session_started and self.hooked(.session_start))\n            return",
-      "replace": "        defer self.session_started = true;\n        if (!self.session_started and self.hooked(.session_start))\n            return"
+      "file": "src/engine/hooks.blood",
+      "find": "    if !e.hooks.session_started && e.hooked(.SessionStart) {\n        e.send",
+      "replace": "    if !e.hooks.session_started && e.hooked(.SessionStart) {\n        e.hooks.session_started = true\n        e.send"
     },
     {
       "id": "output_ignores_cancel",
       "breaks": "J12: a turn cancelled while it takes its structured output from its log ends cancelled",
-      "find": "        if (!self.replaying() and self.journaling() and self.jstate.cancelling) return self.cancel();\n",
+      "file": "src/engine/turn.blood",
+      "find": "    if !replaying && e.journaling() && e.log.state.cancelling {\n        e.cancel()\n        return\n    }\n",
       "replace": ""
     },
     {
       "id": "shortened_result_fails",
       "breaks": "J6: a resumed turn goes on past a result that its hook shortened and whose full text passes the limit",
-      "find": "            if (!self.dropResult(index, err)) return;\n            break :blk",
-      "replace": "            if (true) return self.resultFailed(err);\n            break :blk"
+      "file": "src/engine/calls.blood",
+      "find": "            if !e.drop_result(index) { return }\n            if how.emit",
+      "replace": "            if true {\n                e.fail_result_size()\n                return\n            }\n            if how.emit"
     },
     {
       "id": "denial_past_limit_fails",
       "breaks": "J6: a resumed turn goes on past a denial that finds no room after a result that its hook shortened",
-      "find": "self.reply.setResult(index, denial.text) catch |err|\n                    if (!self.dropResult(index, err)) return;",
-      "replace": "self.reply.setResult(index, denial.text) catch |err| return self.resultFailed(err);"
+      "file": "src/engine/calls.blood",
+      "find": "            if (try e.reply.set_result(index, text)).is_err() && !e.drop_result(index) { return }\n",
+      "replace": "            if (try e.reply.set_result(index, text)).is_err() {\n                e.fail_result_size()\n                return\n            }\n"
     },
     {
       "id": "yield_drops_send",
       "breaks": "a request sent while a yield waits for its stores survives the restart",
-      "find": " and !self.yield_asked) {\n                    // A hand",
-      "replace": ") {\n                    // A hand"
+      "file": "src/engine/queue.blood",
+      "find": " && !e.yield_asked {\n        // A hand",
+      "replace": " {\n        // A hand"
     },
     {
       "id": "queued_cancel_hangs",
       "breaks": "liveness: a run cancelled before the poll that begins it ends",
-      "find": "            (self.jstate.phase != .running or self.phase == .queued);",
-      "replace": "            (self.jstate.phase != .running);"
+      "find": "    let unrecorded = journaled && (e.log.state.phase != .Running || e.phase == .Queued)\n",
+      "replace": "    let unrecorded = journaled && e.log.state.phase != .Running\n    if journaled && !unrecorded && e.phase == .Queued {\n        // The finished record waits for a journal that no begin opened.\n        e.phase = .Closing\n        return\n    }\n"
     },
     {
       "id": "resumed_cancel_hangs",
       "breaks": "a resumed turn whose log ends with a cancel ends cancelled (J12)",
-      "find": "if (self.phase != .selecting and self.logGoesOn(.step)) return",
-      "replace": "if (self.phase != .selecting and self.replaying()) return"
+      "find": "e.phase != .Selecting && e.log_goes_on(false)",
+      "replace": "e.phase != .Selecting && e.replaying()"
     },
     {
       "id": "denial_taken_too_late",
       "breaks": "a denied call reads its own reason after a cancel and a crash (specs/015-hooks K11)",
-      "find": "            if (verdict == .denied) return @intCast(i);\n",
-      "replace": "            _ = verdict;\n"
+      "file": "src/engine/calls.blood",
+      "find": "            .Some(.Denied { .. }) => return .Some(i),\n            .Some(.Ran { .. }) => if",
+      "replace": "            .Some(_) => if"
     },
     {
       "id": "summary_starts_with_system",
       "breaks": "a summary request that drops old messages starts with no system message, which the Messages API refuses",
-      "find": "        while (from < s.cut and std.mem.startsWith(u8, self.history.items[from], system)) from += 1;",
-      "replace": "        std.debug.assert(system.len > 0);"
+      "file": "src/engine/compact.blood",
+      "find": "    while from < s.cut && e.history[from.to_u64()][..].starts_with(b\"{\\\"role\\\":\\\"system\\\"\") { from += 1 }\n",
+      "replace": ""
     },
     {
       "id": "steer_hook_skipped",
       "breaks": "UserPromptSubmit hooks answer for a prompt sent during a turn before a model reads it (specs/015-hooks K2)",
-      "find": "        if (steers.len == 0 or !self.hooked(.user_prompt_submit)) return self.tookSteers(then, steers);",
-      "replace": "        if (steers.len < 99) return self.tookSteers(then, steers);"
+      "file": "src/engine/queue.blood",
+      "find": "    if steers.is_empty() || !e.hooked(.UserPromptSubmit) {\n",
+      "replace": "    if steers.len() < 99 {\n"
     },
     {
       "id": "blocked_steer_sent",
       "breaks": "a prompt sent during a turn that a hook blocked reaches no model (specs/015-hooks K2)",
-      "find": "            self.asked_len -= 1;\n            const rest = self.asked[self.asked_at..self.asked_len];\n            @memmove(rest, self.asked[self.asked_at + 1 ..][0..rest.len]);\n",
-      "replace": "            self.asked_at += 1;\n"
+      "file": "src/engine/queue.blood",
+      "find": "        let _ = e.asked.steers.try_remove(e.asked.at)\n",
+      "replace": "        e.asked.at += 1\n"
     },
     {
       "id": "steer_before_session_hook",
       "breaks": "a turn that a new process resumed asks its SessionStart hooks before a steer's (specs/015-hooks K1)",
-      "find": "        if (!self.session_started and self.hooked(.session_start)) {\n            _ = self.sendTurnHook(.session_start);\n            return;\n        }\n",
-      "replace": ""
+      "file": "src/engine/queue.blood",
+      "find": "    let first = !e.hooks.session_started && e.hooked(.SessionStart)\n",
+      "replace": "    let first = false\n"
     },
     {
       "id": "replay_cancel_leaves_permit",
       "breaks": "a cancel during a replay withdraws the permits the host still asks for",
-      "find": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .permitting or self.reply.calls.items[i].op == 0) continue;",
-      "replace": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .waiting or self.reply.calls.items[i].op == 0) continue;"
+      "find": "if e.batch.calls[i].phase != .Permitting ||",
+      "replace": "if e.batch.calls[i].phase != .Waiting ||"
     }
   ]
 }
