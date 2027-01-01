@@ -49,6 +49,7 @@ struct handle {
   zeptos_host host;
   uint8_t *input;
   size_t input_len;
+  struct zeptos_blood_result *view;
 };
 
 // Where a host with no engine yet writes the limits that it passes to `zeptos_open`.
@@ -59,6 +60,8 @@ void zeptos_blood_engine_close(uint64_t box);
 int32_t zeptos_blood_engine_command(uint64_t box, uint64_t host, const uint8_t *bytes, size_t len);
 int32_t zeptos_blood_engine_complete(uint64_t box, uint64_t host, uint64_t id, uint32_t status, const uint8_t *bytes, size_t len);
 uint32_t zeptos_blood_engine_poll(uint64_t box, uint64_t host);
+uint32_t zeptos_blood_engine_view(uint64_t box, uint64_t reply, uint32_t requests);
+int32_t zeptos_blood_engine_standing(uint64_t box, const uint8_t *id, size_t len);
 
 #if defined(__wasm__)
 #define IMPORT(name) __attribute__((import_module("env"), import_name(#name)))
@@ -114,6 +117,7 @@ void EXPORT(zeptos_close)(void *engine) {
   zeptos_blood_engine_close(h->box);
   CHECK();
   zeptos_blood_drop(h->input, h->input_len);
+  zeptos_blood_result_free(h->view);
   zeptos_blood_drop(h, sizeof *h);
 }
 
@@ -158,3 +162,32 @@ uint32_t EXPORT(zeptos_poll)(void *engine) {
   CHECK();
   return open;
 }
+
+#if !defined(__wasm__)
+static const uint8_t *view(struct handle *h, uint32_t requests, size_t *len) {
+  zeptos_blood_result_free(h->view);
+  h->view = zeptos_blood_result_new();
+  if (h->view == NULL) return NULL;
+  uint32_t done = zeptos_blood_engine_view(h->box, (uint64_t)(uintptr_t)h->view, requests);
+  CHECK();
+  if (done == 0) return NULL;
+  *len = h->view->len;
+  return h->view->text;
+}
+
+// Where the engine stands, for a native host that drives a session by it (blood/engine/view.blood). The bytes are valid until the
+// next of these two calls. Returns NULL when memory runs out.
+const uint8_t *zeptos_state(void *engine, size_t *len) { return engine == NULL ? NULL : view(engine, 0, len); }
+
+// The requests of the session, in the same way.
+const uint8_t *zeptos_requests(void *engine, size_t *len) { return engine == NULL ? NULL : view(engine, 1, len); }
+
+// How request `id` stands: queued 0, started 1, steered 2, dequeued 3, or -1 when the session holds none of that id.
+int32_t zeptos_standing(void *engine, const uint8_t *id, size_t len) {
+  struct handle *h = engine;
+  if (h == NULL || (id == NULL && len != 0)) return -1;
+  int32_t standing = zeptos_blood_engine_standing(h->box, id, len);
+  CHECK();
+  return standing;
+}
+#endif

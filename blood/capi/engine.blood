@@ -78,3 +78,20 @@ pub fn engine_complete(raw: u64, host: u64, id: u64, status: u32, bytes: [u8]) -
 
 @export("zeptos_blood_engine_poll")
 pub fn engine_poll(raw: u64, host: u64) -> u32 needs { Host } { with_engine(raw, host, 0) { mut e => e.poll().to_i32() }.to_u32() }
+
+@export("zeptos_blood_engine_view")
+pub fn engine_view(raw: u64, reply: u64, requests: u32) -> u32 needs { Shim } {
+    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return 0 }
+    let mut out: Vec<u8> = []
+    if requests != 0 { e.push_requests(mut out) } else { e.push_view(mut out) }
+    std.hot.box_restore(move lease, move e)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_engine_standing")
+pub fn engine_standing(raw: u64, id: [u8]) -> i32 {
+    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return -1 }
+    let found = e.standing(id)
+    std.hot.box_restore(move lease, move e)
+    if found is .Some(code) { code.to_i32() } else { -1 }
+}
