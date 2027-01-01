@@ -4,7 +4,7 @@
 (* each model call carries, and to whom. The engine holds the provider and  *)
 (* model it writes requests for, the host holds the connection with its    *)
 (* address and key, and the history holds each reply with the pair that    *)
-(* wrote it (src/core/protocol/openai_chat.zig, `Tag`).                     *)
+(* wrote it (src/core/protocol, `Tag`).                     *)
 (*                                                                         *)
 (* The world: a call answers with text, with tool calls, or with a stream   *)
 (* that is cut after a tool call began. The caller switches the model at    *)

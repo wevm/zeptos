@@ -1,7 +1,7 @@
 /**
  * The hand: runs the harness's tool calls on a hand, a `zeptos hand`
  * process, in place of a local workspace, as `zeptos exec --runner-connect` and `zeptos exec --hand` do
- * (`src/host/hand.zig`, `src/host/drive.zig`). It runs in replace mode, the only one `zeptos` serves.
+ * (`bindings/zig/host/hand.zig`, `bindings/zig/host/drive.zig`). It runs in replace mode, the only one `zeptos` serves.
  * `connect` returns a WebSocket, a type that Zig lacks, so Zig has no `connect`.
  * @module
  */
@@ -361,7 +361,7 @@ function target(
   const { agent, sessionId, upgrade } = context
   if ('command' in options) {
     if (options.scope !== 'isolate') return { command: options.command }
-    // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig` does.
+    // The shell sets the name that the command reads, as `attachFor` in `bindings/zig/sdk/session.zig` does.
     const name = 'ZEPTOS_AGENT_SESSION'
     const line = agent === undefined ? `unset ${name}` : `export ${name}=${agent}`
     return { command: `${line}\n${options.command}` }

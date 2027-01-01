@@ -3,7 +3,7 @@ The attempts of one model call, for every seed, call index, Retry-After and sequ
 `Retry.tla` model-checks the laws for a few seeds, indices and Retry-After values. This file proves
 them for all, in core Lean with no library.
 
-`step` is `step` of `src/core/retry.zig`, rule for rule, in `Nat`. The Zig code computes in `u64`
+`step` is `step` of `src/core/retry`, rule for rule, in `Nat`. The Zig code computes in `u64`
 and saturates where a server's Retry-After could overflow. `sat` stands at the same places, and
 `no_overflow` shows that no other operation passes 2^64 - 1. `Good` bounds the time waited by the
 waits made, so a call waits at most 1,140 s (`waits_bounded`), a bound that one run reaches

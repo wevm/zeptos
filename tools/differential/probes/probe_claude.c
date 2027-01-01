@@ -1,4 +1,4 @@
-// The calls of blood/core/harness/claude for the differential calls (tools/differential/probe_claude.ts).
+// The calls of src/core/harness/claude for the differential calls (tools/differential/probe_claude.ts).
 #include "probe.h"
 
 uint32_t zeptos_blood_probe_claude(uint64_t reply, uint32_t kind, const uint8_t *at, size_t len);

@@ -1,6 +1,6 @@
 import CZeptos
 
-/// The frame ABI of `src/hand/wasm.zig`, as `internal/Hand.ts` calls it. The static library
+/// The frame ABI of `src/hand`, as `internal/Hand.ts` calls it. The static library
 /// borrows Swift buffers for one call. Copy both strings before freeing a result.
 @ZeptosActor enum HandCodec {
   struct Catalog {

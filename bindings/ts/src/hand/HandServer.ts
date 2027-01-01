@@ -1,13 +1,13 @@
 /**
- * A hand: serves tool calls from a brain, as `zeptos hand` does (`src/host/hand_server.zig`). It
+ * A hand: serves tool calls from a brain, as `zeptos hand` does (`bindings/zig/host/hand_server.zig`). It
  * listens for one brain at a time on a loopback WebSocket, with the bearer in the upgrade, or
  * serves one brain one JSON frame a line on stdin and stdout. Each `Call` runs on the workspace's
  * tools in `root`, the codex tools (`exec_command`, `apply_patch`) as the codex harness runs them
  * and the rest as the claude harness does. What each frame asks, the retained replies, selected
  * tools, the frame limit, the reply forms, and pricing are decided by `zeptos-hand-server.wasm`,
- * from the Zig code `zeptos hand` runs (`src/hand/server.zig`), and the tools by
+ * from the Zig code `zeptos hand` runs (`src/hand/server.blood`), and the tools by
  * `zeptos-workspace.wasm`. The brain runs Code Mode and sends individual workspace calls.
- * For older brains the server also accepts whole cells (`src/hand/cells.zig`). Node only,
+ * For older brains the server also accepts whole cells (`src/hand/cells.blood`). Node only,
  * for its sockets, filesystem, and processes.
  *
  * Differences from `zeptos hand`, each where it is made: a canceled codex command's process group gets

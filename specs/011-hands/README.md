@@ -260,7 +260,7 @@ progress. H7 and H8 covered a stale brain and a lazy start. jxom dropped them on
 no host used their code.
 
 - **H1. No frame to a hand carries a credential.** Inv `NoCredential`. Mutation `spec:leak_key`, `code:leak_key`. Test `replay:the frames to the hand hold`.
-- **H2. A call runs at most once on its hand, across reconnects and hand restarts.** Inv `Once`. Mutation `spec:resend_unknown`, `code:resend_unknown`. Test `zig:src/host/hand_server.zig#a brain whose connection drops mid-call dials again and resumes it, so the call runs once`.
+- **H2. A call runs at most once on its hand, across reconnects and hand restarts.** Inv `Once`. Mutation `spec:resend_unknown`, `code:resend_unknown`. Test `zig:bindings/zig/host/hand_server.zig#a brain whose connection drops mid-call dials again and resumes it, so the call runs once`.
 - **H3. A committed outcome is what happened. It holds a value the hand ran, `not dispatched` only for a call the hand never ran, and `unknown` only after the hand restarted or the deadline passed.** Inv `Honest`. Mutation `spec:cross_replies`, `code:cross_replies`. Test `sim:hands`.
 - **H4. A hand receives a request only after its step is durable and its request row is in the ledger.** Inv `Folded`. Mutation `spec:skip_record`, `code:skip_record`. Test `lab:hands`.
 - **H5. The brain acks a reply only after the ledger holds it, and until then the hand keeps it and sends it again on `resume`.** Inv `AckAfterStore`. Mutation `spec:ack_before_store`, `code:ack_before_store`. Test `lab:hands`.

@@ -3,7 +3,7 @@
  * `zeptos exec --runner-connect` and `zeptos exec --hand` drive it as they drive `zeptos hand`, and must send
  * the model the same requests, and the probes of `tests/golden/hand-*` must get the replies
  * the golden holds, after naming the workspace, tasks, and machine facts, as the native
- * test in `src/host/hand_server.zig` names them.
+ * test in `bindings/zig/host/hand_server.zig` names them.
  * @module
  */
 import * as ChildProcess from 'node:child_process'
@@ -227,7 +227,7 @@ function byReplyId(a: string, b: string) {
 
 /**
  * Sends a probe's steps to a TypeScript hand server in `dir` and compares each reply, charge
- * included, with the one the golden holds, as `probe` in `src/host/hand_server.zig` does.
+ * included, with the one the golden holds, as `probe` in `bindings/zig/host/hand_server.zig` does.
  */
 async function probe(options: { dir: string; name: string; pricing?: string; workspace: string }) {
   const steps = (

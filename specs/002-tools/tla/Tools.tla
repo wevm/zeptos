@@ -1,6 +1,6 @@
 -------------------------------- MODULE Tools --------------------------------
 (***************************************************************************)
-(* One reply's tool calls (src/core/tools.zig) and the world around them. *)
+(* One reply's tool calls (src/core/tools) and the world around them. *)
 (* The module is a pure state machine: the engine reports an event, step  *)
 (* answers with a plan, and the engine acts. Each reaction is folded into *)
 (* the world action that triggers it, because step does no I/O.           *)

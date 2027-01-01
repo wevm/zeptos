@@ -1,4 +1,4 @@
-//! Compares the journal file of `src/host/journal.zig` with the model in
+//! Compares the journal file of `bindings/zig/host/journal.zig` with the model in
 //! `specs/016-checkpoints/lean/Checkpoints.lean`. Each case is a file: the real `append` writes it,
 //! and the real `open` reads it whole, without its seal, cut, zeroed, extended, with an append cut over
 //! its seal or with flipped bits, with and without `salvage`. The model must write the same bytes,

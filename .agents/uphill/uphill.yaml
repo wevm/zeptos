@@ -179,10 +179,10 @@ testing:
   # tools/conventions.zig writes zeptos's two checks here, and the typescript pack writes its own.
   run: "${ZIG:-zig} build conventions"
   # One item per Zig file under src, which passes without a named test outside the fuzz tests.
-  # src/sdk/test.zig drives the SDK against zeptos-mock and skips.
+  # bindings/zig/sdk/test.zig drives the SDK against zeptos-mock and skips.
   unit-tests:
     title: "No unit tests"
-    description: "Write no unit tests. Test through a host: a scenario, a replay case, a simulation, or `src/sdk/test.zig` (AGENTS.md, Testing)."
+    description: "Write no unit tests. Test through a host: a scenario, a replay case, a simulation, or `bindings/zig/sdk/test.zig` (AGENTS.md, Testing)."
   # One item per example name, which passes when examples/<name>.zig and
   # bindings/ts/examples/<name>.ts both exist.
   parity:

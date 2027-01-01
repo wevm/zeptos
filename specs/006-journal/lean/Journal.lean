@@ -3,7 +3,7 @@ A restart runs no tool call again and reads every log this core wrote, for every
 size and every sequence of crashes. `Journal.tla` model-checks the laws with at most 4 steps and
 3 crashes. This file proves them with no bound, in core Lean with no library.
 
-`step` and `fold` are `step` and `fold` of `src/core/journal.zig`, rule for rule, over lists in
+`step` and `fold` are `step` and `fold` of `src/core/journal`, rule for rule, over lists in
 place of arrays. `fold` reads a log with `scan`, one record at a time, so what holds of a log holds
 of each start of it, which is what a crash leaves. `tests/labs/journal_model_lab.zig` compares both
 with the Zig code.

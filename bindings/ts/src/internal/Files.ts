@@ -1,6 +1,6 @@
 /**
- * The files of a shared session's prompts in a store (`src/remote/files.zig`, `specs/009-follow`
- * F10), as the Zig SDK's `src/sdk/files.zig`. A device writes a prompt's files into its own store,
+ * The files of a shared session's prompts in a store (`src/remote/files.blood`, `specs/009-follow`
+ * F10), as the Zig SDK's `bindings/zig/sdk/files.zig`. A device writes a prompt's files into its own store,
  * its sync copies them to the remote one, and the process that runs the session joins them for the
  * engine. A file's rows are its base64, cut every {@link pieceLength} characters.
  * @module

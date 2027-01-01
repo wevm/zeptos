@@ -1,5 +1,5 @@
-// What tests/engine/engine.zig reads of an engine between two calls, past blood/engine/view.blood. tests/engine/library.sh adds this
-// file to `blood/engine` in a copy of the tree, so the shipped library holds none of it. Numbers are little endian, and a text is its
+// What tests/engine/engine.zig reads of an engine between two calls, past src/engine/view.blood. tests/engine/library.sh adds this
+// file to `src/engine` in a copy of the tree, so the shipped library holds none of it. Numbers are little endian, and a text is its
 // length in 32 bits and its bytes.
 namespace engine
 

@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/workspace/record.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
-  "file": "src/workspace/record.zig",
+  "about": "Planted bugs in src/workspace. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/workspace",
   "code": [
     {
       "id": "forget_deletions",

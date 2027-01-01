@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/host/login.zig that src/sim/login.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/login_check.sh to fail.",
-  "file": "src/host/login.zig",
+  "about": "Planted bugs in bindings/zig/host/login.zig that bindings/zig/sim/login.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/login_check.sh to fail.",
+  "file": "bindings/zig/host/login.zig",
   "code": [
     {
       "id": "unlocked",

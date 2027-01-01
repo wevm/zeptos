@@ -442,7 +442,7 @@ const Server = struct {
             try request.respond("", .{ .status = .upgrade_required, .keep_alive = false });
             return false;
         };
-        // A ChatGPT request is compressed with zstd, as `src/host/net.zig` sends it. The
+        // A ChatGPT request is compressed with zstd, as `bindings/zig/host/net.zig` sends it. The
         // contract and the record see the decoded body, and the header stays in the record.
         const decoded = if (headerValue(
             headers.items,

@@ -786,7 +786,7 @@ export async function create<
     (defaultHand === undefined ? configured.workspace : state.hands.get(defaultHand))?.cells !==
     undefined
   const harness = chosenHarness ?? 'claude'
-  // The effort a child inherits when the session sets none, as `childEffort` in `src/engine.zig`.
+  // The effort a child inherits when the session sets none, as `childEffort` in `src/engine`.
   const childEffort =
     options.effort ?? (harness === 'claude' || harness === 'codex' ? 'medium' : '')
   // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
@@ -812,7 +812,7 @@ export async function create<
       return { option: 'deadline', reason: 'cannot accompany named hands' }
     if (maxDepth > 0 && !environment)
       return { option: 'maxDepth', reason: 'needs the workspace plugin' }
-    // As `setAgentLabels` of `src/engine.zig` checks them.
+    // As `setAgentLabels` of `src/engine` checks them.
     const labels = options.agentLabels ?? []
     if (
       labels.length > 16 ||
@@ -1091,7 +1091,7 @@ export async function create<
     await addProfile({ harness, id })
     return harness
   }
-  /** Places the child of a `spawn_agent` call, as `placeChild` of `src/sdk/session.zig` does. */
+  /** Places the child of a `spawn_agent` call, as `placeChild` of `bindings/zig/sdk/session.zig` does. */
   const placeChild = (call: { own: string; raw: string }): Promise<string> | string => {
     const input = (() => {
       try {
@@ -2073,7 +2073,7 @@ function arm(session: Session, at: number): void {
 
 /**
  * Renews the lease and runs the messages the owner claims every 100 ms until `stop`, each
- * answered as `zeptos exec` answers it (`src/host/inbox.zig`). A store failure leaves the messages
+ * answered as `zeptos exec` answers it (`bindings/zig/host/inbox.zig`). A store failure leaves the messages
  * for the next round. Once another process holds the lease the session disposes, which stops its
  * calls before the engine acts again (X1). With `serve`, from an explicit `inbox`, the timer keeps
  * the process alive as a server's does. Otherwise it keeps nothing alive on its own. A page in a

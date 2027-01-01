@@ -97,7 +97,7 @@ import Foundation
     static let selectHand: UInt16 = 12
   }
 
-  /// The most tool calls an engine runs at once, `max_running` in `src/host/drive.zig`.
+  /// The most tool calls an engine runs at once, `max_running` in `bindings/zig/host/drive.zig`.
   static let maxRunning = 16
   /// The flags of a `tool` operation the session's hand runs as a cell (`cell_flag`).
   static let cellFlag: UInt16 = 2
@@ -283,7 +283,7 @@ import Foundation
     var pushed = 0
     for text in host.notices?() ?? [] {
       let bytes = Array(JSON.object([("type", "notice"), ("text", .string(text))]).text.utf8)
-      // A full queue, or a harness without notices, loses the notice, as in src/host/drive.zig.
+      // A full queue, or a harness without notices, loses the notice, as in bindings/zig/host/drive.zig.
       let status = bytes.withUnsafeBufferPointer { zeptos_command(handle, $0.baseAddress, $0.count) }
       if status == 0 { pushed += 1 }
     }
@@ -512,7 +512,7 @@ import Foundation
       case .timedOut, .stopped:
         if left <= stallMs { return complete(op.id, 2, attemptText()) }
         // The engine closes the stream, which cancels the abandoned read. The text words the
-        // failure as `src/host/net.zig` does.
+        // failure as `bindings/zig/host/net.zig` does.
         return complete(
           op.id, 2,
           "the Messages stream sent no data for \(Int(stallMs / 1000)) s; the stream stalled")
@@ -663,7 +663,7 @@ import Foundation
   private func callOrPermit(_ op: Op) {
     let payload = String(decoding: op.payload, as: UTF8.self)
     // The engine writes the input last, after two escaped strings, so the first `","input":`
-    // starts it, as src/host/drive.zig reads it.
+    // starts it, as bindings/zig/host/drive.zig reads it.
     let parsed = (try? JSON.parse(payload)) ?? .object([])
     let raw: String = {
       guard let range = payload.range(of: "\",\"input\":") else { return "" }
@@ -755,7 +755,7 @@ import Foundation
     return result
   }
 
-  /// The text of a missed attempt deadline, as `src/host/net.zig` words it.
+  /// The text of a missed attempt deadline, as `bindings/zig/host/net.zig` words it.
   private func attemptText() -> String {
     "the attempt passed its deadline of \(Int(host.deadlines.attemptMs / 1000)) s"
   }

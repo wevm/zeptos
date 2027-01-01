@@ -1,5 +1,5 @@
-//! The filesystem that a native host passes to a tool call, as `src/workspace/fs.zig` declares it: one
-//! synchronous operation on one path each. `blood/workspace/fs/fs.blood` documents them.
+//! The filesystem that a native host passes to a tool call, as `src/workspace/fs` declares it: one
+//! synchronous operation on one path each. `src/workspace/fs/fs.blood` documents them.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;

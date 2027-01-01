@@ -2,7 +2,7 @@
 One process's side of an inbox, for every limit, every number of messages and every length of a
 run. `Inbox.tla` model-checks the laws with at most four processes that have one request each.
 
-`step` is `step` of `src/core/inbox.zig`, rule for rule, and `tests/labs/inbox_model_lab.zig`
+`step` is `step` of `bindings/zig/core/inbox.zig`, rule for rule, and `tests/labs/inbox_model_lab.zig`
 compares the two. `no_overlap` proves the arithmetic of the lease (`Lease timing` in the chapter),
 which no other check reaches. `Inbox_log.lean` proves what the rows of the log guarantee.
 -/
@@ -249,7 +249,7 @@ def deadline (t₀ ahead T : Int) : Int := t₀ + ahead + T
 /-- X1 between owners that both act: while the clocks differ by `s` and work outlives its check by
 at most `g`, `s + g ≤ ⌊T/4⌋` suffices. The owner checks its age at `t`, before `T - ⌊T/4⌋`, and
 its work ends at `done`. A challenger that reads the lease as free at `now` finds that work ended.
-`src/inbox/log.zig` reads a lease as free when `until <= now`. -/
+`src/inbox/log.blood` reads a lease as free when `until <= now`. -/
 theorem no_overlap (T t₀ owner challenger g t done now : Int)
     (margin : challenger - owner + g ≤ T / 4)
     (checked : t - t₀ < T - T / 4) (ends : done ≤ t + g)

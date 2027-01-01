@@ -1,7 +1,7 @@
 /**
  * A realtime voice in front of a session: the user talks to the voice, the voice hands each request
  * to the session's agent, and it speaks the gist of the agent's answer. Every decision comes from
- * `zeptos-voice.wasm`, the Zig code the Zig SDK's `Voice` runs (`src/voice/conversation.zig`).
+ * `zeptos-voice.wasm`, the Zig code the Zig SDK's `Voice` runs (`src/voice/conversation.blood`).
  *
  * The browser owns the audio and the connection to the voice model. {@link connect} opens the
  * session with the voice's {@link Provider}, from `zeptos/voices`, which holds its own credentials

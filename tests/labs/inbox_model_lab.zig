@@ -1,4 +1,4 @@
-//! Differential test of `src/core/inbox.zig` against the executable model in
+//! Differential test of `bindings/zig/core/inbox.zig` against the executable model in
 //! `specs/008-inbox/lean/Inbox.lean`, whose laws hold for every limit and every run.
 //!
 //! Usage: inbox_model_lab LEAN Inbox.lean

@@ -1,4 +1,4 @@
-// Test-only exports of `blood/reply` (probe_reply.c), for the differential calls.
+// Test-only exports of `src/reply` (probe_reply.c), for the differential calls.
 namespace capi
 
 struct Sources {

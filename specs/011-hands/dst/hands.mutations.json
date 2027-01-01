@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/hand/server.zig, the decisions under zeptos hand, that src/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/hands_check.sh to fail.",
+  "about": "Planted bugs in src/hand/server.zig, the decisions under zeptos hand, that bindings/zig/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/hands_check.sh to fail.",
   "file": "src/hand/server.zig",
   "code": [
     {

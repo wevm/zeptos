@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/host/hand.zig, the brain's connection to a hand, that src/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/hands_check.sh to fail.",
-  "file": "src/host/hand.zig",
+  "about": "Planted bugs in bindings/zig/host/hand.zig, the brain's connection to a hand, that bindings/zig/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/hands_check.sh to fail.",
+  "file": "bindings/zig/host/hand.zig",
   "code": [
     {
       "id": "ids_from_one",

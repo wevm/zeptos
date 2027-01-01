@@ -3,7 +3,7 @@ Each accepted request ends once and no steer is lost, for every capacity and eve
 commands. `Queue.tla` model-checks the laws with at most 5 requests. This file proves them with
 no bound, in core Lean with no library.
 
-`step` is `step` of `src/core/queue.zig`, rule for rule, over lists in place of arrays. The
+`step` is `step` of `src/core/queue`, rule for rule, over lists in place of arrays. The
 proofs balance books: a request enters when the core accepts it and leaves when it ends, and a
 steer enters when the turn takes it and leaves when a call reads it or its turn drops it.
 `tests/labs/queue_model_lab.zig` compares `step` here with the Zig code.

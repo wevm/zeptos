@@ -1,7 +1,7 @@
 /**
  * Trajectories: a session's events folded into one Harbor ATIF-v1.8 trajectory
  * (harbor-framework/harbor `rfcs/0001-trajectory-format.md`, Harbor 0.27.0), the document `zeptos exec
- * --trajectory` writes. The steps follow `src/host/trajectory.zig`, which `zeptos` and the Zig SDK's
+ * --trajectory` writes. The steps follow `bindings/zig/host/trajectory.zig`, which `zeptos` and the Zig SDK's
  * `Trajectory` share and which states the step rules and their differences from Harbor's
  * adapter. The `trajectory()` plugin of `zeptos/plugins` builds one with
  * `session.trajectory.get`: a prompt is a user step, a steered prompt one with `extra.steering`,

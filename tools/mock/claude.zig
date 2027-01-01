@@ -138,7 +138,7 @@ fn idFlag(arg: []const u8) ?[]const u8 {
 
 /// Maps the ids a host line draws to the recorded ones: a control request's id and a user
 /// message's `uuid`.
-/// A background task's id, which the workspace draws at random (`src/workspace/tasks.zig`), from
+/// A background task's id, which the workspace draws at random (`src/workspace/tasks`), from
 /// the first tool result that names it.
 fn learnTask(
     arena: Allocator,

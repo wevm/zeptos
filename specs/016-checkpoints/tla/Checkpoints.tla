@@ -1,6 +1,6 @@
 ---------------------------- MODULE Checkpoints ----------------------------
 (***************************************************************************)
-(* The native host's journal file (src/host/journal.zig): appends,         *)
+(* The native host's journal file (bindings/zig/host/journal.zig): appends,         *)
 (* checkpoints that start the file again, and a host that dies or loses    *)
 (* its power at any write, sync or rename. A file has two contents: `c`,   *)
 (* what the page cache shows to every process, and `d`, what the drive     *)

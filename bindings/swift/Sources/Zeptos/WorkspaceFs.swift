@@ -1,7 +1,7 @@
 import Foundation
 
 // The eight filesystem primitives the workspace exports of the static library call
-// (`src/workspace/wasm.zig`), which `zeptos-workspace.wasm` imports from `env` and
+// (`src/workspace`), which `zeptos-workspace.wasm` imports from `env` and
 // `internal/Workspace.ts` answers with Node's synchronous `fs` calls. Each answers with POSIX
 // calls in the same way: a status of `n >= 0` bytes written to `out` when they fit, -1 for
 // ENOENT, or `-2 - n` with an `n` byte error text, the errno name Node reports as `error.code`.

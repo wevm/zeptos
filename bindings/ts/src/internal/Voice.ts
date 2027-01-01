@@ -1,7 +1,7 @@
 /**
  * The bridge to `zeptos-voice.wasm`, which makes every decision of a voice
- * (`src/voice/conversation.zig`): it takes one input as JSON and returns the actions as JSON. The
- * ABI is documented at the top of `src/voice/wasm.zig`.
+ * (`src/voice/conversation.blood`): it takes one input as JSON and returns the actions as JSON. The
+ * ABI is documented at the top of `src/voice`.
  * @module
  */
 import type * as FsPromises from 'node:fs/promises'

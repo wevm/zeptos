@@ -2,7 +2,7 @@
 //! of `.agents/uphill/uphill.yaml`, whose descriptions `uphill rules --write` turns into rules.
 //!
 //! - `unit-tests`: one item per Zig file under `src`, which passes when it holds no unit test
-//!   (AGENTS.md, Testing). `src/sdk/test.zig` drives the SDK against `zeptos-mock`, so it is an
+//!   (AGENTS.md, Testing). `bindings/zig/sdk/test.zig` drives the SDK against `zeptos-mock`, so it is an
 //!   integration root and skips. A fuzz test, named `fuzz: ...`, stays (AGENTS.md, Testing), and
 //!   a bare `test { ... }` only references declarations, so neither counts.
 //! - `parity`: one item per example name, which passes when `examples/<name>.zig` and
@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
     std.mem.sort([]const u8, sources.items, {}, lessThan);
     for (sources.items) |path| {
         if (!std.mem.endsWith(u8, path, ".zig")) continue;
-        if (std.mem.eql(u8, path, "src/sdk/test.zig")) {
+        if (std.mem.eql(u8, path, "bindings/zig/sdk/test.zig")) {
             try w.print("unit-tests {s} skip\n", .{path});
             continue;
         }

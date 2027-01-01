@@ -3,11 +3,11 @@
 //! opens on the same store, and the scenario's steps go on. `scenarios.zig` runs it with
 //! `ZEPTOS_SCENARIO_SWEEP=I/N`, over every Nth crash from the Ith.
 //!
-//! A crash at an append leaves the append lost or landed. `src/sim/store.zig` shows that the
+//! A crash at an append leaves the append lost or landed. `bindings/zig/sim/store.zig` shows that the
 //! native file keeps the same contract at every file operation of an append, so these two ends
 //! stand for them. From the crash on, the store refuses every append until the next session
 //! opens, as a dead process sends none. No crash cuts an inbox row, since a sender writes those
-//! too and `src/sim/inbox_log.zig` crashes at each of them. The next session waits until the dead
+//! too and `bindings/zig/sim/inbox_log.zig` crashes at each of them. The next session waits until the dead
 //! one's lease ends, and a sender keeps waiting for its answer, as a second process does.
 //!
 //! A scenario that plants a failed append crashes after it, so its session starts three times. A

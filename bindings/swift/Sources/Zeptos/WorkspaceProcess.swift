@@ -1,7 +1,7 @@
 import Foundation
 
 /// The commands the workspace runs, as `internal/Workspace.ts` launches them on Node's
-/// `child_process` and the native host on `std.process` (`src/host/workspace.zig`): `bash -c` in
+/// `child_process` and the native host on `std.process` (`bindings/zig/host/workspace.zig`): `bash -c` in
 /// a new process group under `groupGuard`, with every signal at its default. One thread reads
 /// both pipes with `poll` and one waits for the exit, and both deliver to an `AsyncStream`, so the
 /// actor sees each stream's chunks in arrival order, as Node's `data` events arrive. iOS lets an

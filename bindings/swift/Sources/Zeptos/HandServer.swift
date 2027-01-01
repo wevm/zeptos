@@ -3,14 +3,14 @@ import CryptoKit
 import Foundation
 import Network
 
-/// A hand: serves tool calls from a brain, as `zeptos hand` does (`src/host/hand_server.zig`) and as
+/// A hand: serves tool calls from a brain, as `zeptos hand` does (`bindings/zig/host/hand_server.zig`) and as
 /// `HandServer` in `zeptos/hand` does. It listens for one brain at a time on a loopback
 /// WebSocket, with the bearer in the upgrade, or serves one brain one JSON frame a line on stdin
 /// and stdout. Each `Call` runs on the workspace's tools in `root`, the codex tools
 /// (`exec_command`, `apply_patch`) as the codex harness runs them and the rest as the claude
 /// harness does. What each frame asks, the retained replies, selected tools, the frame limit,
 /// the reply forms, and pricing are decided by the static library's hand server exports
-/// (`src/hand/server_wasm.zig`), the Zig code `zeptos hand` runs. The brain runs Code Mode and sends
+/// (`src/hand`), the Zig code `zeptos hand` runs. The brain runs Code Mode and sends
 /// individual workspace calls. The listener runs on macOS and iOS, and the tools need a host
 /// that may start processes, such as macOS.
 ///

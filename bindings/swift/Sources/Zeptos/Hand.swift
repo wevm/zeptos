@@ -312,7 +312,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     cellsHere = options.cells == .brain
     declared = options.workspace
     if options.scope == .isolate, case let .command(command) = options.endpoint {
-      // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig`.
+      // The shell sets the name that the command reads, as `attachFor` in `bindings/zig/sdk/session.zig`.
       let name = "ZEPTOS_AGENT_SESSION"
       let line = agent.map { "export \(name)=\($0)" } ?? "unset \(name)"
       endpoint = .command("\(line)\n\(command)")
@@ -485,7 +485,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   /// goes out in pieces, and its report comes back in pieces. A failure ends the cell, since the
   /// sandbox held its state.
   private func step(_ step: CellModule.Step) async -> CellModule.Outcome {
-    // `piece_bytes` and `max_transfer_bytes` in `src/host/cell_steps.zig`.
+    // `piece_bytes` and `max_transfer_bytes` in `bindings/zig/host/cell_steps.zig`.
     let pieceBytes = 512 << 10
     let maxReportBytes = 64 << 20
     let failed = CellModule.failed
@@ -812,7 +812,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
         continue
       }
       text += failed ? "failed:\n" : "returned:\n"
-      // Match lost_result_bytes in src/host/hand.zig without splitting a UTF-8 sequence.
+      // Match lost_result_bytes in bindings/zig/host/hand.zig without splitting a UTF-8 sequence.
       let bytes = result.utf8
       var prefix = bytes.prefix(2000)
       while !prefix.isEmpty && String(bytes: prefix, encoding: .utf8) == nil {

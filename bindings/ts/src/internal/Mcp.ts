@@ -1,8 +1,8 @@
 /**
  * The MCP servers of one session for the `mcp()` plugin: the processes and connections, as the
- * native host carries them (`src/host/mcp.zig`), and `zeptos-mcp.wasm`, which renders every
- * message and header and reads every answer with the Zig SDK's code (`src/mcp/client.zig`). The
- * ABI is documented at the top of `src/mcp/wasm.zig`.
+ * native host carries them (`bindings/zig/host/mcp.zig`), and `zeptos-mcp.wasm`, which renders every
+ * message and header and reads every answer with the Zig SDK's code (`src/mcp`). The
+ * ABI is documented at the top of `src/mcp`.
  *
  * {@link connect} opens each server in the 2026-07-28 era and falls back to the 2025 era when the
  * server refuses `server/discover`. It then lists the server's tools, page by page. A stdio server
@@ -23,7 +23,7 @@ import type * as FsPromises from 'node:fs/promises'
 
 import * as Errors from '../Errors.js'
 
-/** The most bytes one message holds, `max_message_bytes` in `src/host/mcp.zig`. */
+/** The most bytes one message holds, `max_message_bytes` in `bindings/zig/host/mcp.zig`. */
 const maxMessageBytes = 8 << 20
 /** The most pages of `tools/list` one server sends, `max_pages`. */
 const maxPages = 64
@@ -171,7 +171,7 @@ type Transport = {
 
 /** The client module's exports. */
 export type Module = {
-  /** The instance's exports, typed as `src/mcp/wasm.zig` declares them. */
+  /** The instance's exports, typed as `src/mcp` declares them. */
   exports: Exports
 }
 

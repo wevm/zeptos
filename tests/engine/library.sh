@@ -11,9 +11,9 @@ case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 tree=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-engine-tests.XXXXXX")
 trap 'rm -rf "$tree"' EXIT
 trap 'exit 130' INT TERM
-cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$root/tools" "$tree"
-cp "$here/internals.blood" "$tree/blood/engine/internals.blood"
+cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$root/tools" "$tree"
+cp "$here/internals.blood" "$tree/src/engine/internals.blood"
 # tools/library.sh leaves out each probe_*.c.
-cp "$here/chat.blood" "$tree/blood/capi/engine_chat.blood"
-for half in blood c; do cp "$here/probe_engine.$half" "$tree/blood/capi/engine_internals.$half"; done
+cp "$here/chat.blood" "$tree/src/capi/engine_chat.blood"
+for half in blood c; do cp "$here/probe_engine.$half" "$tree/src/capi/engine_internals.$half"; done
 "$tree/tools/library.sh" "$1" "$out"

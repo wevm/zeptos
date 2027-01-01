@@ -1,4 +1,4 @@
-// Test-only exports of `blood/reply`, which tools/differential/oracle/probe_reply.zig has too. A list of texts has a zero byte between two of them.
+// Test-only exports of `src/reply`, which tools/differential/oracle/probe_reply.zig has too. A list of texts has a zero byte between two of them.
 //
 // - `zr_reply(protocol, max_bytes, max_results, max_calls, body, results)`: all that the engine
 //   reads of the reply that an event stream makes. Each of `results` starts with a byte of flags, 1 for an

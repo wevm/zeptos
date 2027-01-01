@@ -43,6 +43,8 @@ const Packet = struct {
     traced: bool = false,
     /// No core owns the chapter, so its lab imports the whole engine and drives it as a host does.
     engine: bool = false,
+    /// The core, when it belongs to the Zig host, whose lab is Zig too.
+    zig: ?[]const u8 = null,
 };
 
 /// One lab run: a config, and the lab's arguments after the graph.
@@ -125,6 +127,7 @@ const packets = [_]Packet{
     .{
         .name = "login",
         .dir = "specs/013-login",
+        .zig = "bindings/zig/core/login.zig",
         .labs = &.{
             .{ .config = "login", .args = &.{} },
             // The walk reads a 925 MB graph and peaks at 1.9 GB.
@@ -151,42 +154,41 @@ const packets = [_]Packet{
 };
 
 /// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
-/// an executable model, and `tests/labs/<name>_model_lab.zig` compares the model with `core`.
+/// an executable model, and `tests/labs/<name>_model_lab` compares the model with the core.
 /// `bugs` are planted in the model, and `core_bugs` in the core.
 const Proof = struct {
     name: []const u8,
     /// The name that `-Dpackets=` selects.
     packet: []const u8,
     dir: []const u8,
-    core: []const u8,
+    /// The file that the lab compares with the model when it belongs to the Zig host.
+    zig: ?[]const u8 = null,
     bugs: []const u8 = "lean/mutations.json",
     core_bugs: []const u8 = "tla/mutations.json",
 };
 
 const lean_proofs = [_]Proof{
-    .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
-    .{ .name = "tools", .packet = "tools", .dir = "specs/002-tools", .core = "src/core/tools.zig" },
-    .{ .name = "retry", .packet = "retry", .dir = "specs/003-retry", .core = "src/core/retry.zig" },
-    .{ .name = "queue", .packet = "queue", .dir = "specs/004-queue", .core = "src/core/queue.zig" },
-    .{ .name = "compaction", .packet = "compaction", .dir = "specs/005-compaction", .core = "src/core/compaction.zig" },
-    .{ .name = "journal", .packet = "journal", .dir = "specs/006-journal", .core = "src/core/journal.zig" },
-    .{ .name = "cells", .packet = "cells", .dir = "specs/007-cells", .core = "src/core/cells.zig" },
-    .{ .name = "follow", .packet = "follow", .dir = "specs/009-follow", .core = "src/core/follow.zig" },
-    .{ .name = "inbox", .packet = "inbox", .dir = "specs/008-inbox", .core = "src/core/inbox.zig" },
+    .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn" },
+    .{ .name = "tools", .packet = "tools", .dir = "specs/002-tools" },
+    .{ .name = "retry", .packet = "retry", .dir = "specs/003-retry" },
+    .{ .name = "queue", .packet = "queue", .dir = "specs/004-queue" },
+    .{ .name = "compaction", .packet = "compaction", .dir = "specs/005-compaction" },
+    .{ .name = "journal", .packet = "journal", .dir = "specs/006-journal" },
+    .{ .name = "cells", .packet = "cells", .dir = "specs/007-cells" },
+    .{ .name = "follow", .packet = "follow", .dir = "specs/009-follow" },
+    .{ .name = "inbox", .packet = "inbox", .dir = "specs/008-inbox" },
     .{
         .name = "inbox_log",
         .packet = "inbox",
         .dir = "specs/008-inbox",
-        .core = "src/inbox/log.zig",
         .bugs = "lean/inbox_log.mutations.json",
         .core_bugs = "dst/inbox_log.mutations.json",
     },
-    .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree", .core = "src/core/tree.zig" },
+    .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree" },
     .{
         .name = "hands",
         .packet = "hands",
         .dir = "specs/011-hands",
-        .core = "src/core/hands.zig",
         // The table in `tla` also plants a bug in the frames, which the proof does not model.
         .core_bugs = "lean/hands.core.json",
     },
@@ -194,7 +196,6 @@ const lean_proofs = [_]Proof{
         .name = "memory",
         .packet = "hands",
         .dir = "specs/011-hands",
-        .core = "src/hand/memory.zig",
         .bugs = "lean/memory.mutations.json",
         .core_bugs = "lean/memory.core.json",
     },
@@ -202,7 +203,6 @@ const lean_proofs = [_]Proof{
         .name = "delegate",
         .packet = "delegate",
         .dir = "specs/012-delegate",
-        .core = "src/core/delegate.zig",
         // The table in `tla` also plants bugs in the engine and the sandbox.
         .core_bugs = "lean/delegate.core.json",
     },
@@ -210,7 +210,6 @@ const lean_proofs = [_]Proof{
         .name = "record",
         .packet = "delegate",
         .dir = "specs/012-delegate",
-        .core = "src/workspace/record.zig",
         .bugs = "lean/record.mutations.json",
         .core_bugs = "lean/record.core.json",
     },
@@ -218,7 +217,6 @@ const lean_proofs = [_]Proof{
         .name = "hooks",
         .packet = "hooks",
         .dir = "specs/015-hooks",
-        .core = "src/core/hooks.zig",
         // The table in `tla` plants bugs in the engine, which the proof of the merge cannot show.
         .core_bugs = "lean/core.mutations.json",
     },
@@ -226,14 +224,13 @@ const lean_proofs = [_]Proof{
         .name = "checkpoints",
         .packet = "checkpoints",
         .dir = "specs/016-checkpoints",
-        .core = "src/host/journal.zig",
+        .zig = "bindings/zig/host/journal.zig",
         .core_bugs = "dst/store.mutations.json",
     },
     .{
         .name = "sse",
         .packet = "streams",
         .dir = "specs/018-streams",
-        .core = "src/core/sse.zig",
         .bugs = "lean/sse.mutations.json",
         .core_bugs = "dst/sse.mutations.json",
     },
@@ -241,7 +238,6 @@ const lean_proofs = [_]Proof{
         .name = "websocket",
         .packet = "streams",
         .dir = "specs/018-streams",
-        .core = "src/core/websocket.zig",
         .bugs = "lean/websocket.mutations.json",
         .core_bugs = "dst/websocket.mutations.json",
     },
@@ -280,93 +276,36 @@ pub fn build(b: *std.Build) void {
     const full = b.option(bool, "full", "Run simulations over their full seeds and model-check deep bounds (default off)") orelse false;
     const wasm_opt = b.option([]const u8, "wasm-opt", "Binaryen wasm-opt for the wasm modules") orelse b.graph.environ_map.get("WASM_OPT") orelse "wasm-opt";
 
-    // The pure cores, as one module that hosts and tools import.
-    const core = b.addModule("zeptos-core", .{
-        .root_source_file = b.path("src/core/core.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-
     // The protocol families the engine links, so an embedder pays for one protocol and its
     // harnesses.
     const families = parseFamilies(b, b.option([]const u8, "families", "Protocol families to link: anthropic, openai, chat, gemini, or several comma-separated (default all)") orelse "anthropic,openai,chat,gemini");
 
-    // The Code Mode cell loop, which the engine and the hand run (src/cells).
-    const cells = cellsModule(b, core, target, optimize);
+    libraries = .{
+        .zeptos = b.option([]const u8, "library", "The absolute path of a C library that tools/library.sh built for this target, in place of a build"),
+        .zembed = b.option(std.Build.LazyPath, "zembed-libraries", "Directory of Zembed's C libraries, in place of a build of the pinned commit"),
+    };
 
-    // The engine composes the cores behind the boundary. The C ABI wraps it.
-    // Blood's C library (tools/library.sh) serves every module that bindings/zig has when `-Dlibrary`
-    // names one.
-    const library_path = b.option([]const u8, "library", "The absolute path of the C library that tools/library.sh built, which serves the modules of bindings/zig in place of src");
-    const library: ?std.Build.LazyPath = if (library_path) |path| .{ .cwd_relative = path } else null;
-    const engine = b.addModule("zeptos-engine", .{
-        .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = cells } },
-    });
-
-    _ = served(engine, library);
-
-    // The tool semantics over a host filesystem interface, shared by the native and wasm hosts.
-    const workspace = served(b.addModule("zeptos-workspace", .{
-        .root_source_file = b.path(if (library == null) "src/workspace/workspace.zig" else "bindings/zig/workspace.zig"),
-        .target = target,
-        .optimize = optimize,
-    }), library);
-
-    // The agent tree's semantics over `core.tree`, shared by the native and wasm hosts.
-    const tree = b.addModule("zeptos-tree", .{ .target = target, .optimize = optimize });
-    serveTree(b, tree, core, library);
-
-    // Both sides of the hands protocol, for `zeptos hand` and for a session that runs its tools on a hand.
-    const hand = handModule(b, core, cells, target, optimize, library);
-
-    // A session's inbox and lease as rows of one store log, shared by the Zig SDK and
-    // zeptos-inbox.wasm (src/inbox/log.zig).
-    const inbox = inboxModule(b, target, optimize, core, library);
-
-    // A device's side of a session shared through a remote store, and the store server's rules,
-    // shared by the Zig SDK and zeptos-remote.wasm (src/remote/remote.zig).
-    const remote = remoteModule(b, target, optimize, core, inbox, library);
-
-    // The client side of MCP, shared by the native host and zeptos-mcp.wasm
-    // (src/mcp/client.zig).
-    const mcp = b.createModule(.{
-        .root_source_file = b.path("src/mcp/client.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "core", .module = core }},
-    });
-
-    // A GPT-Live voice in front of a session, shared by the Zig SDK and zeptos-voice.wasm
-    // (src/voice/conversation.zig).
-    const voice = voiceModule(b, target, optimize, library);
-    // The Claude Code bridge, shared by the Zig SDK and zeptos-claude-code.wasm
-    // (src/sdk/claude_code/bridge.zig).
-    const claude_code = claudeCodeModule(b, target, optimize, library);
-
-    // The native shell.
-    const host = b.addModule("zeptos-host", .{
-        .root_source_file = b.path("src/host/host.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp } },
-    });
+    // The Zig binding over the C library, and the native host on it.
+    const library = zeptosLibrary(b, target, families);
+    const modules: Modules = .init(b, target, optimize, families, library);
+    const core = modules.core;
+    const engine = modules.engine;
+    const host = modules.host;
+    for ([_]struct { []const u8, *std.Build.Module }{ .{ "zeptos-core", core }, .{ "zeptos-engine", engine }, .{ "zeptos-workspace", modules.workspace }, .{ "zeptos-tree", modules.tree }, .{ "zeptos-host", host } }) |entry|
+        b.modules.put(b.allocator, entry[0], entry[1]) catch @panic("OOM");
 
     // Release builds ship without debug info, and `-Dstrip=false` keeps it for profiling.
     const strip = b.option(bool, "strip", "Strip debug info (default: on for release modes)") orelse (optimize != .debug);
-    // Code Mode cells run in a Zembed sandbox in process (`src/sdk/sandbox.zig`), in `zeptos` and
-    // the SDK alike. Its own module, since the hand-built simulation checks compile the host
-    // without Zembed. `zeptos` takes no host's sandbox, so it links the default image (`zeptosSandbox`).
-    const sandbox = b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host }, .{ .name = "zembed", .module = zembedSdk(b, target, optimize) } } });
-    const zeptos_sandbox = zeptosSandbox(b, target, optimize, core, host);
-    const zeptos = zeptosWith(b, "zeptos", target, optimize, strip, engine, host, zeptos_sandbox, false, library);
+    // Code Mode cells run in a Zembed sandbox in process (`bindings/zig/sdk/sandbox.zig`), in `zeptos` and
+    // the SDK alike. `zeptos` takes no host's sandbox, so it links the default image.
+    const sandbox = modules.sandbox(.web);
+    const zeptos_sandbox = modules.sandbox(.esnext);
+    const zeptos = zeptosWith(b, "zeptos", modules, strip, zeptos_sandbox, false);
     b.installArtifact(zeptos);
     // A `zeptos` whose task ids are counted, for goldens and fixtures that name counted ids, and which
     // parks every idle agent: replay and the TypeScript workspace test run it, as they run
     // `zeptos-mock`. The shipped `zeptos` has no switch.
-    const zeptos_counted = zeptosWith(b, "zeptos-counted", target, optimize, strip, engine, host, zeptos_sandbox, true, library);
+    const zeptos_counted = zeptosWith(b, "zeptos-counted", modules, strip, zeptos_sandbox, true);
     b.installArtifact(zeptos_counted);
 
     const check = b.step("check", "Compile everything without running it");
@@ -374,17 +313,13 @@ pub fn build(b: *std.Build) void {
 
     // The SDK: clients and sessions over the engine and the native host, as the TypeScript
     // package offers them.
-    const sdk = b.addModule("zeptos", .{
-        .root_source_file = b.path("src/sdk/zeptos.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "host", .module = host }, .{ .name = "inbox", .module = inbox }, .{ .name = "remote", .module = remote }, .{ .name = "voice", .module = voice }, .{ .name = "claude_code", .module = claude_code }, .{ .name = "sandbox", .module = sandbox } },
-    });
+    const sdk = modules.sdk(sandbox);
+    b.modules.put(b.allocator, "zeptos", sdk) catch @panic("OOM");
 
     // `zeptos.store.Sql` on the system's libsqlite3, for `store.Sqlite`. Only a program that
     // imports it links libsqlite3, as only a Node program that imports `node:sqlite` loads it.
     const sqlite3 = b.addModule("zeptos-sqlite3", .{
-        .root_source_file = b.path("src/sdk/sqlite3.zig"),
+        .root_source_file = b.path("bindings/zig/sdk/sqlite3.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -444,7 +379,7 @@ pub fn build(b: *std.Build) void {
 
     // Unit tests.
     const test_step = b.step("test", "Run unit tests");
-    const unit_roots = [_][]const u8{ "src/core/core.zig", "tools/graph.zig", "tools/tlc.zig", "src/sim/io.zig", "src/wasm_heap.zig" };
+    const unit_roots = [_][]const u8{ "bindings/zig/core/core.zig", "tools/graph.zig", "tools/tlc.zig", "bindings/zig/sim/io.zig" };
     for (unit_roots) |root| {
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
@@ -454,59 +389,39 @@ pub fn build(b: *std.Build) void {
     const mock_tests = b.addTest(.{ .root_module = zeptos_sim.root_module });
     test_step.dependOn(&b.addRunArtifact(mock_tests).step);
     check.dependOn(&mock_tests.step);
-    // Modules with imports get their own test roots.
-    const engine_tests = b.addTest(.{ .root_module = engine });
-    const abi_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("src/abi.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "engine", .module = engine }, .{ .name = "wasm_heap", .module = b.createModule(.{ .root_source_file = b.path("src/wasm_heap.zig"), .target = target, .optimize = optimize }) } },
-    }) });
-    const workspace_tests = b.addTest(.{ .root_module = workspace });
-    const tree_tests = b.addTest(.{ .root_module = tree });
-    const inbox_tests = b.addTest(.{ .root_module = inbox });
-    const voice_tests = b.addTest(.{ .root_module = voice });
-    const hand_tests = b.addTest(.{ .root_module = hand });
     // The host's tests run turns against zeptos-mock, so their module also has the mock's path.
     const host_options = b.addOptions();
     host_options.addOptionPath("zeptos_mock", mock.getEmittedBin());
     host_options.addOptionPathDirectory("fixtures", b.path("tests/fixtures"));
-    const host_test_module = b.createModule(.{
-        .root_source_file = b.path("src/host/host.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp }, .{ .name = "options", .module = host_options.createModule() } },
-    });
+    const host_test_module = modules.hostModule(&.{.{ .name = "options", .module = host_options.createModule() }});
     // The hand server's tests run cells, so they reach the sandbox runtime over this host module.
-    host_test_module.addImport("sandbox", b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host_test_module }, .{ .name = "zembed", .module = zembedSdk(b, target, optimize) } } }));
+    host_test_module.addImport("sandbox", b.createModule(.{ .root_source_file = b.path("bindings/zig/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host_test_module }, .{ .name = "zembed", .module = zembedModule(b, target, optimize, .web) } } }));
     const host_tests = b.addTest(.{ .root_module = host_test_module });
     const cli_tests = b.addTest(.{ .root_module = zeptos.root_module });
-    // The Chat Completions reducer and writer against `tests/oracle/openai-chat`, over the shared
-    // corpus.
-    const chat_options = b.addOptions();
-    chat_options.addOptionPathDirectory("corpus", b.path("tests/fixtures/openai-chat"));
-    chat_options.addOptionPathDirectory("goldens", b.path("tests/oracle/openai-chat"));
-    const chat_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tests/openai_chat.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "options", .module = chat_options.createModule() } },
-    }) });
-    for ([_]*std.Build.Step.Compile{ engine_tests, abi_tests, workspace_tests, tree_tests, hand_tests, inbox_tests, voice_tests, host_tests, cli_tests, chat_tests }) |t| {
-        // The library defines the functions that src/abi.zig exports.
-        if (library != null and t == abi_tests) continue;
+    for ([_]*std.Build.Step.Compile{ host_tests, cli_tests }) |t| {
         test_step.dependOn(&b.addRunArtifact(t).step);
         check.dependOn(&t.step);
     }
+    // The kernel's tests and the models that `verify` explores, which Blood runs.
+    const kernel_tests = parallel(b.addSystemCommand(&.{ "blood", "test", "src" }));
+    kernel_tests.setCwd(b.path("."));
+    const kernel_step = b.step("kernel", "Run the tests of src with Blood");
+    kernel_step.dependOn(&kernel_tests.step);
+    test_step.dependOn(kernel_step);
 
-    // The engine's tests that left src/engine.zig, on the Zig engine, or on Blood's when `-Dlibrary` names a library of
-    // tests/engine/library.sh. That one also serves the Chat Completions reducer.
-    const moved_step = b.step("engine-tests", "Run the engine's tests from src/engine.zig on either engine");
+    // The engine through its boundary, on a library that also holds the probes of tests/engine.
+    const moved_step = b.step("engine-tests", "Run the engine's tests through the C library");
+    const moved_build = b.addSystemCommand(&.{ "sh", "tests/engine/library.sh", libraryTarget(target.result) });
+    const moved_library = moved_build.addOutputFileArg("zeptos-engine-tests.a");
+    moved_build.setName("library engine-tests");
+    moved_build.setCwd(b.path("."));
+    moved_build.has_side_effects = true;
+    const moved_modules: Modules = .init(b, target, optimize, families, moved_library);
     const moved_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/engine/engine.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine } },
+        .imports = &.{ .{ .name = "core", .module = moved_modules.core }, .{ .name = "engine", .module = moved_modules.engine } },
     }) });
     for ([_][]const u8{ "anthropic_hello.sse", "claude_cell.json", "codex_cell.json", "codex_exec_echo.json", "codex_ping.json" }) |name| {
         const path = b.fmt("core/fixtures/{s}", .{name});
@@ -515,9 +430,9 @@ pub fn build(b: *std.Build) void {
     const moved_run = b.addRunArtifact(moved_tests);
     moved_run.setCwd(b.path("."));
     moved_step.dependOn(&moved_run.step);
-    if (library) |path| {
+    {
         const blood_chat = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("tests/engine/chat.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
-        blood_chat.root_module.addObjectFile(path);
+        blood_chat.root_module.addObjectFile(moved_library);
         const blood_chat_run = b.addRunArtifact(blood_chat);
         blood_chat_run.setCwd(b.path("."));
         moved_step.dependOn(&blood_chat_run.step);
@@ -527,7 +442,7 @@ pub fn build(b: *std.Build) void {
     const tidy_exe = devTool(b, "tidy", "tools/tidy.zig", &.{});
     const tidy_run = parallel(b.addRunArtifact(tidy_exe));
     tidy_run.setCwd(b.path("."));
-    const fmt = b.addFmt(.{ .paths = &.{ b.path("build.zig"), b.path("src"), b.path("tools"), b.path("tests"), b.path("bench"), b.path("examples") }, .check = true });
+    const fmt = b.addFmt(.{ .paths = &.{ b.path("build.zig"), b.path("bindings/zig"), b.path("tools"), b.path("tests"), b.path("bench"), b.path("examples") }, .check = true });
     const tidy = b.step("tidy", "Check layering, banned APIs, and formatting");
     tidy.dependOn(&tidy_run.step);
     tidy.dependOn(&fmt.step);
@@ -541,13 +456,13 @@ pub fn build(b: *std.Build) void {
 
     // The provider index of every binding. With `-Dmodels=FILE`, the list that
     // `tools/providers/list.ts` writes from the revision in oracle.lock, it first imports the
-    // definitions into `src/core/providers.zig`, and a second run without it writes the bindings.
+    // definitions into `bindings/zig/core/providers.zig`, and a second run without it writes the bindings.
     const core_import: std.Build.Module.Import = .{ .name = "core", .module = core };
     const providers = b.step("providers", "Write each binding's provider index, or import -Dmodels=FILE");
     if (b.option([]const u8, "models", "The provider list `zig build providers` imports")) |list| {
         const import = b.addRunArtifact(devTool(b, "providers-import", "tools/providers/import.zig", &.{core_import}));
         import.setCwd(b.path("."));
-        import.addArgs(&.{ list, "tests/fixtures/providers", "src/core/providers.zig" });
+        import.addArgs(&.{ list, "tests/fixtures/providers", "bindings/zig/core/providers.zig" });
         import.has_side_effects = true;
         providers.dependOn(&import.step);
     } else {
@@ -582,6 +497,12 @@ pub fn build(b: *std.Build) void {
     providers_check.dependOn(&providers_check_run.step);
 
     // Spec, lab, mutate, trace.
+    // The labs of tests/labs as one Blood program, which takes a packet's name and then the lab's arguments.
+    const labs_build = b.addSystemCommand(&.{ "sh", "tests/labs/build.sh" });
+    const labs = labs_build.addOutputFileArg("labs");
+    labs_build.setName("labs");
+    labs_build.setCwd(b.path("."));
+    labs_build.has_side_effects = true;
     const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const tlc_exe = devTool(b, "tlc", "tools/tlc.zig", &.{});
     const mutate_exe = devTool(b, "mutate", "tools/mutate.zig", &.{});
@@ -626,26 +547,36 @@ pub fn build(b: *std.Build) void {
         trace.dependOn(&trace_run.step);
         if (packet.labs.len == 0) continue;
 
-        const lab_exe = b.addExecutable(.{
+        // The hooks lab drives the engine through its boundary, and the login lab a core of the Zig host, both
+        // in Zig. The others walk a core in Blood.
+        const lab_core: ?*std.Build.Module = if (packet.zig) |path|
+            b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .ReleaseSafe })
+        else if (packet.engine)
+            Modules.init(b, b.graph.host, .ReleaseSafe, families, zeptosLibrary(b, b.graph.host, families)).engine
+        else
+            null;
+        const lab_exe: ?*std.Build.Step.Compile = if (lab_core) |module| b.addExecutable(.{
             .name = b.fmt("{s}_lab", .{packet.name}),
             .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("tests/labs/{s}_lab.zig", .{packet.name})),
                 .target = b.graph.host,
                 .optimize = .ReleaseSafe,
-                .imports = &.{
-                    if (packet.engine) .{ .name = "engine", .module = labEngine(b, library) } else .{ .name = packet.name, .module = b.createModule(.{ .root_source_file = b.path(b.fmt("src/core/{s}.zig", .{packet.name})), .target = b.graph.host, .optimize = .ReleaseSafe }) },
-                    .{ .name = "graph", .module = graph_mod },
-                },
+                .imports = &.{ .{ .name = if (packet.engine) "engine" else packet.name, .module = module }, .{ .name = "graph", .module = graph_mod } },
             }),
-        });
+        }) else null;
         // The check script gets each lab's graph and arguments, in the order of `labs`.
         var lab_check: std.ArrayList([]const u8) = .empty;
-        lab_check.appendSlice(b.allocator, &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe }) catch @panic("OOM");
+        lab_check.appendSlice(b.allocator, if (lab_exe != null) &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe } else &.{ "tests/labs/check.sh", packet.name }) catch @panic("OOM");
 
         for (packet.labs, dumps) |config, dump| {
             // The lab walks the graph TLC dumps for the config.
             const graph = b.fmt("/tmp/zeptos-graph-{s}.dot", .{config.config});
-            const lab_run = parallel(b.addRunArtifact(lab_exe));
+            const lab_run = parallel(if (lab_exe) |exe| b.addRunArtifact(exe) else walk: {
+                const run = std.Build.Step.Run.create(b, "labs");
+                run.addFileArg(labs);
+                run.addArg(packet.name);
+                break :walk run;
+            });
             lab_run.setName(b.fmt("lab {s}", .{config.config}));
             lab_run.addArg(graph);
             lab_run.addArgs(config.args);
@@ -665,20 +596,27 @@ pub fn build(b: *std.Build) void {
     // lab compares with the core, and each planted bug in the core must fail that comparison.
     const proofs = b.step("proofs", "Check the Lean proofs, compare their models with the cores, and require each planted bug to fail one");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
-        const lean_mod = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug });
-        // The rows of a store log read their decisions from the cores.
-        const lab_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = b.graph.host, .optimize = .Debug });
         for (lean_proofs) |proof| {
             if (!selected(only_packets, proof.packet)) continue;
             const file = b.fmt("{s}/lean/{s}.lean", .{ proof.dir, capitalized(b, proof.name) });
             plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.bugs }), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
 
-            const model_lab = devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
-                .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "core", .module = lab_core }} }) },
-                .{ .name = "lean", .module = lean_mod },
+            // The lab compares the core with the proof's executable model, and each bug planted in the core must fail it.
+            const table = b.pathJoin(&.{ proof.dir, proof.core_bugs });
+            const name = b.fmt("model-{s}", .{proof.name});
+            const model_run = parallel(if (proof.zig) |path| b.addRunArtifact(devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
+                .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "core", .module = modules.core }} }) },
+                .{ .name = "lean", .module = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug }) },
+            })) else walk: {
+                const run = std.Build.Step.Run.create(b, name);
+                run.addFileArg(labs);
+                run.addArgs(&.{ "model", proof.name });
+                break :walk run;
             });
-            check.dependOn(&model_lab.step);
-            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.core_bugs }), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
+            model_run.addArgs(&.{ lean_exe, file });
+            model_run.setCwd(b.path("."));
+            proofs.dependOn(&model_run.step);
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = table, .name = name, .check = if (proof.zig) |path| &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, path, file } else &.{ "tests/labs/check.sh", "model", proof.name, lean_exe, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
         }
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
@@ -712,7 +650,7 @@ pub fn build(b: *std.Build) void {
         trace.dependOn(&trace_run.step);
     }
 
-    // Deterministic simulations (`src/sim`), each over seeds `-Dseed` to `-Dseed + -Dseeds`. A
+    // Deterministic simulations (`bindings/zig/sim`), each over seeds `-Dseed` to `-Dseed + -Dseeds`. A
     // seed alone replays one run. Without either, each runs its `gate_seeds`, or its `seeds` with
     // `-Dfull`. Their planted bugs join `mutate`.
     const sim_step = b.step("sim", "Run each deterministic simulation over a range of seeds");
@@ -725,59 +663,53 @@ pub fn build(b: *std.Build) void {
     // `verify` builds the simulations in the command line's mode, in seconds, and `-Dfull` builds
     // them ReleaseSafe, as shipped, which takes about 40 s each and runs each seed faster.
     const sim_mode: std.builtin.OptimizeMode = if (full) .ReleaseSafe else optimize;
-    const sim_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = b.graph.host, .optimize = sim_mode });
-    const sim_tree = b.createModule(.{ .target = b.graph.host, .optimize = sim_mode });
-    serveTree(b, sim_tree, sim_core, library);
-    const sim_cells = cellsModule(b, sim_core, b.graph.host, sim_mode);
-    const sim_engine = b.createModule(.{ .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = sim_cells } } });
-    _ = served(sim_engine, library);
+    const sim_modules: Modules = .init(b, b.graph.host, sim_mode, families, zeptosLibrary(b, b.graph.host, families));
+    const sim_engine = sim_modules.engine;
+    const sim_host = sim_modules.host;
     const sim_contract = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = b.graph.host, .optimize = sim_mode });
-    const sim_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "workspace", .module = served(b.createModule(.{ .root_source_file = b.path(if (library == null) "src/workspace/workspace.zig" else "bindings/zig/workspace.zig"), .target = b.graph.host, .optimize = sim_mode }), library) }, .{ .name = "tree", .module = sim_tree }, .{ .name = "hand", .module = handModule(b, sim_core, sim_cells, b.graph.host, sim_mode, library) }, .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) } } });
-    const sim_inbox = inboxModule(b, b.graph.host, sim_mode, sim_core, library);
-    const sim_remote = remoteModule(b, b.graph.host, sim_mode, sim_core, sim_inbox, library);
-    const sim_sdk = b.createModule(.{ .root_source_file = b.path("src/sdk/zeptos.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host }, .{ .name = "inbox", .module = sim_inbox }, .{ .name = "remote", .module = sim_remote } } });
+    const sim_sdk = sim_modules.sdk(sim_modules.sandbox(.web));
     // `mutate_seeds` covers each planted bug's first failing seed about twice over, so a mutant's
     // Debug build runs few seeds, and the `sim` step runs more in ReleaseSafe. `gate_seeds`, at least
     // twice `mutate_seeds`, keeps each Debug run near 10 s on a 4-core machine.
     // `tables` holds the tables of planted bugs that the same check catches, each for another file.
-    // A chapter's tables live in its `dst`, and a table that several chapters share in `src/sim`.
+    // A chapter's tables live in its `dst`, and a table that several chapters share in `bindings/zig/sim`.
     const sims = [_]struct { name: []const u8, seeds: u64, gate_seeds: u64, mutate_seeds: u64, imports: []const std.Build.Module.Import, tables: []const []const u8 }{
-        .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 400, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "tree", .module = sim_tree } }, .tables = &.{"specs/010-tree/dst/tree"} },
-        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 450, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } }, .tables = &.{"src/sim/engine"} },
+        .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 400, .imports = &.{ .{ .name = "core", .module = sim_modules.core }, .{ .name = "tree", .module = sim_modules.tree } }, .tables = &.{"specs/010-tree/dst/tree"} },
+        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 450, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } }, .tables = &.{"bindings/zig/sim/engine"} },
         // Each seed syncs a real file about 100 times, so it runs fewer seeds.
         .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host } }, .tables = &.{"specs/008-inbox/dst/inbox"} },
         // Each seed runs real HTTP and file calls on the sim's `std.Io`, about 10 ms.
-        .{ .name = "login", .seeds = 4000, .gate_seeds = 700, .mutate_seeds = 4000, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("src/host/login.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine } } }) }}, .tables = &.{"specs/013-login/dst/login"} },
+        .{ .name = "login", .seeds = 4000, .gate_seeds = 700, .mutate_seeds = 4000, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/login.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_modules.core }, .{ .name = "engine", .module = sim_engine } } }) }}, .tables = &.{"specs/013-login/dst/login"} },
         .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{.{ .name = "host", .module = sim_host }}, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain", "specs/011-hands/dst/hands_memory" } },
         .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
         // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
-        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "remote", .module = sim_remote }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
-        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = voiceModule(b, b.graph.host, sim_mode, library) }}, .tables = &.{"src/sim/voice"} },
+        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_modules.inbox }, .{ .name = "remote", .module = sim_modules.remote }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
+        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = sim_modules.voice }}, .tables = &.{"bindings/zig/sim/voice"} },
         .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
         // Each seed serves about 11 streams, once a byte at a time.
         .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
         // The native MCP client over pipes, processes, and HTTP on the sim's `std.Io`.
-        .{ .name = "mcp", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 250, .imports = &.{.{ .name = "host_mcp", .module = b.createModule(.{ .root_source_file = b.path("src/host/mcp.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) }} }) }}, .tables = &mcp_tables },
+        .{ .name = "mcp", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 250, .imports = &.{.{ .name = "host_mcp", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/mcp.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "mcp", .module = sim_modules.mcp }} }) }}, .tables = &mcp_tables },
         .{ .name = "sandbox", .seeds = 128, .gate_seeds = 128, .mutate_seeds = 16, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },
-            .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
+            .{ .name = "sandbox", .module = sim_modules.sandbox(.esnext) },
         }, .tables = &.{} },
         // Each seed runs real Perl processes in the hand, about 0.5 s.
         .{ .name = "delegate", .seeds = 256, .gate_seeds = 64, .mutate_seeds = 64, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },
-            .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
+            .{ .name = "sandbox", .module = sim_modules.sandbox(.esnext) },
         }, .tables = &.{} },
         // Each seed runs real git and bash processes over real clones, about 0.8 s.
         .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "host", .module = sim_host }}, .tables = &.{"specs/017-offload/dst/offload"} },
-        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
         // The store of `zeptos serve`, on the same model of a drive.
-        .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/cli/files.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }} }) }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
+        .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/cli/files.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }} }) }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;
     for (sims, &sim_exes) |sim, *sim_exe| {
-        const exe = b.addExecutable(.{ .name = b.fmt("{s}_sim", .{sim.name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("src/sim/{s}.zig", .{sim.name})), .target = b.graph.host, .optimize = sim_mode, .imports = sim.imports }) });
+        const exe = b.addExecutable(.{ .name = b.fmt("{s}_sim", .{sim.name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("bindings/zig/sim/{s}.zig", .{sim.name})), .target = b.graph.host, .optimize = sim_mode, .imports = sim.imports }) });
         sim_exe.* = exe;
         check.dependOn(&exe.step);
         if (selected(sim_only, sim.name)) {
@@ -797,225 +729,34 @@ pub fn build(b: *std.Build) void {
             sim_step.dependOn(&run.step);
         }
         if (selected(only_packets, b.fmt("sim-{s}", .{sim.name}))) for (sim.tables) |table| {
-            const sim_check: []const []const u8 = &.{ b.fmt("src/sim/{s}_check.sh", .{sim.name}), b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
+            const sim_check: []const []const u8 = &.{ b.fmt("bindings/zig/sim/{s}_check.sh", .{sim.name}), b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
             plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard });
         };
     }
 
-    // The engine as a wasm32-freestanding module, with the size flags of AGENTS.md, Binary size.
-    // Its own module graph, because the cores compile for wasm32 here, not for the host.
-    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
-    const wasm_opt_out = wasmOpt(b, wasm_opt, engineWasm(b, wasm_target, families));
-    const wasm_step = b.step("wasm", "Build the engine for JavaScript hosts");
-    wasm_step.dependOn(&b.addInstallBinFile(wasm_opt_out, "zeptos.wasm").step);
-
-    // The allocator every wasm32-freestanding module uses (src/wasm_heap.zig).
-    const wasm_heap = b.createModule(.{ .root_source_file = b.path("src/wasm_heap.zig"), .target = wasm_target, .optimize = .ReleaseSmall });
-    const heap_import: std.Build.Module.Import = .{ .name = "wasm_heap", .module = wasm_heap };
-
-    // The workspace tools as their own wasm32-freestanding module, with the same flags. The
-    // JavaScript host implements the filesystem imports (src/workspace/wasm.zig).
-    const workspace_wasm = workspaceWasm(b, wasm_target, heap_import, false);
-    workspace_wasm.entry = .disabled;
-    workspace_wasm.rdynamic = true;
-    workspace_wasm.stack_size = wasm_stack_size;
-    const workspace_wasm_opt_out = wasmOpt(b, wasm_opt, workspace_wasm);
-    const workspace_wasm_step = b.step("workspace-wasm", "Build the workspace tools for JavaScript hosts");
-    workspace_wasm_step.dependOn(&b.addInstallBinFile(workspace_wasm_opt_out, "zeptos-workspace.wasm").step);
-    // The same module with counted task ids, which only the TypeScript workspace test loads, as
+    // The WebAssembly modules of the JavaScript package, which `tools/wasm/build.sh` builds from `src/capi`.
+    const wasm_step = b.step("wasm", "Build every module of the JavaScript package");
+    var wasm_files: [wasm_modules.len]std.Build.LazyPath = undefined;
+    for (wasm_modules, &wasm_files) |module, *file| {
+        file.* = wasmModule(b, wasm_opt, module[0]);
+        wasm_step.dependOn(&b.addInstallBinFile(file.*, module[1]).step);
+    }
+    // The workspace with counted task ids, which only the TypeScript workspace test loads, as
     // replay runs `zeptos-counted`.
-    const workspace_counted = workspaceWasm(b, wasm_target, heap_import, true);
-    workspace_counted.entry = .disabled;
-    workspace_counted.rdynamic = true;
-    workspace_counted.stack_size = wasm_stack_size;
-    b.installArtifact(workspace_counted);
+    const workspace_counted = b.addInstallBinFile(wasmModule(b, wasm_opt, "workspace-counted"), "zeptos-workspace-counted.wasm");
+    b.step("workspace-counted", "Build the workspace module of the TypeScript suite").dependOn(&workspace_counted.step);
 
-    // The agent tree's semantics as their own wasm32-freestanding module, with the same flags.
-    // The JavaScript host owns the sessions and implements the imports (src/tree/wasm.zig).
-    const tree_wasm = b.addExecutable(.{
-        .name = "zeptos-tree",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/tree/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "core", .module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall }) }, heap_import },
-        }),
-    });
-    tree_wasm.entry = .disabled;
-    tree_wasm.rdynamic = true;
-    tree_wasm.stack_size = wasm_stack_size;
-    const tree_wasm_opt_out = wasmOpt(b, wasm_opt, tree_wasm);
-    const tree_wasm_step = b.step("tree-wasm", "Build the agent tree's semantics for JavaScript hosts");
-    tree_wasm_step.dependOn(&b.addInstallBinFile(tree_wasm_opt_out, "zeptos-tree.wasm").step);
-
-    // The brain's hand frames as their own wasm32-freestanding module, with the same flags. The
-    // JavaScript host owns the connection (src/hand/wasm.zig).
-    const hand_wasm = b.addExecutable(.{
-        .name = "zeptos-hand",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/hand/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "core", .module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall }) }, heap_import },
-        }),
-    });
-    hand_wasm.entry = .disabled;
-    hand_wasm.rdynamic = true;
-    hand_wasm.stack_size = wasm_stack_size;
-    const hand_wasm_opt_out = wasmOpt(b, wasm_opt, hand_wasm);
-    const hand_wasm_step = b.step("hand-wasm", "Build the brain's hand frames for JavaScript hosts");
-    hand_wasm_step.dependOn(&b.addInstallBinFile(hand_wasm_opt_out, "zeptos-hand.wasm").step);
-
-    // The MCP client as its own wasm32-freestanding module, with the same flags. The TypeScript
-    // `mcp()` plugin owns the processes and connections (src/mcp/wasm.zig).
-    const mcp_wasm = b.addExecutable(.{
-        .name = "zeptos-mcp",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/mcp/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "core", .module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall }) }, heap_import },
-        }),
-    });
-    mcp_wasm.entry = .disabled;
-    mcp_wasm.rdynamic = true;
-    mcp_wasm.stack_size = wasm_stack_size;
-    const mcp_wasm_opt_out = wasmOpt(b, wasm_opt, mcp_wasm);
-    const mcp_wasm_step = b.step("mcp-wasm", "Build the MCP client for JavaScript hosts");
-    mcp_wasm_step.dependOn(&b.addInstallBinFile(mcp_wasm_opt_out, "zeptos-mcp.wasm").step);
-
-    // The Claude Code bridge as its own wasm32-freestanding module, with the same flags. The
-    // TypeScript `claudeCode()` provider owns the processes (src/sdk/claude_code/wasm.zig).
-    const claude_code_wasm = b.addExecutable(.{
-        .name = "zeptos-claude-code",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/sdk/claude_code/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{heap_import},
-        }),
-    });
-    claude_code_wasm.entry = .disabled;
-    claude_code_wasm.rdynamic = true;
-    claude_code_wasm.stack_size = wasm_stack_size;
-    const claude_code_wasm_opt_out = wasmOpt(b, wasm_opt, claude_code_wasm);
-    const claude_code_wasm_step = b.step(
-        "claude-code-wasm",
-        "Build the Claude Code bridge for JavaScript hosts",
-    );
-    claude_code_wasm_step.dependOn(
-        &b.addInstallBinFile(claude_code_wasm_opt_out, "zeptos-claude-code.wasm").step,
-    );
-
-    // A hand server's decisions as their own module, with the same flags, so a brain never loads
-    // them. The Node hand server owns the connection (src/hand/server_wasm.zig).
-    const server_wasm_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall });
-    const hand_server_wasm = b.addExecutable(.{
-        .name = "zeptos-hand-server",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/hand/server_wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "core", .module = server_wasm_core }, .{ .name = "cells", .module = cellsModule(b, server_wasm_core, wasm_target, .ReleaseSmall) }, heap_import },
-        }),
-    });
-    hand_server_wasm.entry = .disabled;
-    hand_server_wasm.rdynamic = true;
-    hand_server_wasm.stack_size = wasm_stack_size;
-    const hand_server_wasm_opt_out = wasmOpt(b, wasm_opt, hand_server_wasm);
-    const hand_server_wasm_step = b.step("hand-server-wasm", "Build a hand server's decisions for JavaScript hosts");
-    hand_server_wasm_step.dependOn(&b.addInstallBinFile(hand_server_wasm_opt_out, "zeptos-hand-server.wasm").step);
-
-    // The voice for JavaScript hosts, with the same flags (src/voice/wasm.zig).
-    const voice_wasm = b.addExecutable(.{
-        .name = "zeptos-voice",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/voice/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{heap_import},
-        }),
-    });
-    voice_wasm.entry = .disabled;
-    voice_wasm.rdynamic = true;
-    voice_wasm.stack_size = wasm_stack_size;
-    const voice_wasm_opt_out = wasmOpt(b, wasm_opt, voice_wasm);
-    const voice_wasm_step = b.step("voice-wasm", "Build the GPT-Live voice for JavaScript hosts");
-    voice_wasm_step.dependOn(&b.addInstallBinFile(voice_wasm_opt_out, "zeptos-voice.wasm").step);
-
-    // A session's inbox and lease rows for JavaScript hosts, with the same flags
-    // (src/inbox/wasm.zig).
-    const store_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall });
-    const store_log = b.createModule(.{ .root_source_file = b.path("src/inbox/log.zig"), .target = wasm_target, .optimize = .ReleaseSmall, .imports = &.{.{ .name = "core", .module = store_core }} });
-    const inbox_wasm = b.addExecutable(.{
-        .name = "zeptos-inbox",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/inbox/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "core", .module = store_core }, .{ .name = "inbox_log", .module = store_log }, heap_import },
-        }),
-    });
-    inbox_wasm.entry = .disabled;
-    inbox_wasm.rdynamic = true;
-    inbox_wasm.stack_size = wasm_stack_size;
-    const inbox_wasm_opt_out = wasmOpt(b, wasm_opt, inbox_wasm);
-    const inbox_wasm_step = b.step("inbox-wasm", "Build a session's inbox rows for JavaScript hosts");
-    inbox_wasm_step.dependOn(&b.addInstallBinFile(inbox_wasm_opt_out, "zeptos-inbox.wasm").step);
-
-    // A shared session's device and server rules for JavaScript hosts, with the same flags
-    // (src/remote/wasm.zig).
-    const remote_wasm = b.addExecutable(.{
-        .name = "zeptos-remote",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/remote/wasm.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "core", .module = store_core }, .{ .name = "inbox", .module = store_log }, heap_import },
-        }),
-    });
-    remote_wasm.entry = .disabled;
-    remote_wasm.rdynamic = true;
-    remote_wasm.stack_size = wasm_stack_size;
-    const remote_wasm_opt_out = wasmOpt(b, wasm_opt, remote_wasm);
-    const remote_wasm_step = b.step("remote-wasm", "Build a shared session's device and server rules for JavaScript hosts");
-    remote_wasm_step.dependOn(&b.addInstallBinFile(remote_wasm_opt_out, "zeptos-remote.wasm").step);
-
-    // The Swift binding's static library for each Apple target it ships on (src/swift.zig),
+    // The Swift binding's static library for each Apple target it ships on (tools/library.sh),
     // installed as `zig-out/swift/<target>/libzeptos.a`. On a Mac the step also packs them with
     // the header into `zig-out/swift/Zeptos.xcframework`, which `bindings/swift` links.
     const swift_step = b.step("swift", "Build the Swift binding's static libraries and xcframework");
     const swift_xcframework = b.addSystemCommand(&.{ "xcodebuild", "-create-xcframework" });
     for (swift_targets) |entry| {
-        const lib = swiftLibrary(b, b.resolveTargetQuery(entry.query), families);
-        const install = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
+        const lib = appleLibrary(b, entry);
+        const install = b.addInstallFile(lib, b.fmt("swift/{s}/libzeptos.a", .{entry}));
         swift_step.dependOn(&install.step);
         swift_xcframework.addArg("-library");
-        swift_xcframework.addFileArg(lib.getEmittedBin());
+        swift_xcframework.addFileArg(lib);
         swift_xcframework.addArg("-headers");
         swift_xcframework.addDirectoryArg(b.path("bindings/swift/include"));
     }
@@ -1137,19 +878,16 @@ pub fn build(b: *std.Build) void {
     {
         const dir = "/tmp/zeptos-traces";
         // The traced C library, whose engine holds no assertion, so the trace spec judges what a core
-        // receives. Its build follows every file of blood, which Blood's own cache watches.
+        // receives. Its build follows every file of src, which Blood's own cache watches.
         const t_build = b.addSystemCommand(&.{ "sh", "tests/traces/library.sh", libraryTarget(target.result) });
         const t_library = t_build.addOutputFileArg("zeptos-traced.a");
         t_build.setName("library traced");
         t_build.setCwd(b.path("."));
         t_build.has_side_effects = true;
-        const t_engine = served(b.createModule(.{ .root_source_file = b.path("bindings/zig/engine.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "families", .module = tracedFamilies(b, families, dir) }, .{ .name = "cells", .module = cells } } }), t_library);
-        const t_tree = b.createModule(.{ .target = target, .optimize = optimize });
-        serveTree(b, t_tree, core, t_library);
-        const t_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = t_engine }, .{ .name = "workspace", .module = served(b.createModule(.{ .root_source_file = b.path("bindings/zig/workspace.zig"), .target = target, .optimize = optimize }), t_library) }, .{ .name = "tree", .module = t_tree }, .{ .name = "hand", .module = handModule(b, core, cells, target, optimize, t_library) }, .{ .name = "mcp", .module = mcp } } });
-        const t_zembed = zembedSdk(b, target, optimize);
-        const t_sandbox = b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = t_host }, .{ .name = "zembed", .module = t_zembed } } });
-        const t_sdk = sdkFor(b, target, optimize, t_host, t_sandbox, t_library);
+        const t_modules: Modules = .init(b, target, optimize, families, t_library);
+        t_modules.engine.addImport("families", tracedFamilies(b, families, dir));
+        const t_engine = t_modules.engine;
+        const t_sdk = t_modules.sdk(t_modules.sandbox(.web));
         const t_scenarios = b.addExecutable(.{ .name = "scenarios-traced", .root_module = b.createModule(.{ .root_source_file = b.path("tests/scenarios/scenarios.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "midnight", .module = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = target, .optimize = optimize }) }, .{ .name = "zeptos", .module = t_sdk } } }) });
         const tracecheck = devTool(b, "tracecheck", "tools/tracecheck.zig", &.{});
         const clear = b.addRunArtifact(tracecheck);
@@ -1165,7 +903,7 @@ pub fn build(b: *std.Build) void {
             run.*.step.dependOn(&clear.step);
         }
         // The engine sim's faults, cancels, and crashes, which no scenario reaches.
-        const t_sim = b.addExecutable(.{ .name = "engine_sim-traced", .root_module = b.createModule(.{ .root_source_file = b.path("src/sim/engine.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "engine", .module = t_engine }, .{ .name = "contract", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = target, .optimize = optimize }) }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = target, .optimize = optimize }) } } }) });
+        const t_sim = b.addExecutable(.{ .name = "engine_sim-traced", .root_module = b.createModule(.{ .root_source_file = b.path("bindings/zig/sim/engine.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "engine", .module = t_engine }, .{ .name = "contract", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = target, .optimize = optimize }) }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = target, .optimize = optimize }) } } }) });
         runs[3] = parallel(b.addRunArtifact(t_sim));
         runs[3].addArgs(&.{ "0", "300" });
         runs[3].step.dependOn(&clear.step);
@@ -1185,7 +923,6 @@ pub fn build(b: *std.Build) void {
             const tree_run = b.addRunArtifact(mutate_exe);
             tree_run.setCwd(b.path("."));
             tree_run.addArgs(&.{ "tests/traces/mutations.json", "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
-            if (library_path) |path| tree_run.addArg(b.fmt("-Dlibrary={s}", .{path}));
             if (tla2tools) |path| tree_run.addArg(b.fmt("-Dtla2tools={s}", .{path}));
             tree_run.has_side_effects = true;
             if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
@@ -1254,11 +991,11 @@ pub fn build(b: *std.Build) void {
         "Run the SDK's Claude Code tests on this claude against zeptos-mock, not the recordings",
     ) orelse "");
     const sdk_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("src/sdk/test.zig"),
+        .root_source_file = b.path("bindings/zig/sdk/test.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
-    }), .filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain this")) |f| b.dupeStrings(&.{f}) else &.{} });
+    }), .filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain one of these texts, split at each |")) |f| sdkFilters(b, f) else &.{} });
     const sdk_run = b.addRunArtifact(sdk_tests);
     test_step.dependOn(&sdk_run.step);
     b.step("sdk", "The Zig SDK's integration tests against zeptos-mock, with -Dsdk-filter=TEXT for some").dependOn(&sdk_run.step);
@@ -1270,8 +1007,7 @@ pub fn build(b: *std.Build) void {
     var bench_query = target.query;
     bench_query.cpu_model = .baseline;
     const bench_target = b.resolveTargetQuery(bench_query);
-    const all: Families = .{ .anthropic = true, .openai = true, .chat = true, .gemini = true };
-    const bench_zeptos = zeptosFor(b, bench_target, .ReleaseSafe, all);
+    const bench_zeptos = zeptosFor(b, bench_target, .ReleaseSafe, all_families);
     const bench_mock = mockFor(b, "zeptos-mock", target, .ReleaseSafe, true);
     const bench_exe = hostTool(b, "bench", "bench/bench.zig", &.{});
     const bench_run = b.addRunArtifact(bench_exe);
@@ -1281,26 +1017,10 @@ pub fn build(b: *std.Build) void {
     bench_run.addArtifactArg(bench_mock);
     bench_run.addArg("--fixture");
     bench_run.addFileArg(b.path("tests/fixtures/anthropic/hello.json"));
-    bench_run.addArg("--wasm");
-    bench_run.addFileArg(wasm_opt_out);
-    bench_run.addArg("--workspace-wasm");
-    bench_run.addFileArg(workspace_wasm_opt_out);
-    bench_run.addArg("--tree-wasm");
-    bench_run.addFileArg(tree_wasm_opt_out);
-    bench_run.addArg("--hand-wasm");
-    bench_run.addFileArg(hand_wasm_opt_out);
-    bench_run.addArg("--hand-server-wasm");
-    bench_run.addFileArg(hand_server_wasm_opt_out);
-    bench_run.addArg("--inbox-wasm");
-    bench_run.addFileArg(inbox_wasm_opt_out);
-    bench_run.addArg("--remote-wasm");
-    bench_run.addFileArg(remote_wasm_opt_out);
-    bench_run.addArg("--mcp-wasm");
-    bench_run.addFileArg(mcp_wasm_opt_out);
-    bench_run.addArg("--claude-code-wasm");
-    bench_run.addFileArg(claude_code_wasm_opt_out);
-    bench_run.addArg("--voice-wasm");
-    bench_run.addFileArg(voice_wasm_opt_out);
+    for (wasm_modules, wasm_files) |module, file| {
+        bench_run.addArg(if (std.mem.eql(u8, module[0], "engine")) "--wasm" else b.fmt("--{s}-wasm", .{std.mem.replaceOwned(u8, b.allocator, module[0], "_", "-") catch @panic("OOM")}));
+        bench_run.addFileArg(file);
+    }
     // One build per protocol family, for embedders that link one: size rows only.
     const one = [_]struct { []const u8, Families }{
         .{ "anthropic", .{ .anthropic = true, .openai = false, .chat = false, .gemini = false } },
@@ -1312,7 +1032,7 @@ pub fn build(b: *std.Build) void {
         bench_run.addArg(b.fmt("--zeptos-{s}", .{family[0]}));
         bench_run.addArtifactArg(zeptosFor(b, bench_target, .ReleaseSafe, family[1]));
         bench_run.addArg(b.fmt("--wasm-{s}", .{family[0]}));
-        bench_run.addFileArg(wasmOpt(b, wasm_opt, engineWasm(b, wasm_target, family[1])));
+        bench_run.addFileArg(wasmModule(b, wasm_opt, b.fmt("engine-{s}", .{family[0]})));
     }
     bench_run.addArg("--long-fixture");
     bench_run.addFileArg(b.path("tests/fixtures/zeptos/long-turn.json"));
@@ -1406,9 +1126,9 @@ pub fn build(b: *std.Build) void {
         if (!selected(release_assets, triple)) continue;
         var query = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch unreachable;
         query.cpu_model = .baseline;
-        _ = release_files.addCopyFile(zeptosFor(b, b.resolveTargetQuery(query), .ReleaseSafe, all).getEmittedBin(), b.fmt("zeptos-{s}", .{triple}));
+        _ = release_files.addCopyFile(zeptosFor(b, b.resolveTargetQuery(query), .ReleaseSafe, all_families).getEmittedBin(), b.fmt("zeptos-{s}", .{triple}));
     }
-    if (selected(release_assets, "wasm")) _ = release_files.addCopyFile(wasm_opt_out, "zeptos.wasm");
+    if (selected(release_assets, "wasm")) _ = release_files.addCopyFile(wasm_files[0], "zeptos.wasm");
     const release_sums = b.addRunArtifact(hostTool(b, "release", "tools/release.zig", &.{}));
     release_sums.addDirectoryArg(release_files.getDirectory());
     const sums = release_sums.addOutputFileArg("SHA256SUMS");
@@ -1416,62 +1136,18 @@ pub fn build(b: *std.Build) void {
     release_step.dependOn(&b.addInstallFileWithDir(sums, .{ .custom = "release" }, "SHA256SUMS").step);
     test_step.dependOn(&b.addRunArtifact(toolTest(b, "tools/release.zig", optimize)).step);
 
-    // Parsers of bytes from outside the process, each with a fuzz test against an independent
-    // oracle. `zig build test` runs their corpora once; `zig build fuzz --fuzz=N` searches.
-    const fuzz_step = b.step("fuzz", "Fuzz the parsers of untrusted bytes: zig build fuzz --fuzz[=N]");
-    const fuzz_only = b.option([]const u8, "fuzz-only", "Fuzz only these parsers, comma separated, such as sse,schema");
-    // One binary per fuzz test, since the fuzzer searches only the first fuzz test it meets in a
-    // binary. Each builds from the cores' root, so a reducer reaches the framer.
-    for ([_][]const u8{ "sse", "websocket", "anthropic_messages", "openai_responses", "openai_chat", "gemini_interactions", "remote", "digest", "retry", "json", "attachments", "codemode", "declaration" }) |name| {
-        if (!selected(fuzz_only, name)) continue;
-        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{b.fmt("{s}.test.fuzz:", .{name})} });
-        fuzz_step.dependOn(&b.addRunArtifact(t).step);
-    }
-    const details = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"openai_chat.test.details fuzz:"} });
-    if (selected(fuzz_only, "openai_chat_details")) fuzz_step.dependOn(&b.addRunArtifact(details).step);
-    // The structured output checker reads the model's tool input, so it is fuzzed too.
-    const schema_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"schema.test.fuzz:"} });
-    if (selected(fuzz_only, "schema")) fuzz_step.dependOn(&b.addRunArtifact(schema_fuzz).step);
-    // A repository's rules and skills reach the loader with no person in between.
-    const rules_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"rules.test.fuzz:"} });
-    if (selected(fuzz_only, "rules")) fuzz_step.dependOn(&b.addRunArtifact(rules_fuzz).step);
-    // So do the images, PDFs, and notebooks that Read returns.
-    const media_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/media.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"media.test.fuzz:"} });
-    if (selected(fuzz_only, "media")) fuzz_step.dependOn(&b.addRunArtifact(media_fuzz).step);
-    // The retry headers of a provider's response, in the host's test build.
+    // The retry headers of a provider's response, which the host's own HTTP client reads. The parsers of the
+    // kernel have their property tests in `src`, which the `kernel` step runs.
     // LLVM writes the coverage that the fuzzer follows, which the Debug backend does not.
-    if (selected(fuzz_only, "net")) fuzz_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_test_module, .filters = &.{"net.test.fuzz:"}, .use_llvm = true })).step);
-    // The MCP client reads what a server sends, `mcp_result` frames a tool's result for a provider,
-    // `apply_patch` and `tools` read what a model writes, and `voice` reads a voice model's events.
-    // `test` runs the first two corpora here in the command line's mode, and the others with the
-    // tests of their module.
-    for ([_]struct { []const u8, []const u8, *std.Build.Step, std.builtin.OptimizeMode }{
-        .{ "mcp", "src/mcp/client.zig", fuzz_step, .ReleaseSafe },
-        .{ "mcp_result", "src/cells/mcp_result.zig", fuzz_step, .ReleaseSafe },
-        .{ "apply_patch", "src/workspace/workspace.zig", fuzz_step, .ReleaseSafe },
-        .{ "tools", "src/workspace/workspace.zig", fuzz_step, .ReleaseSafe },
-        .{ "voice", "src/voice/conversation.zig", fuzz_step, .ReleaseSafe },
-        .{ "mcp", "src/mcp/client.zig", test_step, optimize },
-        .{ "mcp_result", "src/cells/mcp_result.zig", test_step, optimize },
-    }) |entry| {
-        const name, const root, const step, const mode = entry;
-        if (step == fuzz_step and !selected(fuzz_only, name)) continue;
-        const filter = if (std.mem.eql(u8, name, "apply_patch")) "apply_patch.test.fuzz:" else if (std.mem.eql(u8, name, "tools")) "memory_test.test.fuzz:" else "test.fuzz:";
-        const pure = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = mode });
-        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = mode, .imports = &.{.{ .name = "core", .module = pure }} }), .filters = &.{filter} });
-        step.dependOn(&b.addRunArtifact(t).step);
-    }
-    // `test` runs the same corpus in the command line's mode, which builds in seconds.
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = optimize }), .filters = &.{"rules.test.fuzz:"} })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/media.zig"), .target = target, .optimize = optimize }), .filters = &.{"media.test.fuzz:"} })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = optimize }), .filters = &.{"schema.test.fuzz:"} })).step);
+    const fuzz_step = b.step("fuzz", "Fuzz the host's parser of untrusted bytes: zig build fuzz --fuzz[=N]");
+    fuzz_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_test_module, .filters = &.{"net.test.fuzz:"}, .use_llvm = true })).step);
 
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
     const verify = b.step("verify", "Compile everything and run the integration checks, in under 5 minutes");
-    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples }) |s| verify.dependOn(s);
 
-    // Line coverage of `src` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
+    // Line coverage of `bindings/zig` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
     // replay, and the scenarios, each built with LLVM, and every `zeptos` and `zeptos-counted` they
     // spawn, through a stand-in that runs the program under kcov.
     const kcov = b.option([]const u8, "kcov", "kcov for the coverage step (default: kcov on PATH)") orelse "kcov";
@@ -1482,23 +1158,15 @@ pub fn build(b: *std.Build) void {
     cov.clean.setCwd(b.path("."));
     cov.clean.has_side_effects = true;
     cov.report.addArgs(&.{ "report", kcov, coverage_dir });
-    cov.report.addDirectoryArg(b.path("src"));
+    cov.report.addDirectoryArg(b.path("bindings/zig"));
     cov.report.addArg(b.option([]const u8, "coverage-floor", "Fail coverage below this percent of lines (default 0)") orelse "0");
     cov.report.setCwd(b.path("."));
     cov.report.has_side_effects = true;
-    b.step("coverage", "Line coverage of src under kcov, reported in zig-out/coverage/summary.md").dependOn(&cov.report.step);
+    b.step("coverage", "Line coverage of bindings/zig under kcov, reported in zig-out/coverage/summary.md").dependOn(&cov.report.step);
     for ([_]struct { []const u8, *std.Build.Step.Compile }{
-        .{ "core", b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = optimize }) }) },
-        .{ "engine", engine_tests },
-        .{ "abi", abi_tests },
-        .{ "workspace", workspace_tests },
-        .{ "tree", tree_tests },
-        .{ "hand", hand_tests },
-        .{ "inbox", inbox_tests },
-        .{ "voice", voice_tests },
+        .{ "core", b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("bindings/zig/core/core.zig"), .target = target, .optimize = optimize }) }) },
         .{ "host", host_tests },
         .{ "cli", cli_tests },
-        .{ "chat", chat_tests },
     }) |entry| _ = cov.run(entry[0], entry[1]);
     // A process under kcov cannot run another under kcov, since one process has one tracer, and
     // kcov does not follow `exec`. So the SDK's tests and replay run twice: under kcov with the
@@ -1512,7 +1180,7 @@ pub fn build(b: *std.Build) void {
     sdk_cov_options.addOption([]const u8, "claude_code", "");
     _ = cov.run("sdk", sdk_tests);
     _ = cov.runAs("sdk-spawned", false, b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("src/sdk/test.zig"),
+        .root_source_file = b.path("bindings/zig/sdk/test.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_cov_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
@@ -1588,7 +1256,7 @@ fn coverageOptions(b: *std.Build, kcov: []const u8, dir: []const u8, wrapped: ?*
     if (wrapped) |w| o.addOptionPath("wrap", w.getEmittedBin()) else o.addOption([]const u8, "wrap", "");
     o.addOption([]const u8, "kcov", kcov);
     o.addOption([]const u8, "dir", dir);
-    o.addOptionPathDirectory("src", b.path("src"));
+    o.addOptionPathDirectory("src", b.path("bindings/zig"));
     return o;
 }
 
@@ -1600,30 +1268,81 @@ fn llvmTwin(b: *std.Build, compile: *std.Build.Step.Compile) *std.Build.Step.Com
     };
 }
 
-/// Gives `tree` the agent tree, in Zig or over the C library `library`.
-fn serveTree(b: *std.Build, tree: *std.Build.Module, core: *std.Build.Module, library: ?std.Build.LazyPath) void {
-    tree.root_source_file = b.path(if (library == null) "src/tree/tree.zig" else "bindings/zig/tree.zig");
-    tree.addImport("core", core);
-    _ = served(tree, library);
-}
+/// The Zig binding over one C library (tools/library.sh), and the native host on it.
+const Modules = struct {
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    core: *std.Build.Module,
+    engine: *std.Build.Module,
+    workspace: *std.Build.Module,
+    tree: *std.Build.Module,
+    hand: *std.Build.Module,
+    mcp: *std.Build.Module,
+    inbox: *std.Build.Module,
+    remote: *std.Build.Module,
+    voice: *std.Build.Module,
+    claude_code: *std.Build.Module,
+    host: *std.Build.Module,
 
-/// `zeptos` with its own module graph, for builds whose mode differs from the command line's.
+    fn init(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, families: Families, library: std.Build.LazyPath) Modules {
+        var m: Modules = undefined;
+        m.b = b;
+        m.target = target;
+        m.optimize = optimize;
+        m.core = b.createModule(.{ .root_source_file = b.path("bindings/zig/core/core.zig"), .target = target, .optimize = optimize });
+        inline for (.{ "engine", "workspace", "tree", "hand", "mcp", "inbox", "remote", "voice", "claude_code" }) |name| {
+            const module = b.createModule(.{ .root_source_file = b.path("bindings/zig/" ++ name ++ ".zig"), .target = target, .optimize = optimize, .link_libc = true });
+            module.addObjectFile(library);
+            @field(m, name) = module;
+        }
+        for ([_]*std.Build.Module{ m.engine, m.tree, m.hand, m.mcp }) |module| module.addImport("core", m.core);
+        m.engine.addImport("families", familiesModule(b, families));
+        m.remote.addImport("inbox", m.inbox);
+        m.host = m.hostModule(&.{});
+        return m;
+    }
+
+    /// The native host, with the imports that its tests add.
+    fn hostModule(m: Modules, more: []const std.Build.Module.Import) *std.Build.Module {
+        const module = m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/host/host.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine }, .{ .name = "workspace", .module = m.workspace }, .{ .name = "tree", .module = m.tree }, .{ .name = "hand", .module = m.hand }, .{ .name = "mcp", .module = m.mcp } } });
+        for (more) |import| module.addImport(import.name, import.module);
+        return module;
+    }
+
+    /// The sandbox runtime on Zembed's library with the image `image`.
+    fn sandbox(m: Modules, image: Image) *std.Build.Module {
+        return m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/sdk/sandbox.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "host", .module = m.host }, .{ .name = "zembed", .module = zembedModule(m.b, m.target, m.optimize, image) } } });
+    }
+
+    /// The SDK: clients and sessions over the engine and the native host, as the TypeScript package offers
+    /// them. `zeptos serve` runs its brain as an SDK session too.
+    fn sdk(m: Modules, cells: *std.Build.Module) *std.Build.Module {
+        return m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/sdk/zeptos.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{
+            .{ .name = "core", .module = m.core },
+            .{ .name = "engine", .module = m.engine },
+            .{ .name = "host", .module = m.host },
+            .{ .name = "inbox", .module = m.inbox },
+            .{ .name = "remote", .module = m.remote },
+            .{ .name = "voice", .module = m.voice },
+            .{ .name = "claude_code", .module = m.claude_code },
+            .{ .name = "sandbox", .module = cells },
+        } });
+    }
+};
+
+/// `zeptos` with its own modules, for builds whose mode differs from the command line's.
 fn zeptosFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, families: Families) *std.Build.Step.Compile {
-    const core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = optimize });
-    const cells = cellsModule(b, core, target, optimize);
-    const engine = b.createModule(.{ .root_source_file = b.path("src/engine.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = cells } } });
-    const workspace = b.createModule(.{ .root_source_file = b.path("src/workspace/workspace.zig"), .target = target, .optimize = optimize });
-    const tree = b.createModule(.{ .root_source_file = b.path("src/tree/tree.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
-    const hand = b.createModule(.{ .root_source_file = b.path("src/hand/server.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cells", .module = cells } } });
-    const mcp = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
-    const host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp } } });
-    return zeptosWith(b, "zeptos", target, optimize, true, engine, host, zeptosSandbox(b, target, optimize, core, host), false, null);
+    const modules: Modules = .init(b, target, optimize, families, zeptosLibrary(b, target, families));
+    return zeptosWith(b, "zeptos", modules, true, modules.sandbox(.esnext), false);
 }
 
 /// The protocol families a build links: `anthropic` is Messages with the claude and plain
 /// harnesses, `openai` is Responses with the codex harness, `chat` is Chat Completions with the
 /// generic harness, and `gemini` is Interactions with the gemini harness.
 const Families = struct { anthropic: bool, openai: bool, chat: bool, gemini: bool };
+
+const all_families: Families = .{ .anthropic = true, .openai = true, .chat = true, .gemini = true };
 
 fn parseFamilies(b: *std.Build, list: []const u8) Families {
     var families: Families = .{ .anthropic = false, .openai = false, .chat = false, .gemini = false };
@@ -1657,244 +1376,94 @@ fn tracedFamilies(b: *std.Build, families: Families, dir: []const u8) *std.Build
     return options.createModule();
 }
 
-/// The stack of every wasm32-freestanding module. The TypeScript suite peaks at 14 KB in the engine
-/// and 17.7 KB in the others, and the stack comes first in memory, so an overflow traps. Zig's 1 MB
-/// default made most of each module's initial memory, which JavaScriptCore counts toward a collection.
-const wasm_stack_size = 256 << 10;
+/// The Apple targets the Swift binding ships on, as tools/library.sh names them, which also holds their OS
+/// versions, the package's minimums in `bindings/swift/Package.swift`.
+const swift_targets = [_][]const u8{ "macos-arm64", "ios-arm64", "ios-arm64-simulator" };
 
-/// The engine with every protocol family, built for the machine a lab runs on, in Zig or over the C
-/// library `library`.
-fn labEngine(b: *std.Build, library: ?std.Build.LazyPath) *std.Build.Module {
-    const host = b.graph.host;
-    const core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = host, .optimize = .ReleaseSafe });
-    return served(b.createModule(.{
-        .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"),
-        .target = host,
-        .optimize = .ReleaseSafe,
-        .imports = &.{
-            .{ .name = "core", .module = core },
-            .{ .name = "families", .module = familiesModule(b, .{ .anthropic = true, .openai = true, .chat = true, .gemini = true }) },
-            .{ .name = "cells", .module = cellsModule(b, core, host, .ReleaseSafe) },
-        },
-    }), library);
-}
-
-/// The Code Mode cell loop (src/cells) over `core`.
-fn cellsModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    return b.createModule(.{ .root_source_file = b.path("src/cells/cells.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
-}
-
-/// The engine as a wasm32-freestanding module, with the size flags of AGENTS.md, Binary size, in
-/// its own module graph, because the cores compile for wasm32 here, not for the host.
-fn engineWasm(b: *std.Build, wasm_target: std.Build.ResolvedTarget, families: Families) *std.Build.Step.Compile {
-    const wasm_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall });
-    const wasm_engine = b.createModule(.{
-        .root_source_file = b.path("src/engine.zig"),
-        .target = wasm_target,
-        .optimize = .ReleaseSmall,
-        .imports = &.{ .{ .name = "core", .module = wasm_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = cellsModule(b, wasm_core, wasm_target, .ReleaseSmall) } },
-    });
-    const wasm = b.addExecutable(.{
-        .name = "zeptos",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/abi.zig"),
-            .target = wasm_target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ .{ .name = "engine", .module = wasm_engine }, .{ .name = "wasm_heap", .module = b.createModule(.{ .root_source_file = b.path("src/wasm_heap.zig"), .target = wasm_target, .optimize = .ReleaseSmall }) } },
-        }),
-    });
-    wasm.entry = .disabled;
-    wasm.rdynamic = true;
-    wasm.stack_size = wasm_stack_size;
-    return wasm;
-}
-
-/// The Apple targets the Swift binding ships on, each with the slice name of its install
-/// directory. The OS versions are the package's minimums in `bindings/swift/Package.swift`.
-const swift_targets = [_]struct { name: []const u8, query: std.Target.Query }{
-    .{ .name = "macos-arm64", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 14, .minor = 0, .patch = 0 } } } },
-    .{ .name = "ios-arm64", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
-    .{ .name = "ios-arm64-simulator", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .abi = .simulator, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
+/// The WebAssembly modules of the JavaScript package: the files of `src/capi` and the file each becomes.
+const wasm_modules = [_][2][]const u8{
+    .{ "engine", "zeptos.wasm" },
+    .{ "workspace", "zeptos-workspace.wasm" },
+    .{ "tree", "zeptos-tree.wasm" },
+    .{ "hand", "zeptos-hand.wasm" },
+    .{ "hand_server", "zeptos-hand-server.wasm" },
+    .{ "inbox", "zeptos-inbox.wasm" },
+    .{ "remote", "zeptos-remote.wasm" },
+    .{ "mcp", "zeptos-mcp.wasm" },
+    .{ "claude_code", "zeptos-claude-code.wasm" },
+    .{ "voice", "zeptos-voice.wasm" },
 };
 
-/// The Swift binding's static library for `target` (src/swift.zig), ReleaseSafe as `zeptos` ships,
-/// in its own module graph, because the cores compile for that target here.
-fn swiftLibrary(b: *std.Build, target: std.Build.ResolvedTarget, families: Families) *std.Build.Step.Compile {
-    const optimize: std.builtin.OptimizeMode = .ReleaseSafe;
-    const core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = optimize });
-    // The engine and the hand server share one cells module, since a file joins one module.
-    const cells = cellsModule(b, core, target, optimize);
-    const engine = b.createModule(.{
-        .root_source_file = b.path("src/engine.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = cells } },
-    });
-    const heap: std.Build.Module.Import = .{ .name = "wasm_heap", .module = b.createModule(.{ .root_source_file = b.path("src/wasm_heap.zig"), .target = target, .optimize = optimize }) };
-    const workspace_options = b.addOptions();
-    workspace_options.addOption(bool, "counted_task_ids", false);
-    // The inbox and the remote module share the log, since a file joins one module.
-    const inbox_log = b.createModule(.{ .root_source_file = b.path("src/inbox/log.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
-    const lib = b.addLibrary(.{
-        .name = "zeptos",
-        .linkage = .static,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/swift.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = true,
-            .imports = &.{
-                .{ .name = "abi", .module = b.createModule(.{ .root_source_file = b.path("src/abi.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "engine", .module = engine }, heap } }) },
-                .{ .name = "hand", .module = b.createModule(.{ .root_source_file = b.path("src/hand/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, heap } }) },
-                .{ .name = "hand_server", .module = b.createModule(.{ .root_source_file = b.path("src/hand/server_wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cells", .module = cells }, heap } }) },
-                .{ .name = "inbox", .module = b.createModule(.{ .root_source_file = b.path("src/inbox/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "inbox_log", .module = inbox_log }, heap } }) },
-                .{ .name = "remote", .module = b.createModule(.{ .root_source_file = b.path("src/remote/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "inbox", .module = inbox_log }, heap } }) },
-                .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, heap } }) },
-                .{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{heap} }) },
-                .{ .name = "tree", .module = b.createModule(.{ .root_source_file = b.path("src/tree/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, heap } }) },
-                .{ .name = "workspace", .module = b.createModule(.{ .root_source_file = b.path("src/workspace/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ heap, .{ .name = "options", .module = workspace_options.createModule() } } }) },
-            },
-        }),
-    });
-    lib.bundle_compiler_rt = true;
-    return lib;
+/// One module that `tools/wasm/build.sh` builds, which keeps what it built until a source changes.
+fn wasmModule(b: *std.Build, wasm_opt: []const u8, name: []const u8) std.Build.LazyPath {
+    return scripted(b, b.fmt("wasm {s}", .{name}), &.{ "env", b.fmt("WASM_OPT={s}", .{wasm_opt}), "tools/built.sh", "wasm", name }, b.fmt("{s}.wasm", .{name}));
 }
 
-/// The workspace tools as a wasm32-freestanding module (`src/workspace/wasm.zig`). With
-/// `counted_task_ids` its task ids are counted, as `zeptos-counted`'s are.
-fn workspaceWasm(b: *std.Build, target: std.Build.ResolvedTarget, heap: std.Build.Module.Import, counted_task_ids: bool) *std.Build.Step.Compile {
-    const options = b.addOptions();
-    options.addOption(bool, "counted_task_ids", counted_task_ids);
-    return b.addExecutable(.{
-        .name = if (counted_task_ids) "zeptos-workspace-counted" else "zeptos-workspace",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/workspace/wasm.zig"),
-            .target = target,
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-            .imports = &.{ heap, .{ .name = "options", .module = options.createModule() } },
-        }),
-    });
+/// The C library of the Swift binding for one of `swift_targets`.
+fn appleLibrary(b: *std.Build, name: []const u8) std.Build.LazyPath {
+    return scripted(b, b.fmt("library {s}", .{name}), &.{ "tools/built.sh", "library", name }, "libzeptos.a");
+}
+
+/// The libraries that `-Dlibrary` and `-Dzembed-libraries` name.
+var libraries: struct { zeptos: ?[]const u8 = null, zembed: ?std.Build.LazyPath = null } = .{};
+
+/// Zeptos's C library for `target` with `families`: the one of `-Dlibrary`, or a build of `src`.
+fn zeptosLibrary(b: *std.Build, target: std.Build.ResolvedTarget, families: Families) std.Build.LazyPath {
+    const every = std.meta.eql(families, all_families);
+    const native = target.result.os.tag == b.graph.host.result.os.tag and target.result.cpu.arch == b.graph.host.result.cpu.arch and target.result.abi == b.graph.host.result.abi;
+    if (every and native) if (libraries.zeptos) |path| return .{ .cwd_relative = path };
+    var name: []const u8 = libraryTarget(target.result);
+    if (!every) inline for (@typeInfo(Families).@"struct".field_names) |family| {
+        if (@field(families, family)) name = b.fmt("{s}+{s}", .{ name, family });
+    };
+    return scripted(b, b.fmt("library {s}", .{name}), &.{ "tools/built.sh", "library", name }, "libzeptos.a");
+}
+
+/// The file that `command` writes, whose script builds only what changed, so it runs every time.
+fn scripted(b: *std.Build, name: []const u8, command: []const []const u8, file: []const u8) std.Build.LazyPath {
+    const run = b.addSystemCommand(command);
+    run.setName(name);
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    return run.addOutputFileArg(file);
 }
 
 /// `zeptos` on the given modules. With `counted_task_ids` its task ids are `b11111111`,
-/// `b22222222`, and on (`Workspace.counted_task_ids` in `src/host/workspace.zig`), and every
-/// agent that goes idle closes its engine (`Config.max_engines` of 0 in `src/host/tree.zig`),
+/// `b22222222`, and on (`Workspace.counted_task_ids` in `bindings/zig/host/workspace.zig`), and every
+/// agent that goes idle closes its engine (`Config.max_engines` of 0 in `bindings/zig/host/tree.zig`),
 /// which only replay and the TypeScript workspace test use.
-fn zeptosWith(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, engine: *std.Build.Module, host: *std.Build.Module, sandbox: *std.Build.Module, counted_task_ids: bool, library: ?std.Build.LazyPath) *std.Build.Step.Compile {
+fn zeptosWith(b: *std.Build, name: []const u8, modules: Modules, strip: bool, sandbox: *std.Build.Module, counted_task_ids: bool) *std.Build.Step.Compile {
     const options = b.addOptions();
     options.addOption(bool, "counted_task_ids", counted_task_ids);
     options.addOption(bool, "park_agents", counted_task_ids);
     return b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/cli/main.zig"),
-            .target = target,
-            .optimize = optimize,
+            .root_source_file = b.path("bindings/zig/cli/main.zig"),
+            .target = modules.target,
+            .optimize = modules.optimize,
             .strip = strip,
             // Unwind tables serve only stack traces, which a stripped build disables.
             .unwind_tables = if (strip) .none else null,
             .imports = &.{
-                .{ .name = "core", .module = engine.import_table.get("core").? },
-                .{ .name = "engine", .module = engine },
-                .{ .name = "host", .module = host },
+                .{ .name = "core", .module = modules.core },
+                .{ .name = "engine", .module = modules.engine },
+                .{ .name = "host", .module = modules.host },
                 .{ .name = "options", .module = options.createModule() },
                 .{ .name = "sandbox", .module = sandbox },
-                .{ .name = "zeptos", .module = sdkFor(b, target, optimize, host, sandbox, library) },
+                .{ .name = "zeptos", .module = modules.sdk(sandbox) },
             },
         }),
     });
 }
 
-/// The hand, in Zig or over the C library `library`, whose binding also holds the brain's side.
-fn handModule(b: *std.Build, core: *std.Build.Module, cells: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, library: ?std.Build.LazyPath) *std.Build.Module {
-    return served(b.createModule(.{
-        .root_source_file = b.path(if (library == null) "src/hand/server.zig" else "bindings/zig/hand.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cells", .module = cells } },
-    }), library);
-}
-
-/// The voice, in Zig or over the C library `library`.
-fn voiceModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, library: ?std.Build.LazyPath) *std.Build.Module {
-    return served(b.createModule(.{
-        .root_source_file = b.path(if (library == null) "src/voice/conversation.zig" else "bindings/zig/voice.zig"),
-        .target = target,
-        .optimize = optimize,
-    }), library);
-}
-
-/// The Claude Code bridge, in Zig or over the C library `library`.
-fn claudeCodeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, library: ?std.Build.LazyPath) *std.Build.Module {
-    return served(b.createModule(.{
-        .root_source_file = b.path(if (library == null) "src/sdk/claude_code/bridge.zig" else "bindings/zig/claude_code.zig"),
-        .target = target,
-        .optimize = optimize,
-    }), library);
-}
-
 /// The name that tools/library.sh has for `target`.
 fn libraryTarget(target: std.Target) []const u8 {
+    const arm = target.cpu.arch == .aarch64;
     return switch (target.os.tag) {
-        .macos => if (target.cpu.arch == .aarch64) "macos-arm64" else "macos-x86_64",
-        else => if (target.cpu.arch == .aarch64) "aarch64-linux-gnu" else "x86_64-linux-gnu",
+        .macos => if (arm) "macos-arm64" else "macos-x86_64",
+        else => if (target.abi.isMusl()) (if (arm) "aarch64-linux-musl" else "x86_64-linux-musl") else if (arm) "aarch64-linux-gnu" else "x86_64-linux-gnu",
     };
-}
-
-/// A session's inbox and lease rows, in Zig or over the C library `library`.
-fn inboxModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, library: ?std.Build.LazyPath) *std.Build.Module {
-    return served(b.createModule(.{
-        .root_source_file = b.path(if (library == null) "src/inbox/log.zig" else "bindings/zig/inbox.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "core", .module = core }},
-    }), library);
-}
-
-/// A shared session's device and the store server's rules, in Zig or over the C library `library`.
-fn remoteModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, inbox: *std.Build.Module, library: ?std.Build.LazyPath) *std.Build.Module {
-    return served(b.createModule(.{
-        .root_source_file = b.path(if (library == null) "src/remote/remote.zig" else "bindings/zig/remote.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "inbox", .module = inbox } },
-    }), library);
-}
-
-/// Links `module` with the C library behind it, when it has one.
-fn served(module: *std.Build.Module, library: ?std.Build.LazyPath) *std.Build.Module {
-    if (library) |path| {
-        module.addObjectFile(path);
-        module.link_libc = true;
-    }
-    return module;
-}
-
-/// The SDK on `host`'s modules, for `zeptos serve`, whose brain is an SDK session.
-fn sdkFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, host: *std.Build.Module, sandbox: *std.Build.Module, library: ?std.Build.LazyPath) *std.Build.Module {
-    const core = host.import_table.get("core").?;
-    const inbox = inboxModule(b, target, optimize, core, library);
-    return b.createModule(.{
-        .root_source_file = b.path("src/sdk/zeptos.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "core", .module = core },
-            .{ .name = "engine", .module = host.import_table.get("engine").? },
-            .{ .name = "host", .module = host },
-            .{ .name = "inbox", .module = inbox },
-            .{ .name = "remote", .module = remoteModule(b, target, optimize, core, inbox, library) },
-            .{ .name = "voice", .module = voiceModule(b, target, optimize, library) },
-            .{ .name = "claude_code", .module = claudeCodeModule(b, target, optimize, library) },
-            .{ .name = "sandbox", .module = sandbox },
-        },
-    });
 }
 
 /// `tools/mock/main.zig` as `zeptos-mock`, or as `zeptos-sim`, which adds forward mode and the queue.
@@ -1911,21 +1480,6 @@ fn mockFor(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, op
             .imports = &.{.{ .name = "options", .module = options.createModule() }},
         }),
     });
-}
-
-/// The module after `wasm-opt -Oz` with debug and producer sections stripped (AGENTS.md, Binary
-/// size). The features are those of Zig's baseline wasm32 CPU, lime1, so the optimizer emits no
-/// instruction the unoptimized module could not contain. `wasm-opt` is pinned by
-/// `tools/ci/install.sh`, and a missing one fails the step.
-fn wasmOpt(b: *std.Build, wasm_opt: []const u8, module: *std.Build.Step.Compile) std.Build.LazyPath {
-    const run = b.addSystemCommand(&.{
-        wasm_opt,                   "-Oz",                               "--strip-debug",           "--strip-producers",
-        "--enable-bulk-memory-opt", "--enable-call-indirect-overlong",   "--enable-extended-const", "--enable-multivalue",
-        "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-sign-ext",
-    });
-    run.addArtifactArg(module);
-    run.addArg("-o");
-    return run.addOutputFileArg(b.fmt("{s}.wasm", .{module.name}));
 }
 
 /// One packet's verdict table for `modelCheck`.
@@ -1989,6 +1543,15 @@ fn modelCheck(b: *std.Build, verdicts: Verdicts) []const *std.Build.Step {
         break :plain &dump.step;
     };
     return steps;
+}
+
+/// The texts of `-Dsdk-filter`. A test's name may hold a comma, so a `|` ends each.
+fn sdkFilters(b: *std.Build, list: []const u8) []const []const u8 {
+    std.debug.assert(list.len > 0);
+    var out: std.ArrayList([]const u8) = .empty;
+    var texts = std.mem.tokenizeScalar(u8, list, '|');
+    while (texts.next()) |text| out.append(b.allocator, b.dupe(text)) catch @panic("OOM");
+    return out.items;
 }
 
 /// Whether `name` is in the comma-separated `list`, where no list selects every name.
@@ -2107,13 +1670,29 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
     return out;
 }
 
-/// The sandbox runtime of `zeptos`, on Zembed's default image, with its files, shell and Python.
-fn zeptosSandbox(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, host: *std.Build.Module) *std.Build.Module {
-    const zembed = b.dependency("zembed", .{ .target = target, .optimize = optimize }).module("sdk");
-    return b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host }, .{ .name = "zembed", .module = zembed } } });
+/// The image of a Zembed library: the SDK's has the globals of a web page, and the command line's those of ESNext.
+const Image = enum { esnext, web };
+
+/// Zembed's Zig binding, over its C library for `target` with the image `image`.
+fn zembedModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, image: Image) *std.Build.Module {
+    const directory = libraries.zembed orelse directory: {
+        // The pinned commit has no release, so the checkout builds its library.
+        const run = b.addSystemCommand(&.{"tools/zembed.sh"});
+        run.setName(b.fmt("zembed {s}", .{libraryTarget(target.result)}));
+        run.setCwd(b.path("."));
+        run.has_side_effects = true;
+        const out = run.addOutputDirectoryArg("zembed");
+        run.addArg(rustTarget(target.result));
+        break :directory out;
+    };
+    return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = image, .libraries = directory }).module("sdk");
 }
 
-/// Preserve the SDK's web image independently of the CLI's default image.
-fn zembedSdk(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = .web }).module("sdk");
+/// Rust's name for `target`, which Zembed's libraries have.
+fn rustTarget(target: std.Target) []const u8 {
+    const arm = target.cpu.arch == .aarch64;
+    return switch (target.os.tag) {
+        .macos => if (arm) "aarch64-apple-darwin" else "x86_64-apple-darwin",
+        else => if (target.abi.isMusl()) (if (arm) "aarch64-unknown-linux-musl" else "x86_64-unknown-linux-musl") else if (arm) "aarch64-unknown-linux-gnu" else "x86_64-unknown-linux-gnu",
+    };
 }

@@ -3,7 +3,7 @@ One delegated command, for any files, any edits of the cell, any number of check
 number of crashes. `Delegate.tla` holds one file and two crashes, so this file is the proof
 beyond those bounds.
 
-`step` is `src/core/delegate.zig`, rule for rule. `World` adds the journal's checkpoint, the hand and
+`step` is `src/core/delegate`, rule for rule. `World` adds the journal's checkpoint, the hand and
 the sandbox's files, and it changes the call only through `step`. `merge` is Zembed's merge of one
 apply, path by path: what a landing writes, keeps and refuses. `tests/labs/delegate_model_lab.zig`
 compares `step` with the Zig core.

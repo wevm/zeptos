@@ -4,7 +4,7 @@ every number of cells and calls. The exec calls past the limit start in the orde
 `Cells.tla` model-checks the laws with 3 cells and 6 calls. This file proves them with no bound, in
 core Lean with no library.
 
-`step` is `step` of `src/core/cells.zig`, rule for rule, with a function from slot numbers in
+`step` is `step` of `src/core/cells`, rule for rule, with a function from slot numbers in
 place of the array of 8 slots. `tests/labs/cells_model_lab.zig` compares it with the Zig code.
 -/
 
@@ -1302,7 +1302,7 @@ theorem one_operation {s : State} (good : Good s) (e : Event) (valid : Valid s e
 
 /-! ## The line of exec calls
 
-`offer` is `pump` of `src/cells/cells.zig`, which the engine runs after every event. -/
+`offer` is `pump` of `src/cells/cells.blood`, which the engine runs after every event. -/
 
 /-- A turn's cells and the exec calls that wait for a slot, oldest first. -/
 structure World where

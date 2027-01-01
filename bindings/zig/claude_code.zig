@@ -1,5 +1,5 @@
 //! The Claude Code bridge behind the C library's `zk_*`, with the names the SDK uses.
-//! blood/capi/claude_code.c lists the results: a line of JSON, then the bytes for the process's
+//! src/capi/claude_code.c lists the results: a line of JSON, then the bytes for the process's
 //! stdin, then those of the response.
 const std = @import("std");
 const json = std.json;

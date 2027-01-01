@@ -1,7 +1,7 @@
 /**
  * Drives Zembed manual cells from the brain, in its own sandbox or in a hand's ({@link remote}).
  * The engine owns timers and external calls.
- * `src/sdk/sandbox.zig` writes the same reports and reads the same journal fields.
+ * `bindings/zig/sdk/sandbox.zig` writes the same reports and reads the same journal fields.
  * @module
  */
 import type { Answer as Recorded, Call, Cell, Files, Json, Output, Runtime } from 'zembed/lite'
@@ -9,7 +9,7 @@ import type { Answer as Recorded, Call, Cell, Files, Json, Output, Runtime } fro
 /** The brain's sandbox: JavaScript, files, the shell, and Python. */
 export type Sandbox = Runtime.Runtime<'fs' | 'js' | 'py' | 'sh'>
 
-/** The read-only mount whose edits a delegated command starts from (`src/sdk/sandbox.zig`). */
+/** The read-only mount whose edits a delegated command starts from (`bindings/zig/sdk/sandbox.zig`). */
 const mount = '/workspace'
 
 type Seed = Readonly<Record<string, string | Uint8Array>>
@@ -68,7 +68,7 @@ export function refused(files: Seed = {}): string | undefined {
  * A read-only backend under `mount` that serves the seeded files, so every edit lives in the
  * overlay, which a checkpoint keeps, and a delegated command receives only the edits. Its
  * revision is "0" without files, else the SHA-256 of each path, its length, and its bytes in
- * path order, as `src/sdk/sandbox.zig` computes it. Each mtime is 0 so a replay lists the same.
+ * path order, as `bindings/zig/sdk/sandbox.zig` computes it. Each mtime is 0 so a replay lists the same.
  */
 async function backend(files: Seed = {}) {
   const seeded = tree(files)
@@ -514,14 +514,14 @@ function output(item: Exclude<Output, { type: 'audio' }>) {
 }
 
 /**
- * Whether the sandbox delegates the call to a workspace (`src/workspace/delegate.zig`). Zembed
+ * Whether the sandbox delegates the call to a workspace (`src/workspace/delegate`). Zembed
  * yields `py.command` only for a script `py.spawn` starts, so a cell sends only `sh.command`.
  */
 function delegated(item: Call) {
   return item.type === 'tool' && item.name === 'sh.command'
 }
 
-/** Changes as they travel, each file's bytes in base64, as `src/sdk/sandbox.zig` writes them. */
+/** Changes as they travel, each file's bytes in base64, as `bindings/zig/sdk/sandbox.zig` writes them. */
 type Wire = {
   deleted?: readonly string[]
   directories?: readonly string[]
@@ -571,7 +571,7 @@ function readWire(wire: Wire = {}): Partial<Files.Changes> {
 
 /**
  * Applies a delegated command's changes against the base it started from, all or none, and
- * returns the cell's answer, as `land` in `src/sdk/sandbox.zig` does.
+ * returns the cell's answer, as `land` in `bindings/zig/sdk/sandbox.zig` does.
  */
 async function land(box: Sandbox, value: Json): Promise<{ message: string } | { value: Json }> {
   type Reply = { base?: Wire; changes?: Wire; status?: number; stderr?: string; stdout?: string }

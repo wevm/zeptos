@@ -50,7 +50,7 @@ const outputs: Record<string, readonly string[]> = {
 
 let stale = 0
 for (const [name, parts] of Object.entries(outputs)) {
-  const path = Path.join(root, 'blood/core/harness', name, 'texts.blood')
+  const path = Path.join(root, 'src/core/harness', name, 'texts.blood')
   const text = [
     '// Written by tools/harness/main.ts from the files in src/core/harness. Do not edit it.',
     `namespace core.harness.${name.replace('/', '.')}\n`,

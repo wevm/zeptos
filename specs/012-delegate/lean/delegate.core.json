@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/core/delegate.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
-  "file": "src/core/delegate.zig",
+  "about": "Planted bugs in src/core/delegate. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/core/delegate",
   "code": [
     {
       "id": "resend",

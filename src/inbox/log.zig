@@ -15,7 +15,7 @@
 //!   purpose, so its holder is not one of them and the count stays. `open` lists the messages that wait
 //!   unclaimed when the row lands, so a reader may start at the last lease row (`begin`).
 //! - `{"msg":COMMAND}`: a message, an engine command or an `agent` message as `zeptos send` writes
-//!   it (`src/host/inbox.zig`). Its seq is its row's position plus one.
+//!   it (`bindings/zig/host/inbox.zig`). Its seq is its row's position plus one.
 //! - `{"claim":SEQ}` and `{"withdraw":SEQ}`: the first of the two for one seq decides it (X2).
 //! - `{"answer":SEQ,"text":WORD}`: the owner's answer to a message it claimed.
 //!

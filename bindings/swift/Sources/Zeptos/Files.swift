@@ -1,6 +1,6 @@
 import CZeptos
 
-/// The files of a shared session's prompts in a store (`src/remote/files.zig`, `specs/009-follow`
+/// The files of a shared session's prompts in a store (`src/remote/files.blood`, `specs/009-follow`
 /// F10), as `internal/Files.ts`. A device writes a prompt's files into its own store, its sync
 /// copies them to the remote one, and the process that runs the session joins them for the engine.
 /// A file's rows are its base64, cut every `pieceLength` characters.

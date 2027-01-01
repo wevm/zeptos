@@ -1,8 +1,8 @@
 /**
  * The bridge to `zeptos-remote.wasm`, which decides for a session that several devices share: a
- * device's pending list, inbox, and copy of the log (`src/remote/device.zig` over
- * `src/core/follow.zig`), the files its prompts name (`src/remote/files.zig`), and the rules of
- * the store server (`src/remote/rules.zig`). The top of `src/remote/wasm.zig` documents the ABI.
+ * device's pending list, inbox, and copy of the log (`src/remote/device.blood` over
+ * `src/core/follow`), the files its prompts name (`src/remote/files.blood`), and the rules of
+ * the store server (`src/remote/rules.blood`). The top of `src/remote` documents the ABI.
  * @module
  */
 import type * as FsPromises from 'node:fs/promises'
@@ -154,7 +154,7 @@ const planKinds = [
   'upload',
 ] as const
 
-/** What a device does next, `Plan` in `src/remote/device.zig`. */
+/** What a device does next, `Plan` in `src/remote/device.blood`. */
 export type Plan = {
   /** The input that `send`, `admit`, `drop`, and `refuse` name. */
   id: number
@@ -332,7 +332,7 @@ export function place(module: Module, options: { namespace: string; scope: strin
 
 const verdicts = ['allowed', 'forbidden', 'owned', 'claims'] as const
 
-/** Whether a call may go on, `Verdict` in `src/remote/rules.zig`. */
+/** Whether a call may go on, `Verdict` in `src/remote/rules.blood`. */
 export type Verdict = (typeof verdicts)[number]
 
 /** Whether a route of `session` may read `scope`. */

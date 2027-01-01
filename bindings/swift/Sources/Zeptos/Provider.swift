@@ -163,7 +163,7 @@ public struct Provider: Sendable {
       }
     }
 
-    /// The ids of the known models, sorted, as `Definition.list` in `src/core/catalog.zig`.
+    /// The ids of the known models, sorted, as `Definition.list` in `bindings/zig/core/catalog.zig`.
     func list() -> [String] { (Array(models.keys) + Definition.list(modelLines)).sorted() }
 
     /// The ids in `lines`, sorted.
@@ -177,7 +177,7 @@ public struct Provider: Sendable {
       models[id] ?? Definition.find(modelLines, id)
     }
 
-    /// What `lines` say of the model `id`, as `readModel` in `src/core/catalog.zig` reads a line.
+    /// What `lines` say of the model `id`, as `readModel` in `bindings/zig/core/catalog.zig` reads a line.
     static func find(_ lines: String, _ id: String) -> Model? {
       // The lines are ASCII, and comparing bytes keeps a search of 300 lines under 0.1 ms.
       let wanted = Array(id.utf8) + [UInt8(ascii: " ")]

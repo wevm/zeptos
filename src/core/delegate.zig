@@ -8,7 +8,7 @@
 //! records (`specs/006-journal`, J3, J4, J10), and Zembed's `fs.apply` lands the changes all or
 //! none against the base (Zembed `specs/core/009-durability`, D3 and D4, at `120e9579`).
 //!
-//! `src/sdk/sandbox.zig` drives the landing: a delegated answer reaches the sandbox only from a
+//! `bindings/zig/sdk/sandbox.zig` drives the landing: a delegated answer reaches the sandbox only from a
 //! saved result, so it starts the call at `saved` (`landing`), and `step` decides whether the
 //! cell resolves or rejects once `fs.apply` returns. `Cell.ts` and `Cell.swift` follow the same
 //! rules. The engine carries out the rest of the plans, and the delegate sim checks it against

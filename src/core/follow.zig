@@ -5,7 +5,7 @@
 //! out the plan. Pure: no I/O, no clock, no allocation.
 //!
 //! Model: `specs/009-follow/tla/Follow.tla`. Laws: `specs/009-follow/README.md` (F1 to F9). Each
-//! rule below names its law. The lease, the claims, and the answers are `src/core/inbox.zig`'s.
+//! rule below names its law. The lease, the claims, and the answers are `bindings/zig/core/inbox.zig`'s.
 //!
 //! The host keeps two scopes in the device's store: the pending list, which it writes before it
 //! shows an input and rewrites when one leaves, and the copy of the session's log. After a

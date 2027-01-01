@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/hand/memory.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
-  "file": "src/hand/memory.zig",
+  "about": "Planted bugs in src/hand/memory.blood. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/hand/memory.blood",
   "code": [
     {
       "id": "forget_id",

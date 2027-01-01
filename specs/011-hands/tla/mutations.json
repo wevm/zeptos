@@ -35,14 +35,14 @@
       "breaks": "H4",
       "find": "            return .{ .record = .{ .call = x, .runtime = state.runtime } };",
       "replace": "            c.phase = .sent;\n            return .{ .send = x };",
-      "unreachable": "src/host/hand.zig keeps the ledger in memory and the journal holds the call's intent before the tool operation reaches it (J3, scenario:tool-ask-none), so a record move then a send move writes the same frames as a send move alone"
+      "unreachable": "bindings/zig/host/hand.zig keeps the ledger in memory and the journal holds the call's intent before the tool operation reaches it (J3, scenario:tool-ask-none), so a record move then a send move writes the same frames as a send move alone"
     },
     {
       "id": "ack_before_store",
       "breaks": "H5",
       "find": "            return .{ .store = .{ .call = x, .reply = r.reply } };",
       "replace": "            return .{ .ack = x };",
-      "unreachable": "src/host/hand.zig keeps the ledger in memory, steps `stored` as soon as it holds the reply, and acks only on the `.ack` that `act` returns after that, so the store plan this replaces is never read. A brain that dies after the ack resumes the call interrupted (J4, scenario:store-fails-log-resume)"
+      "unreachable": "bindings/zig/host/hand.zig keeps the ledger in memory, steps `stored` as soon as it holds the reply, and acks only on the `.ack` that `act` returns after that, so the store plan this replaces is never read. A brain that dies after the ack resumes the call interrupted (J4, scenario:store-fails-log-resume)"
     },
     {
       "id": "forget_pending",

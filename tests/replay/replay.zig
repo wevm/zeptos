@@ -1148,7 +1148,7 @@ pub fn main(init: std.process.Init) !void {
 /// names task ids `<task-N>` by first appearance, not `<task>`. `counted` runs the `zeptos` with
 /// counted task ids, which are the same in every run, and they stay. `stderr`, when set, is zeptos's
 /// whole stderr, and `exit` its exit code. `wait_ms` is the least time between the heads of the
-/// first two requests, the wait `src/core/retry.zig` plans, cut to whole milliseconds.
+/// first two requests, the wait `src/core/retry` plans, cut to whole milliseconds.
 const OracleCase = struct {
     golden: []const u8,
     fixture: []const u8,
@@ -1163,7 +1163,7 @@ const OracleCase = struct {
     /// zeptos runs with a saved Claude login and no key, on the Claude subscription, so each body is
     /// compared byte for byte (`planRaw`), and the request line and Claude Code's headers too,
     /// except `accept-encoding` and `connection`, which zeptos's host leaves to its transport
-    /// (`src/engine.zig`, `writePlanHead`).
+    /// (`src/engine`, `writePlanHead`).
     plan: bool = false,
     model: []const u8 = "custom-claude",
     /// Arguments after the model, such as `--orchestration`.
@@ -1504,7 +1504,7 @@ const AgentCase = struct {
 
 const AgentHarness = enum { claude, codex, grok, generic, gemini, plain };
 
-/// The `agent_id` form that only relative addressing offers (`src/core/harness/claude.zig`).
+/// The `agent_id` form that only relative addressing offers (`src/core/harness/claude`).
 const parent_schema = "{\"type\":\"string\",\"enum\":[\"parent\"]}";
 
 const agent_cases = [_]AgentCase{
@@ -2138,7 +2138,7 @@ fn matchesOracle(
     if (case.plan) {
         _ = env.swapRemove("ZEPTOS_ANTHROPIC_API_KEY");
         _ = env.swapRemove("ANTHROPIC_API_KEY");
-        // A login record in the format `src/host/login.zig` reads.
+        // A login record in the format `bindings/zig/host/login.zig` reads.
         try cwd.writeFile(
             io,
             .{
@@ -8114,7 +8114,7 @@ const Refusal = struct {
 const hand_without_runtime = "printf '%s\\n' '{\"type\":\"catalog\",\"definitions\":[]," ++
     "\"name\":\"h\",\"resumable\":true}'; cat >/dev/null";
 
-/// The texts are the ones `src/cli/main.zig` prints.
+/// The texts are the ones `bindings/zig/cli/main.zig` prints.
 const refusals = [_]Refusal{
     .{
         .argv = &.{ "exec", "--relative-addressing", "hi" },

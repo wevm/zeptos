@@ -1,5 +1,5 @@
 // What tests/engine/chat.zig reads: a Chat Completions stream through the framer and the reducer. tests/engine/library.sh adds this file
-// to `blood/capi` in a copy of the tree.
+// to `src/capi` in a copy of the tree.
 namespace capi
 
 fn push_record(mut out: Vec<u8>, number: u32, kind: u8, a: [u8], b: [u8]) {

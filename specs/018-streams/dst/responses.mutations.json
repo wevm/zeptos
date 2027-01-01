@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/core/protocol/openai_responses.zig that src/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/streams_check.sh to fail.",
+  "about": "Planted bugs in src/core/protocol/openai_responses.zig that bindings/zig/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/streams_check.sh to fail.",
   "file": "src/core/protocol/openai_responses.zig",
   "code": [
     {

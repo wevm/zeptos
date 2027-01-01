@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/sdk/inbox.zig, the owner's lease fence under the Zig SDK's sessions, that src/sim/inbox_log.zig must catch. Each is a way an owner keeps acting after another process may have taken the lease (the audit's F3 and F17). tools/mutate.zig applies one at a time to a copy and requires src/sim/inbox_log_check.sh to fail.",
-  "file": "src/sdk/inbox.zig",
+  "about": "Planted bugs in bindings/zig/sdk/inbox.zig, the owner's lease fence under the Zig SDK's sessions, that bindings/zig/sim/inbox_log.zig must catch. Each is a way an owner keeps acting after another process may have taken the lease (the audit's F3 and F17). tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/inbox_log_check.sh to fail.",
+  "file": "bindings/zig/sdk/inbox.zig",
   "code": [
     {
       "id": "hold_trusts_itself",

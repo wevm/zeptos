@@ -1,0 +1,102 @@
+namespace core.json
+
+/// Values that RFC 8259 and `std.json` of Zig 0.17.1 accept.
+const GOOD: [str; 12] = [
+    "0", "-0", " [ ] ", "{}", "[1,2.5e-3,{\"a\":[[]]}]", "\"\\ud83d\\ude00\"", "\"\\u0000/\\/\"",
+    "{\"a\":1,\"a\":2}", "-1.0E+5", "[null,true,false]", "{\"\":\"\"}", "\"\u{7f}\u{e9}\"",
+]
+
+/// The likely slips of a hand-written grammar, one for each value.
+const BAD: [str; 24] = [
+    "", " ", "01", "1.", ".5", "-", "1e", "+1", "[1,]", "{\"a\":1,}", "{\"a\"}", "{a:1}", "[1 2]", "1 2",
+    "\"\\x\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"", "\"\n\"", "\"", "tru", "nulll", "[}", "{\"a\":1]",
+]
+
+test "the grammar accepts and refuses what std.json does" {
+    for s in GOOD { assert valid(s) }
+    for s in BAD { assert !valid(s) }
+    // Bytes that are no UTF-8, an overlong form, and an encoded surrogate.
+    assert !valid(b"\"\xff\"") && !valid(b"\"\xc0\xaf\"") && !valid(b"\"\xed\xa0\x80\"")
+}
+
+test "a value keeps the bytes it was sent with" {
+    let d = parse("{ \"a\" : 12 ,\"b\":null,\"c\":{\"x\":[1,\"]\"]},\"d\":\"s\\\"\\n\"}")?
+    assert d.count(ROOT) == 4
+    assert d.raw(d.get(ROOT, "a") ?? 99) == b"12"
+    assert d.raw(d.get(ROOT, "c") ?? 99) == b"{\"x\":[1,\"]\"]}"
+    assert d.raw(d.get(ROOT, "d") ?? 99) == b"\"s\\\"\\n\""
+    assert (d.get_text(ROOT, "d") ?? "") == b"s\"\n"
+    assert d.get(ROOT, "x") is .None
+    assert d.get_text(ROOT, "a") is .None
+}
+
+test "a repeated key is found at any depth, in a short object and a long one" {
+    assert !parse("{\"a\":{\"b\":1},\"b\":2}")?.repeats(ROOT)
+    let d = parse("[{\"a\":1},{\"b\":1,\"\\u0062\":2}]")?
+    assert d.repeats(ROOT) && !d.repeats(1)
+    let long: Vec<u8> = b"{\"k\":0"
+    for i in 0..20 { long.push_bytes(",\"k${i}\":0") }
+    let once = long.clone()
+    once.push('}')
+    long.push_bytes(",\"k7\":1}")
+    assert !parse(once)?.repeats(ROOT)
+    assert parse(long)?.repeats(ROOT)
+}
+
+test "escaping takes the short forms and copies the rest" {
+    let out: Vec<u8> = []
+    push_string(mut out, b"a\"b\\c\nd\re\tf\x08g\x0ch\x01i\x1fj\x7fk\xc3\xa9l")
+    assert out == b"\"a\\\"b\\\\c\\nd\\re\\tf\\bg\\fh\\u0001i\\u001fj\x7fk\xc3\xa9l\""
+}
+
+test "integers print at both ends" {
+    let out: Vec<u8> = []
+    push_int(mut out, std.i64.MIN)
+    push_int(mut out, 0)
+    push_uint(mut out, std.u64.MAX)
+    assert out == b"-9223372036854775808018446744073709551615"
+    assert (plain_uint("4294967295", std.u32.MAX.to_u64()) ?? 0) == 4294967295
+    assert plain_uint("4294967296", std.u32.MAX.to_u64()) is .None
+    assert plain_uint("18446744073709551616", std.u64.MAX) is .None
+    assert plain_uint("1e3", std.u64.MAX) is .None && plain_uint("-1", 9) is .None && plain_uint("", 9) is .None
+}
+
+test "a string reads back as it was written" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        // Long enough to cross two vectors, with escapes at any lane.
+        let text = t.utf8(90)
+        let out: Vec<u8> = []
+        push_string(mut out, text)
+        match try parse(out) {
+            .Ok(d) => d.kind(ROOT) == .String && d.text(ROOT) == std.bytes.of_str(text)[..],
+            .Err(_) => false,
+        }
+    }
+}
+
+/// Parts of a document, after the ones that `bindings/zig/core/json.zig` fuzzes its reader with.
+const PIECES: [str; 34] = [
+    "{", "}", "[", "]", ":", ",", " ", "\n", "\"type\"", "\"text\"", "\"items\"", "\"\\u0074ype\"", "null", "true",
+    "false", "0", "4294967296", "1e3", "-1", "01", "1.0", "\"a\\nb\"", "\"\\ud83d\\ude00\"", "\"\\ud800\"",
+    "\"\u{1}\"", "{\"type\":\"a\"", "{\"name\":", "\"items\":[", "\"other\":{\"type\":[1]},", "[1,", "{\"a\":[]}", "}]", "\"", "\\",
+]
+
+/// Whether the reader of one pass takes the whole of `s`.
+fn skips(s: [u8]) -> bool {
+    let r = Reader.at(s, 0)
+    if (try r.skip()).is_err() { return false }
+    (try r.end()).is_ok()
+}
+
+test "fuzz: both readers take the same documents, and a value goes back as it was read" (seed: u64) {
+    verify.property(seed: seed, trials: 4000) { mut t =>
+        let s: Vec<u8> = []
+        for _ in 0..1 + t.pick(8) { s.push_bytes(PIECES[t.pick(PIECES.len())]) }
+        if t.pick(8) == 0 { s[t.pick(s.len())] = t.draw<u8>() }
+        let .Ok(d) = try parse(s) else { return !skips(s) }
+        let out: Vec<u8> = []
+        push_value(mut out, d, ROOT)
+        let .Ok(again) = try parse(out) else { return false }
+        skips(s) && again.nodes.len() == d.nodes.len() && again.text(ROOT) == d.text(ROOT)
+    }
+}

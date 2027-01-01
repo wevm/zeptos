@@ -10,7 +10,7 @@
 //! model's order and no others. A mismatch prints the path and exits 1.
 //!
 //! The host acknowledges each record at once and crashes only between two steps, as the model
-//! does. The engine simulation (`src/sim/engine.zig`) crashes at every record.
+//! does. The engine simulation (`bindings/zig/sim/engine.zig`) crashes at every record.
 const std = @import("std");
 const engine_mod = @import("engine");
 const graph = @import("graph");

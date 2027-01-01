@@ -27,7 +27,7 @@
       "breaks": "F2, the holder admits a request the journal holds",
       "find": "return if (handle.known) .existing else .admit;",
       "replace": "return .admit;",
-      "file": "src/core/inbox.zig",
+      "file": "bindings/zig/core/inbox.zig",
       "check": [
         "sim",
         "-Dsim=follow"

@@ -27,7 +27,6 @@ comptime {
     _ = @import("cores_events.zig");
     _ = @import("cores_digest.zig");
     _ = @import("cores_price.zig");
-    _ = @import("cores_catalog.zig");
 }
 
 const Result = struct { text: []u8 };

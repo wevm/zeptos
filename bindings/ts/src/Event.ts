@@ -1,7 +1,7 @@
 /**
  * Agent events: what the engine publishes while a request runs, and the lifecycle of a request
  * that waits in the queue. The engine writes them in the event wire format (`protocol_version`
- * 1, `src/core/events.zig`), which the store keeps as written. {@link fromWire} converts one to
+ * 1, `src/core/events`), which the store keeps as written. {@link fromWire} converts one to
  * the camelCase {@link Event} that listeners receive. Payloads carry the fields the engine fills.
  * `queued`, `running` and `result` carry the fields of the log records of the same names.
  * @module

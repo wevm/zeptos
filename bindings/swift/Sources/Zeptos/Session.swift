@@ -675,7 +675,7 @@ import Foundation
       if maxDepth > 0 && workspace == nil {
         return InvalidOptionError(option: "maxDepth", reason: "needs the workspace plugin")
       }
-      // As `setAgentLabels` of `src/engine.zig` checks them.
+      // As `setAgentLabels` of `src/engine` checks them.
       let labels = options.agentLabels ?? []
       if labels.count > 16 || Set(labels).count < labels.count
         || labels.contains(where: { label in
@@ -1040,7 +1040,7 @@ import Foundation
       }
     }
     let profile = AgentTree.Profile(
-      // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none is
+      // As `childEffort` in `src/engine`: these APIs apply the model's own effort when none is
       // set.
       effort: options.effort ?? (harness == "claude" || harness == "codex" ? "medium" : ""),
       harness: harness, limiter: limiter, priceOf: session.priceOf, provider: provider,
@@ -1094,7 +1094,7 @@ import Foundation
       try await addProfile(AgentTree.Place(harness: harness, provider: id))
       return harness
     }
-    // As `placeChild` of `src/sdk/session.zig`.
+    // As `placeChild` of `bindings/zig/sdk/session.zig`.
     let placeChild: AgentTree.PlacingChild = { own, input in
       let model = input["model"]?.string
       guard let id = input["provider"]?.string else {
@@ -1364,7 +1364,7 @@ import Foundation
   }
 
   /// Renews the lease and runs the messages the owner claims every 100 ms until `stop`, each
-  /// answered as `zeptos exec` answers it (`src/host/inbox.zig`). Once another process holds the
+  /// answered as `zeptos exec` answers it (`bindings/zig/host/inbox.zig`). Once another process holds the
   /// lease the session disposes (X1).
   private static func serveInbox(_ session: Session, _ owner: InboxCore.Owner) -> (
     claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void

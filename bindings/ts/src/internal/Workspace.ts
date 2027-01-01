@@ -3,9 +3,9 @@
  * TaskStop semantics, and the codex catalog (`exec_command` and `apply_patch`) that the codex,
  * generic, and gemini harnesses share (`src/workspace/`). This module performs the filesystem primitives the
  * wasm imports with Node's synchronous `fs` calls, and runs the Bash commands the wasm plans. The
- * ABI is documented at the top of `src/workspace/wasm.zig`.
+ * ABI is documented at the top of `src/workspace`.
  *
- * Background Bash follows the native host (`src/host/workspace.zig`), which merges notices into the
+ * Background Bash follows the native host (`bindings/zig/host/workspace.zig`), which merges notices into the
  * turn. A `run_in_background` command, or a foreground one that reaches its timeout and does not
  * start with `sleep`, keeps running after its call. Its end, or a stall at an interactive prompt,
  * queues a notice for its session, which `notices` hands to the engine. `idle` resolves when one is
@@ -261,7 +261,7 @@ const stallSilenceMs = 45_000
 
 /**
  * Task ids drawn for one Bash call before it fails, as `max_task_draws` in
- * `src/host/workspace.zig`. With at most 32 of 36^8 ids taken, a second draw almost never happens.
+ * `bindings/zig/host/workspace.zig`. With at most 32 of 36^8 ids taken, a second draw almost never happens.
  */
 const maxTaskDraws = 8
 
@@ -841,7 +841,7 @@ function builtins(): Node {
 
 /**
  * The text every command starts with, before the command itself, with a pipe this process holds as
- * stdin, as the native host's `group_guard` (`src/host/workspace.zig`). A sentinel in the
+ * stdin, as the native host's `group_guard` (`bindings/zig/host/workspace.zig`). A sentinel in the
  * command's process group reads the pipe and kills the group once it ends, which happens when this
  * process ends by any signal, so a call a crash cut off stops with it. The sentinel starts from a
  * subshell, so `wait` does not wait for it and `$!` stays empty, and the command runs in the same
@@ -1019,7 +1019,7 @@ type Job = {
 }
 
 /**
- * Starts a planned command as the native host does (`src/host/workspace.zig`): `bash -c` in a new
+ * Starts a planned command as the native host does (`bindings/zig/host/workspace.zig`): `bash -c` in a new
  * process group under `groupGuard`, with stdin closed to the command, every chunk of both streams
  * appended to the task file `output` in arrival order up to `outputCap` bytes, the first `cap`
  * bytes of each stream kept, the group killed at the file cap, when the host asks, or once bash

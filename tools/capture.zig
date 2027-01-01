@@ -34,7 +34,7 @@ const Io = std.Io;
 const Value = std.json.Value;
 
 /// The Claude models the `claude` harness routes, checked for the bypass mode note that makes a
-/// model bash-first. Keep in step with `claude_models` in `src/core/harness/claude.zig`.
+/// model bash-first. Keep in step with `claude_models` in `src/core/harness/claude`.
 const claude_models = [_][]const u8{
     "claude-fable-5-1", "claude-fable-5-2",  "claude-haiku-5-5", "claude-mythos-5-2",
     "claude-opus-5-5",  "claude-sonnet-5-5",
@@ -70,7 +70,7 @@ const claude_named_tools = [_][]const u8{
 };
 
 /// The known Codex models whose base prompt the harness sends. Keep in step with `known` in
-/// `src/core/harness/codex.zig`.
+/// `src/core/harness/codex`.
 const codex_models = [_][]const u8{
     "gpt-6.3-astra",
     "gpt-6.2-sol",

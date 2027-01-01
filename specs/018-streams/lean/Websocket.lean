@@ -1,6 +1,6 @@
 /-
 A WebSocket reader returns the frames that the peer wrote, however the network cuts them. The fuzz
-test of `src/core/websocket.zig` compares three chunks with a whole input of at most 2,048 bytes.
+test of `src/core/websocket` compares three chunks with a whole input of at most 2,048 bytes.
 This file proves the claim for every input, every division and every buffer, in core Lean with no
 library.
 

@@ -7,7 +7,7 @@
  * during a turn answers from the next event on.
  *
  * When the process ends before the session stores an answer, a resumed turn asks again, so a
- * listener's own effects must be safe to repeat. `src/sdk/hooks.zig` mirrors this module.
+ * listener's own effects must be safe to repeat. `bindings/zig/sdk/hooks.zig` mirrors this module.
  * @module
  */
 

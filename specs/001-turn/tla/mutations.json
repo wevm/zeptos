@@ -7,7 +7,7 @@
       "breaks": "L1",
       "find": "    if (state.terminal()) {\n        if (event == .tool_done and state.pending > 0) state.pending -= 1;\n        return .{};\n    }",
       "replace": "    if (state.terminal() and event != .start) {\n        if (event == .tool_done and state.pending > 0) state.pending -= 1;\n        return .{};\n    }\n    if (state.terminal()) return sendNext(state);",
-      "unreachable": "the engine sets a new turn state before each start (self.state in begin, src/engine.zig), so start never reaches a finished turn. begin_keeps_state in src/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
+      "unreachable": "the engine sets a new turn state before each start (self.state in begin, src/engine.zig), so start never reaches a finished turn. begin_keeps_state in bindings/zig/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
     },
     {
       "id": "send_after_cancel",

@@ -1,4 +1,4 @@
-//! The voice behind the C library's `zv_*`, with the names the SDK uses. blood/capi/voice.c lists
+//! The voice behind the C library's `zv_*`, with the names the SDK uses. src/capi/voice.c lists
 //! the inputs and actions, which cross as JSON.
 const std = @import("std");
 const json = std.json;

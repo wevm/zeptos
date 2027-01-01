@@ -5,7 +5,7 @@
  *   and the pending list, `pending/<id>`, from the device's own store, and reports what they hold.
  * - **The sync** runs in the one process that holds the device's own lease, `inbox/pending/<id>`.
  *   It copies the remote log, sends the pending inputs, and runs the session's brain when the
- *   device may and nobody else does. `src/remote/device.zig` decides each step.
+ *   device may and nobody else does. `src/remote/device.blood` decides each step.
  *
  * The device's store takes a dropped or refused input only under the device's lease, so a process
  * that stalled past it cannot end an input that its successor sent again.

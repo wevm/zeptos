@@ -1,6 +1,6 @@
 ------------------------------- MODULE Hooks -------------------------------
 (***************************************************************************)
-(* The hooks of one session: where src/engine.zig asks the host's hooks,   *)
+(* The hooks of one session: where src/engine asks the host's hooks,   *)
 (* what each answer does to the turn, and what a restart asks again.       *)
 (* Laws K1 to K12 of the chapter are the invariants and properties at the  *)
 (* end.                                                                    *)

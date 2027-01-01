@@ -3,14 +3,11 @@
 //! library of `tests/engine/library.sh` serves. `Engine` here has the fields that the tests read under the names they have in Zig.
 //!
 //! Three of the Zig tests live elsewhere, since each looks inside one engine: what a streamed token allocates, for Messages and for
-//! Responses, in `blood/engine/stream_tests.blood`, and the text of a transcript in `blood/reply/transcript_tests.blood`.
+//! Responses, in `src/engine/stream_tests.blood`, and the text of a transcript in `src/reply/transcript_tests.blood`.
 const std = @import("std");
 const core = @import("core");
 const engine_mod = @import("engine");
-const attachments = core.attachments;
-const journal = core.journal;
 const json = core.json;
-const turn = core.turn;
 const testing = std.testing;
 
 const Error = engine_mod.Error;
@@ -21,6 +18,25 @@ const Phase = @FieldType(engine_mod.Engine, "phase");
 const Sink = engine_mod.Sink;
 const cell_flag = engine_mod.cell_flag;
 const nested_flag = engine_mod.nested_flag;
+
+/// The records of the journal, as `src/core/journal` writes them.
+const journal = struct {
+    const Kind = enum(u8) { model, external, safe, compact, nested };
+    const Type = enum(u8) { intent, result, interrupted, finished = 3, cancelling = 5 };
+    const Record = struct { input: u64, step: u32, type: Type, kind: Kind, offset: u16 };
+};
+
+/// The phases of `src/core/turn`, in its order.
+const TurnPhase = enum(u8) { queued, calling, holding, stopping, tools, completed, failed, cancelled, yielded };
+
+/// The data of the only file that a request holds: a kind, a digest, then a name and the data, each after its
+/// length (`src/core/attachments`).
+fn onlyFile(blob: []const u8) []const u8 {
+    const name = std.mem.readInt(u32, blob[33..37], .little);
+    const data = blob[37 + name + 4 ..];
+    std.debug.assert(data.len == std.mem.readInt(u32, blob[37 + name ..][0..4], .little));
+    return data;
+}
 
 /// What a call that a cancel or a crash cut off reports to the model.
 const interrupted_text = "This tool call was interrupted, so its outcome is unknown. Check " ++
@@ -40,10 +56,7 @@ fn decodeRecord(bytes: *const [16]u8) ?journal.Record {
     };
 }
 
-/// Whether the Zig engine serves the module, whose fields this file reads. The library's engine shows them through
-/// `tests/engine/internals.blood`.
-const in_zig = @hasField(engine_mod.Engine, "history");
-
+// What `tests/engine/internals.blood` shows of the engine.
 extern fn zeptos_internals(engine: *const anyopaque, at: *[*]const u8, len: *usize) ?*anyopaque;
 extern fn zeptos_internals_free(result: ?*anyopaque) void;
 extern fn zeptos_open_refusal(queue: u32, model_calls: u32) i32;
@@ -61,7 +74,7 @@ const Engine = struct {
     next_op: u64 = 0,
     max_tokens: u32 = 0,
     harness: Harness = .claude,
-    state: struct { phase: turn.Phase = .queued, sent: u32 = 0 } = .{},
+    state: struct { phase: TurnPhase = .queued, sent: u32 = 0 } = .{},
     summarizing: ?struct { after: u32 } = null,
     history: struct { items: []const []const u8 = &.{} } = .{},
     notices: struct { items: []const void = &.{} } = .{},
@@ -73,7 +86,7 @@ const Engine = struct {
     fn open(gpa: std.mem.Allocator, limits: engine_mod.Limits, sink: Sink) Error!*Engine {
         const inner = engine_mod.Engine.open(gpa, limits, sink) catch |err| {
             // `zeptos_open` returns NULL for limits that the engine refuses with a code.
-            if (!in_zig and zeptos_open_refusal(limits.queue, limits.model_calls) == -2) return error.InvalidCommand;
+            if (zeptos_open_refusal(limits.queue, limits.model_calls) == -2) return error.InvalidCommand;
             return err;
         };
         errdefer inner.close();
@@ -121,23 +134,6 @@ const Engine = struct {
         self.phase = e.phase;
         self.model = try arena.dupe(u8, e.model);
         self.broken = if (e.broken) |why| try arena.dupe(u8, why) else null;
-        if (in_zig) {
-            self.waiting = e.waiting;
-            self.next_op = e.next_op;
-            self.max_tokens = e.max_tokens;
-            self.harness = e.harness;
-            self.state = .{ .phase = e.state.phase, .sent = e.state.sent };
-            self.summarizing = if (e.summarizing) |s| .{ .after = s.after } else null;
-            self.history.items = e.history.items;
-            self.notices.items = nothing(e.notices.items.len);
-            const requests = try arena.alloc(Request, e.requests.items.len);
-            for (requests, e.requests.items) |*r, from| r.* = .{ .id = from.id, .text = from.text, .files = from.files };
-            self.requests.items = requests;
-            const waiting = try arena.alloc(u32, e.inbox.queued);
-            for (waiting, e.inbox.queue[0..e.inbox.queued]) |*w, id| w.* = id;
-            self.inbox = .{ .running = e.inbox.running, .queue = waiting, .queued = e.inbox.queued };
-            return;
-        }
         var at: [*]const u8 = undefined;
         var len: usize = 0;
         const result = zeptos_internals(e.handle, &at, &len) orelse return error.OutOfMemory;
@@ -759,7 +755,7 @@ test "the run fails with the last attempt's text once the attempts run out" {
         "Messages HTTP 500: " ++ server_error_body,
         host.events.items[host.events.items.len - 1],
     );
-    try testing.expectEqual(turn.Phase.failed, engine.state.phase);
+    try testing.expectEqual(TurnPhase.failed, engine.state.phase);
     try testing.expectEqual(@as(u32, 1), engine.state.sent);
 }
 
@@ -2575,7 +2571,7 @@ test "a journaled batch begins every intent at once and runs each call once its 
 }
 
 test "a resumed model call that is cancelled keeps the tool results in history once" {
-    // Found by `src/sim/engine.zig` (seed 63): the finished record stored the segments the model
+    // Found by `bindings/zig/sim/engine.zig` (seed 63): the finished record stored the segments the model
     // step's intent already held, so the next resume sent the tool results twice.
     var crashed = try crashAt(5, echoTool);
     defer crashed.deinit();
@@ -2868,10 +2864,7 @@ test "a queued request keeps its files across a restart, and a resend without th
         engine.command("{\"type\":\"send\",\"request_id\":\"r2\",\"text\":\"look\"}"),
     );
     const held = engine.requests.items[engine.findRequest("r2").?];
-    var files: [attachments.max_count]attachments.Attachment = undefined;
-    const list = try attachments.decode(held.files, &files);
-    try testing.expectEqual(1, list.len);
-    try testing.expectEqualStrings("iVBORw==", list[0].data);
+    try testing.expectEqualStrings("iVBORw==", onlyFile(held.files));
 
     // An unknown media type, data that is not base64, and 21 files are refused.
     const png = "{\"media_type\":\"image/png\",\"data\":\"iVBORw==\"}";
@@ -2880,7 +2873,7 @@ test "a queued request keeps its files across a restart, and a resend without th
         "[{\"media_type\":\"image/png\",\"data\":\"iVBORw=\"}]",
         comptime many: {
             var json_list: []const u8 = "[" ++ png;
-            for (0..attachments.max_count) |_| json_list = json_list ++ "," ++ png;
+            for (0..20) |_| json_list = json_list ++ "," ++ png;
             break :many json_list ++ "]";
         },
     }) |list_json| {
@@ -3747,7 +3740,7 @@ test "with hand_cells an exec call goes to the hand whole after its permit, and 
 /// command, then ends without printing once both settle.
 fn claudeCellScript(header: OpHeader, payload: []const u8) ?TestHost.ToolAnswer {
     return switch (header.kind) {
-        // The direct catalog's answers, as `src/workspace/workspace.zig` writes them.
+        // The direct catalog's answers, as `src/workspace/workspace.blood` writes them.
         .tool => if (std.mem.indexOf(u8, payload, "\"name\":\"Read\"") != null)
             .{
                 .status = 1,

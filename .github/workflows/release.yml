@@ -92,7 +92,7 @@ jobs:
           touch CHANGELOG.md
           awk '/^## / && ++n == 2 { exit } n == 1 && !/^## /' CHANGELOG.md > "$RUNNER_TEMP/plan/notes.md"
           tar -cf "$RUNNER_TEMP/plan/files.tar" CHANGELOG.md bindings/ts/package.json build.zig.zon \
-            src/cli/main.zig
+            bindings/zig/cli/main.zig
 
       - name: Upload plan
         uses: actions/upload-artifact@v4
@@ -343,7 +343,7 @@ jobs:
           if grep -Fxq "$TAG" <<< "$(git tag --points-at HEAD)"; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add CHANGELOG.md Package.swift bindings/ts/package.json build.zig.zon src/cli/main.zig
+          git add CHANGELOG.md Package.swift bindings/ts/package.json build.zig.zon bindings/zig/cli/main.zig
           # GitHub rejects tags that reintroduce workflows superseded while the release built.
           git rm -r -q --cached .github/workflows
           git commit -m "chore: release $TAG"

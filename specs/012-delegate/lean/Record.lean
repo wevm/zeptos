@@ -3,7 +3,7 @@ What a delegated command changed, for any base, any tree and any depth of direct
 
 The base holds only the edits that the sandbox made over its mount, and the command sees a scratch
 tree of them. `record` turns the tree it left into changes against the mount, as `record` in
-`src/workspace/record.zig` does. `state` is what Zembed's merge reads at one path of such changes
+`src/workspace` does. `state` is what Zembed's merge reads at one path of such changes
 (`src/files/overlay.zig` in Zembed, `Sorted.state`). The laws compare the two at every path: a path
 that the command left alone reads as the base reads there, and one that it changed reads as the
 command left it. `tests/labs/record_model_lab.zig` compares `record` with the Zig code.

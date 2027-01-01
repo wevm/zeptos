@@ -2098,9 +2098,9 @@ The parts without a state machine have checks of their own:
 
 | Module | Evidence |
 | --- | --- |
-| `src/core/sse.zig` | Exhaustively tested (every split point of every recorded fixture, and byte at a time) |
-| `src/core/harness/claude.zig` | Conformance-tested: requests equal the reviewed `claude-direct-ping` and `claude-direct-bash` goldens in `tests/golden` after canonicalization |
-| `src/engine.zig`, `src/abi.zig` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |
+| `src/core/sse` | Exhaustively tested (every split point of every recorded fixture, and byte at a time) |
+| `src/core/harness/claude` | Conformance-tested: requests equal the reviewed `claude-direct-ping` and `claude-direct-bash` goldens in `tests/golden` after canonicalization |
+| `src/engine`, `src/abi.zig` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |
 | [Replay](./tests/replay/cases.json) and [scenarios](./tests/scenarios/scenarios.json) | Differential (the native engine and wasm on recorded exchanges), plus `zeptos exec` end to end |
 
 ## Development

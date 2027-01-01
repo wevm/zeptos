@@ -4,7 +4,7 @@
 //! `core.protocol.openai_chat` whole, a byte at a time, and split at every byte, and each trace
 //! must equal the oracle trace in `tests/oracle/openai-chat/reducer` (that directory's README
 //! holds the commands). The comparison applies this mapping, the whole of what differs, each item
-//! stated in `src/core/protocol/openai_chat.zig`:
+//! stated in `src/core/protocol`:
 //!
 //! - A `failed` output is the oracle's `error ProviderError`, and `finished` with reason
 //!   `content_filter` is `error ContentFiltered` when its raw reason is "content_filter"

@@ -1,49 +1,49 @@
 [
   {
     "name": "newest-first",
-    "file": "blood/core/inbox/inbox.blood",
+    "file": "src/core/inbox/inbox.blood",
     "find": "oldest = std.num.min(oldest, seq)",
     "replace": "oldest = std.num.max(oldest, seq)"
   },
   {
     "name": "limit-off-by-one",
-    "file": "blood/core/inbox/inbox.blood",
+    "file": "src/core/inbox/inbox.blood",
     "find": "if unclaimed >= s.limit",
     "replace": "if unclaimed > s.limit"
   },
   {
     "name": "withdraw-after-claim",
-    "file": "blood/inbox/log.blood",
+    "file": "src/inbox/log.blood",
     "find": "    if l.messages[i].status != from { return }\n",
     "replace": "    if l.messages[i].status != from && to != .Withdrawn { return }\n"
   },
   {
     "name": "deadline-inclusive",
-    "file": "blood/inbox/log.blood",
+    "file": "src/inbox/log.blood",
     "find": "held.until > now",
     "replace": "held.until >= now"
   },
   {
     "name": "cut-counts-as-crash",
-    "file": "blood/inbox/log.blood",
+    "file": "src/inbox/log.blood",
     "find": "held.owner == l.me || held.cut && held.until != 0",
     "replace": "held.owner == l.me"
   },
   {
     "name": "wait-out-owner",
-    "file": "blood/inbox/log.blood",
+    "file": "src/inbox/log.blood",
     "find": "l.messages[i].status = .Lost",
     "replace": "l.messages[i].status = .Claimed"
   },
   {
     "name": "drop-the-claim",
-    "file": "blood/inbox/log.blood",
+    "file": "src/inbox/log.blood",
     "find": "seq == mine || seq == claiming || seq == trying",
     "replace": "seq == claiming || seq == trying"
   },
   {
     "name": "repeated-field",
-    "file": "blood/core/json/member.blood",
+    "file": "src/core/json/member.blood",
     "find": "        if found[i] is .Some(_) { fail Malformed {} }\n",
     "replace": ""
   }

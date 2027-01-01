@@ -12,7 +12,7 @@
  * The background cases draw counted task ids (`b11111111`, `b22222222`, ...) on both hosts, since
  * the TaskStop fixture names one and notices show them: natively through `zig-out/bin/zeptos-counted`,
  * and on wasm through `zig-out/bin/zeptos-workspace-counted.wasm`, the workspace module built
- * with `counted_task_ids` (`src/workspace/wasm.zig`).
+ * with `counted_task_ids` (`src/workspace`).
  * @module
  */
 import * as ChildProcess from 'node:child_process'

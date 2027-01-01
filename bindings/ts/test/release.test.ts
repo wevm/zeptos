@@ -7,7 +7,7 @@ import * as Fs from 'node:fs'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 
-const manifests = ['bindings/ts/package.json', 'build.zig.zon', 'src/cli/main.zig'] as const
+const manifests = ['bindings/ts/package.json', 'build.zig.zon', 'bindings/zig/cli/main.zig'] as const
 
 describe('release.ts', () => {
   test('plans one release from the commits since the last tag, and none for a tagged commit', () => {
@@ -24,7 +24,7 @@ describe('release.ts', () => {
 
     try {
       Fs.mkdirSync(file('bindings/ts/scripts'), { recursive: true })
-      Fs.mkdirSync(file('src/cli'), { recursive: true })
+      Fs.mkdirSync(file('bindings/zig/cli'), { recursive: true })
       Fs.copyFileSync('scripts/release.ts', file('bindings/ts/scripts/release.ts'))
       Fs.symlinkSync(Path.resolve('node_modules'), file('bindings/ts/node_modules'))
       for (const path of manifests) Fs.copyFileSync(Path.resolve('../..', path), file(path))

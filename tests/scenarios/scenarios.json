@@ -12966,6 +12966,40 @@
     ]
   },
   {
+    "name": "grok-5",
+    "note": "`grok-5-beta` runs on the grok harness at effort `max`, and costs 2/6/0.2 dollars, or 4/12/0.4 from 256,000 input tokens. r1 makes a call of 255,999 input tokens, 200,000 of them cached, and one of 256,000 with 255,000 cached: 0.152238 and 0.10648 dollars. r2 passes 80% of grok-4.7's 500,000 tokens without a summary, and compacts past 80% of 576,000. Its four calls cost 1.33148.",
+    "fixture": "zeptos/grok-5.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-5-beta",
+      "effort": "max"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "count",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "grok-overflow",
     "note": "The API refuses the second turn's request for its length, so the turn compacts and sends the request again.",
     "fixture": "zeptos/grok-overflow.json",

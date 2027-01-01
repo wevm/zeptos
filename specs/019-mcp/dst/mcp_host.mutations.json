@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/host/mcp.zig that src/sim/mcp.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/mcp_check.sh to fail.",
-  "file": "src/host/mcp.zig",
+  "about": "Planted bugs in bindings/zig/host/mcp.zig that bindings/zig/sim/mcp.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/mcp_check.sh to fail.",
+  "file": "bindings/zig/host/mcp.zig",
   "code": [
     {
       "id": "answer_of_another",

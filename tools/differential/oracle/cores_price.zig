@@ -1,4 +1,4 @@
-//! The prices of `src/core/price.zig`.
+//! The prices of `bindings/zig/core/price.zig`.
 const std = @import("std");
 const core = @import("core");
 const price = core.price;

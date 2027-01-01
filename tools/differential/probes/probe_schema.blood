@@ -1,4 +1,4 @@
-// Test-only exports of `blood/schema` (probe_schema.c), for the differential calls.
+// Test-only exports of `src/schema` (probe_schema.c), for the differential calls.
 namespace capi
 
 fn error_name(error: schema.Error) -> str {

@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/core/inbox.zig, one per law of specs/008-inbox/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/inbox.zig",
+  "about": "Planted bugs in bindings/zig/core/inbox.zig, one per law of specs/008-inbox/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "bindings/zig/core/inbox.zig",
   "code": [
     {
       "id": "ignore_lease",
@@ -44,14 +44,14 @@
       "breaks": "X4",
       "find": "!state.served or state.lost or state.active != 0 or quiet.unclaimed != 0",
       "replace": "!state.served or state.lost or quiet.unclaimed != 0",
-      "unreachable": "both hosts answer each claim before they claim the next and before they ask to release (serve and release in src/host/inbox.zig, quiet in src/inbox/log.zig), so no claim is active when the core decides a release"
+      "unreachable": "both hosts answer each claim before they claim the next and before they ask to release (serve and release in bindings/zig/host/inbox.zig, quiet in src/inbox/log.zig), so no claim is active when the core decides a release"
     },
     {
       "id": "never_acquire",
       "breaks": "X5",
       "find": "            return .try_lease;",
       "replace": "            return .none;",
-      "unreachable": "both hosts drop the plan for a poll and read the lease themselves (poll in src/host/inbox.zig, send in src/inbox/log.zig), so the core's try_lease decides nothing"
+      "unreachable": "both hosts drop the plan for a poll and read the lease themselves (poll in bindings/zig/host/inbox.zig, send in src/inbox/log.zig), so the core's try_lease decides nothing"
     },
     {
       "id": "admit_again",

@@ -476,8 +476,8 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-/// Whether a Zig file under `src` counts: the simulations in `src/sim` and files ending in
-/// `test.zig`, such as `src/sdk/test.zig`, are test code, which would only pad the numbers.
+/// Whether a Zig file under `src` counts: the simulations in `bindings/zig/sim` and files ending in
+/// `test.zig`, such as `bindings/zig/sdk/test.zig`, are test code, which would only pad the numbers.
 fn measured(path: []const u8) bool {
     const rel = std.mem.trimStart(u8, path, "/");
     if (!std.mem.endsWith(u8, rel, ".zig")) return false;

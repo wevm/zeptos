@@ -1,6 +1,6 @@
 /**
  * The environment facts for a directory, as `zeptos` gathers them in
- * `src/host/environment.zig`. Node only, except {@link timezone}, which runs in every runtime.
+ * `bindings/zig/host/environment.zig`. Node only, except {@link timezone}, which runs in every runtime.
  * @module
  */
 import type * as Plugin from '../Plugin.js'
@@ -27,7 +27,7 @@ export function gather(root: string): Plugin.Workspace['environment'] {
 }
 
 /**
- * The IANA time zone the codex harness tells the model, read as `src/host/environment.zig` reads
+ * The IANA time zone the codex harness tells the model, read as `bindings/zig/host/environment.zig` reads
  * it: `TZ` without a leading colon, else the name after `zoneinfo/` in the `/etc/localtime` link.
  * `Intl` answers where neither exists, such as in a browser. It is not the first source, since
  * ICU renames zones, as `Etc/UTC` to `UTC`.

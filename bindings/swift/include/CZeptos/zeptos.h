@@ -46,7 +46,7 @@ int32_t zeptos_command(void *engine, const uint8_t *ptr, size_t len);
 int32_t zeptos_complete(void *engine, uint64_t id, uint32_t status, const uint8_t *ptr, size_t len);
 uint32_t zeptos_poll(void *engine);
 
-// src/inbox/wasm.zig: a session's inbox and lease rows.
+// src/inbox: a session's inbox and lease rows.
 typedef struct zi_log zi_log;
 typedef struct zi_result zi_result;
 zi_log *zi_open(const uint8_t *me, uint32_t me_len, uint32_t limit);
@@ -79,7 +79,7 @@ const uint8_t *zi_result_ptr(const zi_result *result);
 uint32_t zi_result_len(const zi_result *result);
 void zi_result_free(zi_result *result);
 
-// src/remote/wasm.zig: a device's side of a session that devices share. The store server's rules
+// src/remote: a device's side of a session that devices share. The store server's rules
 // have no declarations, since Swift serves no store.
 typedef struct zr_device zr_device;
 typedef struct zr_result zr_result;
@@ -113,7 +113,7 @@ const uint8_t *zr_result_ptr(const zr_result *result);
 uint32_t zr_result_len(const zr_result *result);
 void zr_result_free(zr_result *result);
 
-// src/mcp/wasm.zig: every MCP message and header, and the reading of every answer. Swift owns
+// src/mcp: every MCP message and header, and the reading of every answer. Swift owns
 // the processes and the connections. Arguments need no zm_allocate natively.
 typedef struct zm_result zm_result;
 zm_result *zm_message(uint32_t era, int64_t id, const uint8_t *method, uint32_t method_len,
@@ -134,7 +134,7 @@ const uint8_t *zm_result_ptr(const zm_result *result);
 uint32_t zm_result_len(const zm_result *result);
 void zm_result_free(zm_result *result);
 
-// src/voice/wasm.zig: the voice's decisions. Swift relays the voice model's and the session's
+// src/voice: the voice's decisions. Swift relays the voice model's and the session's
 // events into zv_step and carries out the actions it returns.
 typedef struct zv_voice zv_voice;
 typedef struct zv_result zv_result;
@@ -146,7 +146,7 @@ const uint8_t *zv_result_ptr(const zv_result *result);
 uint32_t zv_result_len(const zv_result *result);
 void zv_result_free(zv_result *result);
 
-// src/workspace/wasm.zig: the harness's tools in one directory. The library calls the eight
+// src/workspace: the harness's tools in one directory. The library calls the eight
 // `zw_fs_*` functions, which the Swift binding defines with `@_cdecl`.
 typedef struct zw_workspace zw_workspace;
 typedef struct zw_result zw_result;
@@ -253,7 +253,7 @@ zh_result *zh_cell(uint64_t, uint32_t, const uint8_t *, uint32_t, const uint8_t 
                    const uint8_t *, uint32_t);
 zh_result *zh_callback_result(uint64_t, uint32_t, const uint8_t *, uint32_t);
 zh_result *zh_cell_reply(const uint8_t *, uint32_t, uint64_t);
-// One operation of a cell whose engine the brain runs (src/host/cell_steps.zig).
+// One operation of a cell whose engine the brain runs (bindings/zig/host/cell_steps.zig).
 zh_result *zh_cell_step(uint64_t, uint32_t, const uint8_t *, uint32_t, uint64_t, uint64_t, uint64_t,
                         const uint8_t *, uint32_t, uint32_t, uint64_t, uint64_t);
 zh_result *zh_cell_read(uint64_t, uint32_t, const uint8_t *, uint32_t, uint64_t, uint64_t, uint64_t);
@@ -262,7 +262,7 @@ zh_result *zh_value(const uint8_t *, uint32_t, uint64_t);
 zh_result *zh_cancel_turn(uint64_t, uint32_t, const uint8_t *, uint32_t);
 zh_result *zh_catalog(const uint8_t *, uint32_t);
 zh_result *zh_reply(const uint8_t *, uint32_t, uint64_t);
-// One run_on_hand call (src/core/offload.zig), freed with zh_offload_close.
+// One run_on_hand call (src/core/offload), freed with zh_offload_close.
 typedef struct zh_offload zh_offload;
 zh_result *zh_offload_tool(const uint8_t *, uint32_t);
 zh_offload *zh_offload_open(const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint64_t);
@@ -281,7 +281,7 @@ const uint8_t *zh_result_extra_ptr(const zh_result *);
 uint32_t zh_result_extra_len(const zh_result *);
 void zh_result_free(zh_result *);
 
-// A hand server's decisions (src/hand/server_wasm.zig). HandServer owns the connection, runs each
+// A hand server's decisions (src/hand). HandServer owns the connection, runs each
 // call on its workspace, and frees each result with zs_result_free.
 typedef struct zs_server zs_server;
 typedef struct zs_result zs_result;

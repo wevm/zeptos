@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/host/journal.zig that src/sim/store.zig must catch. The sim found checkpoint_as_torn, keep_torn_tail, no_open_sync, no_open_dir_sync, no_tail_rewrite and search_payload in the code. tools/mutate.zig applies one at a time to a copy and requires src/sim/store_check.sh to fail.",
-  "file": "src/host/journal.zig",
+  "about": "Planted bugs in bindings/zig/host/journal.zig that bindings/zig/sim/store.zig must catch. The sim found checkpoint_as_torn, keep_torn_tail, no_open_sync, no_open_dir_sync, no_tail_rewrite and search_payload in the code. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/store_check.sh to fail.",
+  "file": "bindings/zig/host/journal.zig",
   "code": [
     {
       "id": "keep_torn_tail",

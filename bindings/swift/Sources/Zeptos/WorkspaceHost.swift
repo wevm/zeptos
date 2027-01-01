@@ -5,9 +5,9 @@ import Foundation
 /// Bash, and TaskStop semantics, and the codex catalog the codex, generic, and gemini
 /// harnesses share (`src/workspace/`), as `internal/Workspace.ts` bridges `zeptos-workspace.wasm`. The library calls the filesystem
 /// primitives of `WorkspaceFs.swift`, and this file runs the Bash commands it plans. The ABI is
-/// documented at the top of `src/workspace/wasm.zig`.
+/// documented at the top of `src/workspace`.
 ///
-/// Background Bash follows the native host (`src/host/workspace.zig`) as TypeScript does: a
+/// Background Bash follows the native host (`bindings/zig/host/workspace.zig`) as TypeScript does: a
 /// `run_in_background` command, or a foreground one that reaches its timeout and does not start
 /// with `sleep`, keeps running after its call, and its end or a stall queues a notice for its
 /// session. The differences from the native host are TypeScript's: a limit or stall is a timer,
@@ -70,7 +70,7 @@ import Foundation
   private var waiters: [Int: @ZeptosActor () -> Void] = [:]
   private var nextWaiter = 0
   /// Task id draws so far when ids are counted, as `zeptos-counted` and the counted workspace module
-  /// draw them (`counted_task_ids` in `src/workspace/wasm.zig`): draw N fills each byte with N.
+  /// draw them (`counted_task_ids` in `src/workspace`): draw N fills each byte with N.
   private var draws: UInt64?
 
   /// A workspace whose relative paths resolve against `root`, an absolute, resolved directory.

@@ -1,8 +1,8 @@
 /**
  * The bridge to `zeptos-hand-server.wasm`, which holds a hand server's decisions
- * (`src/hand/server.zig`) as `zeptos hand` runs them: the catalog, what each frame from the brain
+ * (`src/hand/server.blood`) as `zeptos hand` runs them: the catalog, what each frame from the brain
  * asks, retained replies, selected tools, the frame limit, the reply forms, and pricing. The ABI
- * is documented at the top of `src/hand/server_wasm.zig`.
+ * is documented at the top of `src/hand`.
  * @module
  */
 import * as Errors from '../Errors.js'
@@ -65,7 +65,7 @@ export type Call = {
 }
 
 /**
- * A cell operation the host carries out (`src/hand/cells.zig`): a `cell` operation for the cell
+ * A cell operation the host carries out (`src/hand/cells.blood`): a `cell` operation for the cell
  * runtime, a nested call that runs as a call does, a timer of `payload` milliseconds, or a
  * `cancel` of operation `stream`. Each answer goes to `cellAnswer`.
  */

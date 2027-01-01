@@ -14,7 +14,7 @@ zig test tools/mock/shim.zig
 zig test tools/mock/exchange.zig  # from the repository root, the tests read tests/fixtures
 ```
 
-`exchange.zig` holds the fault model: it loads a fixture and picks the exchange that answers a request by its number and body (`Script.answer`, `pick`). The module is pure, with no `std.Io`, so the simulations in `src/sim` can share it.
+`exchange.zig` holds the fault model: it loads a fixture and picks the exchange that answers a request by its number and body (`Script.answer`, `pick`). The module is pure, with no `std.Io`, so the simulations in `bindings/zig/sim` can share it.
 
 The same source builds `zeptos-sim`, the local model provider that the last section describes. The build option `sim` adds its forward mode and its queue, and `zeptos-mock` builds without them.
 

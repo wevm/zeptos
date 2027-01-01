@@ -1,7 +1,7 @@
 //! Reports the listed addresses that do not answer as a model API, in Markdown:
 //! `addresses [--through URL] [FILE]`.
 //!
-//! Each address of `src/core/providers.zig` takes one POST of `{}` without a key. An API refuses it
+//! Each address of `bindings/zig/core/providers.zig` takes one POST of `{}` without a key. An API refuses it
 //! with 400, 401, 402, 403, or 422. Any other status, or none within `deadline_ms`, is a row of the
 //! report. A row is no proof that the provider is down, since some answer an empty request with
 //! 404, and an address that answers is no proof that a turn runs there.

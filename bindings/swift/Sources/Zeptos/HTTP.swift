@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// The transport over HTTP/1.1 on Network.framework, as `http()` sends over `fetch`. It reads
-/// the response itself, as the Zig host's client does (`src/host/net.zig`), because URLSession
+/// the response itself, as the Zig host's client does (`bindings/zig/host/net.zig`), because URLSession
 /// reads a chunked body that the server cut off as one that ended, and the engine classifies a
 /// cut stream apart from one that ended early. A redirect returns its own response, as
 /// `redirect: 'manual'` does. The engine's deadlines bound every request, so the client sets no
@@ -10,7 +10,7 @@ import Network
 ///
 /// A request takes an idle connection to the same origin before it opens one, so later requests
 /// save the TCP and TLS round trips. A connection closes after 4 s without a request, as in
-/// `src/sdk/remote.zig`, since Node's HTTP server closes one after 5 s. A request whose
+/// `bindings/zig/sdk/remote.zig`, since Node's HTTP server closes one after 5 s. A request whose
 /// connection ends without an answer fails and is never sent again here, since the server may
 /// have run it.
 public func http(_ options: HTTP.Options = .init()) -> Transport {
@@ -37,7 +37,7 @@ public enum HTTP {
     }
   }
 
-  /// A request the client could not send or read, worded as `src/host/net.zig` words it.
+  /// A request the client could not send or read, worded as `bindings/zig/host/net.zig` words it.
   struct Failure: ZeptosError {
     let name = "HTTP.Failure"
     let shortMessage: String
@@ -331,7 +331,7 @@ public enum HTTP {
       case .head:
         fail(Failure(shortMessage: error.map { "\($0)" } ?? "HttpHeadersInvalid"))
       default:
-        // A body cut before its length or its last chunk reads as `src/host/net.zig` reports it.
+        // A body cut before its length or its last chunk reads as `bindings/zig/host/net.zig` reports it.
         framing = .done
         body?.fail(Failure(shortMessage: "HttpChunkTruncated"))
       }

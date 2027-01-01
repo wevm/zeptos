@@ -1,6 +1,6 @@
 /**
  * The hand side of `tests/golden/hand-direct-exec` over the stdio transport, played from its
- * recorded frames, as the peer in `src/host/hand.zig`'s test plays it over a socket: it sends the
+ * recorded frames, as the peer in `bindings/zig/host/hand.zig`'s test plays it over a socket: it sends the
  * recorded catalog, answers each request with the next recorded reply under the request's id, and
  * publishes the brain's frames, one per line, when its input closes.
  * Run as `node test/HandPeer.ts OUT`.

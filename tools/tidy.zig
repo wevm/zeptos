@@ -581,7 +581,7 @@ test "a core file that imports the host or reads the clock is reported" {
     );
     try std.testing.expectEqual(
         @as(usize, 0),
-        checkZig("src/host/x.zig", "const now = std.Io.Clock.now(io);\n"),
+        checkZig("bindings/zig/host/x.zig", "const now = std.Io.Clock.now(io);\n"),
     );
 }
 

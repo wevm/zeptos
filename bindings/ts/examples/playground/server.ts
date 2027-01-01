@@ -331,7 +331,7 @@ type SavedRun = {
   title?: string
 }
 
-/** The columns the sidebar reads from the tree journal in src/tree/tree.zig. */
+/** The columns the sidebar reads from the tree journal in src/tree. */
 type TreeRow = {
   create_id?: string
   foreground?: boolean

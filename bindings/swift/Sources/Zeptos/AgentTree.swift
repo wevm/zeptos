@@ -1,14 +1,14 @@
 import CZeptos
 import Foundation
 
-/// The host of `src/tree/wasm.zig`, as `internal/Tree.ts` hosts the same exports. Zig owns
+/// The host of `src/tree`, as `internal/Tree.ts` hosts the same exports. Zig owns
 /// mail, node state, and the agent tools. Swift owns each node's engine and its journal.
 @ZeptosActor final class AgentTree {
   static let names: Set<String> = [
     "close_agent", "interrupt_agent", "list_agents", "send_agent_message", "spawn_agent",
     "submit_result",
   ]
-  /// The harnesses, `Harness` of `src/tree/tree.zig`, in order.
+  /// The harnesses, `Harness` of `src/tree`, in order.
   static let harnesses = ["claude", "codex", "grok", "generic", "gemini", "plain"]
   private static let refusals = [
     "unknown", "unauthorized", "not-running", "too-deep", "over-budget", "capacity", "full",
@@ -21,7 +21,7 @@ import Foundation
   private let maxDrives: Int
   private let defaultHand: String
   private let hands: Set<String>
-  /// What an agent takes from the provider it runs on, `Profile` of `src/host/tree.zig`.
+  /// What an agent takes from the provider it runs on, `Profile` of `bindings/zig/host/tree.zig`.
   @ZeptosActor struct Profile {
     /// The effort an agent inherits when the session sets none.
     let effort: String
@@ -41,7 +41,7 @@ import Foundation
   }
 
   /// Places the child of a `spawn_agent` call with this input, of an agent on provider `own`: what
-  /// `placeOf` of `src/tree/wasm.zig` reads, or nil for the parent's provider, and the provider to
+  /// `placeOf` of `src/tree` reads, or nil for the parent's provider, and the provider to
   /// ready first when no agent used it yet.
   typealias PlacingChild = @ZeptosActor (_ own: String, _ input: JSON) -> (JSON, Place?)?
   /// Readies a place for the agents on it.

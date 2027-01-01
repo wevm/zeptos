@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/cli/files.zig, the store of `zeptos serve`, that src/sim/files.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/files_check.sh to fail.",
-  "file": "src/cli/files.zig",
+  "about": "Planted bugs in bindings/zig/cli/files.zig, the store of `zeptos serve`, that bindings/zig/sim/files.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/files_check.sh to fail.",
+  "file": "bindings/zig/cli/files.zig",
   "code": [
     {
       "id": "zero_as_text",

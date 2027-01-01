@@ -3,7 +3,7 @@ The tool calls of one reply, for every number of calls and every order of answer
 model-checks the laws with at most 5 calls in a reply. This file proves them with no bound, in core
 Lean with no library.
 
-`step` is `step` of `src/core/tools.zig`, rule for rule. `Good` is the invariant that every
+`step` is `step` of `src/core/tools`, rule for rule. `Good` is the invariant that every
 reachable reply keeps: calls before the batch are done, calls after it wait, and an open reply has
 an open call in its batch. The laws follow from it and from two counters that only fall: the
 permits and the runs that a call has left. `rank` bounds the events that a reply can still accept

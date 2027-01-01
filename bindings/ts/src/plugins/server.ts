@@ -17,7 +17,7 @@
  * The scopes under `app/` and the `sessions` index sit under `/v1` itself, as do the app's own
  * channel topics.
  *
- * `src/remote/rules.zig` decides the routes and which appends may land.
+ * `src/remote/rules.blood` decides the routes and which appends may land.
  * @module
  */
 import * as Client from '../Client.js'
@@ -649,7 +649,7 @@ function rowsOf(
 
 /**
  * The messages of a channel topic. A slow reader loses the oldest past {@link maxMessages}, and
- * past {@link maxWaitingBytes} of UTF-8 while more than one waits, as in `src/sdk/server.zig`.
+ * past {@link maxWaitingBytes} of UTF-8 while more than one waits, as in `bindings/zig/sdk/server.zig`.
  */
 function messagesOf(
   space: Space.Space,

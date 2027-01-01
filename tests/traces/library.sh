@@ -14,11 +14,11 @@ rm -rf "$tree"
 mkdir "$tree"
 trap 'rm -rf "$tree"' EXIT
 trap 'exit 130' INT TERM
-cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$root/tools" "$tree"
-cp "$here/trace.blood" "$tree/blood/engine/trace.blood"
-cp "$here"/engine_trace.* "$tree/blood/capi"
+cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$root/tools" "$tree"
+cp "$here/trace.blood" "$tree/src/engine/trace.blood"
+cp "$here"/engine_trace.* "$tree/src/capi"
 # The trace spec judges what a core receives, so no assertion of the engine may stop a run before it.
-for file in "$tree"/blood/engine/*.blood; do
+for file in "$tree"/src/engine/*.blood; do
   sed '/^ *assert false$/b
 /^ *assert /d' "$file" >"$tree/plain"
   mv "$tree/plain" "$file"
