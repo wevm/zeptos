@@ -2031,7 +2031,10 @@ fn firstUserText(messages: []const u8) []const u8 {
     var it: Elements = .init(messages, 0);
     while (it.next()) |message| {
         if (!std.mem.eql(u8, member(message, "role") orelse "", "\"user\"")) continue;
-        var blocks: Elements = .init(member(message, "content") orelse "[]", 0);
+        // A continued turn's reason is a string, not blocks.
+        const content = member(message, "content") orelse return "";
+        if (content[0] != '[') return body(content);
+        var blocks: Elements = .init(content, 0);
         while (blocks.next()) |block| {
             if (!std.mem.eql(u8, member(block, "type") orelse "", "\"text\"")) continue;
             const text = member(block, "text") orelse "\"\"";
@@ -2051,7 +2054,10 @@ fn markTail(out: *json.Out, messages_start: u32, messages_end: u32) json.Error!v
     var tail: ?struct { close: u32, marked: bool } = null;
     var it: Elements = .init(out.buffer[messages_start - 1 .. messages_end + 1], 0);
     while (it.next()) |message| {
-        var blocks: Elements = .init(member(message, "content") orelse "[]", 0);
+        // A continued turn's reason is a string, which holds no block to mark.
+        const content = member(message, "content") orelse continue;
+        if (content[0] != '[') continue;
+        var blocks: Elements = .init(content, 0);
         while (blocks.next()) |block| {
             const kind = member(block, "type") orelse "";
             if (std.mem.eql(
