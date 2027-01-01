@@ -373,7 +373,7 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
           if (command(r.chance(10) ? settings(r, harness) : given) !== 0) return
           if (durable.length > 0) {
             const entries = durable.map((row) => Buffer.from(row).toString('base64'))
-            command({ type: 'resume', crashes: r.below(4), entries: r.chance(30) ? entries.slice(0, -1) : entries, restore_queue: !r.chance(5), seq })
+            command({ type: 'resume', crashes: r.below(9), entries: r.chance(30) ? entries.slice(0, -1) : entries, restore_queue: !r.chance(5), seq })
           }
           records = durable
         } else command({ type: kind, request_id: pickId() })
