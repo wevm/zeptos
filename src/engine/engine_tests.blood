@@ -475,3 +475,77 @@ test "refused settings keep what came before the member that refused them" {
     assert e.set.output_schema.is_empty()
     assert !e.hand.cells
 }
+
+test "a cancelled turn whose cell waited on a nested call ends after a restart" {
+    let assert .Ok(e) = try opened(.Codex, true)
+    let h = Host {}
+    let _ = try e.command(std.bytes.of_str(COMMANDS[0]))
+    let replies: u32 = 0
+    for _ in 0..40 {
+        h.take(e)
+        if h.open.is_empty() {
+            let _ = e.poll()
+            continue
+        }
+        // The nested call goes on while the cell yields and the next model call goes out.
+        let .Some(at) = h.open.find_index({ o => o.kind != .Tool }) else { break }
+        let op = h.open[at]
+        if op.kind == .Fetch && replies == 1 { break }
+        let _ = try h.open.remove(at)
+        match op.kind {
+            .Store => {
+                h.stored.push((try h.waiting.remove(0)).ok() ?? [])
+                let _ = try e.complete(op.id, 0, b"")
+            },
+            .Fetch => {
+                replies += 1
+                let _ = try e.complete(op.id, 200, b"")
+            },
+            .Read => { let _ = try e.complete(op.id, 0, stream_of(.Codex, b"exec", b"text(1)")) },
+            .Cell => {
+                let asked = "{\"calls\":[{\"id\":1,\"tool\":\"exec_command\",\"input\":\"{\\\"cmd\\\":\\\"echo hi\\\"}\"}],\"output\":[],\"yield\":true}"
+                let _ = try e.complete(op.id, 0, std.bytes.of_str(asked))
+            },
+            _ => { let _ = try e.complete(op.id, 0, b"") },
+        }
+    }
+    assert h.open.any({ o => o.kind == .Fetch }) && h.open.any({ o => o.kind == .Tool })
+    // The process dies once the cancel is stored, before any outcome of the steps it ended.
+    try e.command(b"{\"type\":\"cancel\"}")
+    h.take(e)
+    h.stored.push(h.waiting[0].clone())
+    let assert .Ok((again, .Ok(_))) = try h.restart(e, .Codex)
+    let other = Host {}
+    for _ in 0..40 {
+        other.take(again)
+        if other.open.is_empty() {
+            if again.phase == .Idle { break }
+            let _ = again.poll()
+            continue
+        }
+        let op = other.open[0]
+        assert op.kind == .Store
+        let _ = try other.open.remove(0)
+        try again.complete(op.id, 0, b"")
+    }
+    assert again.phase == .Idle
+    assert again.broken.is_none()
+}
+
+test "a stored summary of nothing, which only damage writes, starts one" {
+    let assert .Ok(e) = try opened(.Claude, false)
+    let h = Host {}
+    try e.command(std.bytes.of_str(COMMANDS[0]))
+    while h.waiting.is_empty() {
+        let _ = e.poll()
+        h.take(e)
+    }
+    // The first intent of the turn, whose kind damage turns into a summary's.
+    let record = h.waiting[0].clone()
+    assert record[13] == 0
+    record[13] = 3
+    h.stored.push(move record)
+    let assert .Ok((again, .Ok(_))) = try h.restart(e, .Claude)
+    let _ = again.poll()
+    assert again.comp.running.is_some()
+}

@@ -405,10 +405,12 @@ fn Engine.store_run_end(mut e: Engine, end: End, alone: bool) {
 }
 
 /// Gives every step that acts the outcome the run has, then appends the finished record once every step has one. A step
-/// whose intent is not stored yet gets its outcome from `on_stored`, since an outcome follows its intent (J3).
+/// whose intent is not stored yet gets its outcome from `on_stored`, since an outcome follows its intent (J3). So does a
+/// call that a resumed cancel keeps from acting while an earlier record of this process waits.
 fn Engine.abandon_acting(mut e: Engine) {
     for k in e.log.state.batch..e.log.state.step {
-        if e.log.state.slots[(k - e.log.state.batch).to_u64()].phase != .Act { continue }
+        let slot = e.log.state.slots[(k - e.log.state.batch).to_u64()]
+        if slot.phase != .Act || e.log.state.stored < slot.barrier { continue }
         e.abandon(k)
         if e.phase != .Closing { return }
     }
@@ -597,7 +599,7 @@ fn Engine.on_stored(mut e: Engine, status: u32, bytes: [u8]) {
         return
     }
     match plan {
-        .None => {},
+        .None => e.abandon_acting(),
         // A step's intent is stored: its outcome follows, and the finished record once every step of the batch has one.
         .Run { step } => {
             e.abandon(step)

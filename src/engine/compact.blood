@@ -152,7 +152,8 @@ const UNREADABLE_HISTORY: str = "history holds a message the summary cannot read
 
 /// Starts the summary call of a compaction the core planned.
 fn Engine.start_summary(mut e: Engine, start: Start) {
-    assert start.cut >= 1
+    // Only a damaged log holds a summary of nothing.
+    assert start.cut >= 1 || !e.log.records.is_empty()
     assert start.cut.to_u64() <= e.history.len()
     assert e.comp.state.len.to_u64() == e.history.len()
     let asked = Summarizing {
