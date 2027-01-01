@@ -84,10 +84,10 @@ fn give_reply(reply: u64, r: workspace.Reply) -> u32 needs { Shim, Parts } {
 }
 
 @export("zeptos_blood_workspace_run")
-pub fn workspace_run(reply: u64, box: u64, name: [u8], input: [u8], resumed: u32) -> u32 needs { HostFiles, Shim, Parts } {
+pub fn workspace_run(reply: u64, host: u64, box: u64, name: [u8], input: [u8], resumed: u32) -> u32 needs { HostFiles, Shim, Parts } {
     let answer = std.hot.try_with_box_mut<Open, workspace.Reply>(box) { mut o =>
         o.tools.resumed = resumed != 0
-        provide { Host } { o.tools.run(name, input) }
+        provide { Disk(host) } { o.tools.run(name, input) }
     }
     match answer { .Some(r) => give_reply(reply, r), .None => 0 }
 }
@@ -98,7 +98,7 @@ pub fn workspace_read_room(box: u64, room: u64) {
 }
 
 @export("zeptos_blood_workspace_bash_prepare")
-pub fn workspace_bash_prepare(reply: u64, box: u64, input: [u8], call_id: [u8], temp_dir: [u8], session: [u8], random: u64, background: u32) -> u32
+pub fn workspace_bash_prepare(reply: u64, host: u64, box: u64, input: [u8], call_id: [u8], temp_dir: [u8], session: [u8], random: u64, background: u32) -> u32
     needs { HostFiles, Shim, Parts }
 {
     let prepared = std.hot.try_with_box_mut<Open, workspace.Prepared>(box) { mut o =>
@@ -107,7 +107,7 @@ pub fn workspace_bash_prepare(reply: u64, box: u64, input: [u8], call_id: [u8], 
             o.draws = o.draws.wrapping_add(1)
             for b in mut drawn { b = o.draws }
         }
-        provide { Host } { o.tools.prepare_bash(input, workspace.Facts { call_id, temp_dir, session, random: drawn, background: background == 1 }) }
+        provide { Disk(host) } { o.tools.prepare_bash(input, workspace.Facts { call_id, temp_dir, session, random: drawn, background: background == 1 }) }
     }
     match move prepared {
         .None => 0,
@@ -138,7 +138,7 @@ fn bytes_of(n: u64) -> [u8; 8] {
 }
 
 @export("zeptos_blood_workspace_bash_finish")
-pub fn workspace_bash_finish(reply: u64, box: u64, held: u64, stdout: [u8], stderr: [u8], kind: u32, value: i32, flags: u32, cwd: [u8]) -> u32
+pub fn workspace_bash_finish(reply: u64, host: u64, box: u64, held: u64, stdout: [u8], stderr: [u8], kind: u32, value: i32, flags: u32, cwd: [u8]) -> u32
     needs { HostFiles, Shim, Parts }
 {
     let ran = workspace.Ran {
@@ -150,7 +150,7 @@ pub fn workspace_bash_finish(reply: u64, box: u64, held: u64, stdout: [u8], stde
     let outcome: workspace.Outcome = match kind { 0 | 1 | 2 => .Ran(ran), 3 => .Failed(stdout), 4 => .Started, 5 => .Moved, _ => { return 0 } }
     let plan = std.hot.try_with_box<Held, Option<workspace.Plan>>(held) { h => match h { .Plan(_, p) => .Some(p.clone()), _ => .None } }
     let .Some(.Some(p)) = plan else { return 0 }
-    let answer = std.hot.try_with_box_mut<Open, workspace.Reply>(box) { mut o => provide { Host } { o.tools.finish_bash(p, outcome) } }
+    let answer = std.hot.try_with_box_mut<Open, workspace.Reply>(box) { mut o => provide { Disk(host) } { o.tools.finish_bash(p, outcome) } }
     match answer { .Some(r) => give_reply(reply, r), .None => 0 }
 }
 
@@ -167,14 +167,14 @@ pub fn workspace_task_end(reply: u64, box: u64, id: [u8], kind: u32, value: i32)
 }
 
 @export("zeptos_blood_workspace_task_notice")
-pub fn workspace_task_notice(reply: u64, box: u64, id: [u8]) -> u32 needs { HostFiles, Shim } {
-    let notice = std.hot.try_with_box_mut<Open, Option<Vec<u8>>>(box) { mut o => provide { Host } { o.tools.task_notice(id) } }
+pub fn workspace_task_notice(reply: u64, host: u64, box: u64, id: [u8]) -> u32 needs { HostFiles, Shim } {
+    let notice = std.hot.try_with_box_mut<Open, Option<Vec<u8>>>(box) { mut o => provide { Disk(host) } { o.tools.task_notice(id) } }
     match notice { .Some(text) => Shim.give(reply, text ?? b""), .None => 0 }
 }
 
 @export("zeptos_blood_workspace_task_stall")
-pub fn workspace_task_stall(reply: u64, box: u64, id: [u8]) -> u32 needs { HostFiles, Shim } {
-    let notice = std.hot.try_with_box<Open, Option<Vec<u8>>>(box) { o => provide { Host } { o.tools.stall_notice(id) } }
+pub fn workspace_task_stall(reply: u64, host: u64, box: u64, id: [u8]) -> u32 needs { HostFiles, Shim } {
+    let notice = std.hot.try_with_box<Open, Option<Vec<u8>>>(box) { o => provide { Disk(host) } { o.tools.stall_notice(id) } }
     match notice { .Some(text) => Shim.give(reply, text ?? b""), .None => 0 }
 }
 
@@ -205,9 +205,9 @@ fn give_command(reply: u64, script: [u8], cwd: [u8]) -> u32 needs { Shim, Parts 
 }
 
 @export("zeptos_blood_workspace_codex_prepare")
-pub fn workspace_codex_prepare(reply: u64, box: u64, name: [u8], input: [u8]) -> u32 needs { HostFiles, Shim, Parts } {
+pub fn workspace_codex_prepare(reply: u64, host: u64, box: u64, name: [u8], input: [u8]) -> u32 needs { HostFiles, Shim, Parts } {
     let prepared = std.hot.try_with_box<Open, workspace.codex.Prepared>(box) { o =>
-        provide { Host } { workspace.codex.prepare(o.tools.root, name, input) }
+        provide { Disk(host) } { workspace.codex.prepare(o.tools.root, name, input) }
     }
     match move prepared {
         .Some(.Reply(r)) => give_reply(reply, r),
@@ -240,9 +240,9 @@ pub fn workspace_codex_finish(reply: u64, held: u64, output: [u8], code: u32, el
 pub fn workspace_codex_budget(model: [u8]) -> u64 { workspace.codex.budget(model) }
 
 @export("zeptos_blood_workspace_delegate_prepare")
-pub fn workspace_delegate_prepare(reply: u64, input: [u8], temp_dir: [u8], session: [u8], random: u64) -> u32 needs { HostFiles, Shim, Parts } {
+pub fn workspace_delegate_prepare(reply: u64, host: u64, input: [u8], temp_dir: [u8], session: [u8], random: u64) -> u32 needs { HostFiles, Shim, Parts } {
     if temp_dir.is_empty() { return 0 }
-    let prepared = provide { Host } { try workspace.delegate.prepare(workspace.delegate.Facts { temp_dir, session, random: bytes_of(random) }, input) }
+    let prepared = provide { Disk(host) } { try workspace.delegate.prepare(workspace.delegate.Facts { temp_dir, session, random: bytes_of(random) }, input) }
     match move prepared {
         .Ok(c) => {
             let given = give_command(reply, c.script, c.tree) & Parts.text(reply, OUTPUT, c.work)
@@ -253,10 +253,10 @@ pub fn workspace_delegate_prepare(reply: u64, input: [u8], temp_dir: [u8], sessi
 }
 
 @export("zeptos_blood_workspace_delegate_finish")
-pub fn workspace_delegate_finish(reply: u64, held: u64, output: [u8], code: u32) -> u32 needs { HostFiles, Shim, Parts } {
+pub fn workspace_delegate_finish(reply: u64, host: u64, held: u64, output: [u8], code: u32) -> u32 needs { HostFiles, Shim, Parts } {
     let answer = std.hot.try_with_box<Held, Option<workspace.Reply>>(held) { h =>
         match h {
-            .Delegate(c) => match provide { Host } { try workspace.delegate.finish(c, output, code) } {
+            .Delegate(c) => match provide { Disk(host) } { try workspace.delegate.finish(c, output, code) } {
                 .Ok(text) => .Some(workspace.Reply { text: text.clone() }),
                 .Err(e) => .Some(workspace.Reply { text: e.text.clone(), is_error: true }),
             },
@@ -272,10 +272,10 @@ pub fn workspace_environment(reply: u64, block: [u8]) -> u32 needs { Shim } { Sh
 fn absolute(path: [u8]) -> [u8] from { path } { if std.bytes.starts_with(path, "/") { path } else { path[..0] } }
 
 @export("zeptos_blood_workspace_rules")
-pub fn workspace_rules(reply: u64, box: u64, harness: u32, home: [u8], codex_home: [u8]) -> u32 needs { HostFiles, Shim } {
+pub fn workspace_rules(reply: u64, host: u64, box: u64, harness: u32, home: [u8], codex_home: [u8]) -> u32 needs { HostFiles, Shim } {
     let harness: workspace.rules.Harness = match harness { 0 => .Claude, 1 => .Codex, 2 => .Generic, _ => { return 0 } }
     let found = std.hot.try_with_box<Open, workspace.rules.Rules>(box) { o =>
-        provide { Host } { workspace.rules.load(workspace.rules.Options { root: o.tools.root, home: absolute(home), codex_home: absolute(codex_home), harness }) }
+        provide { Disk(host) } { workspace.rules.load(workspace.rules.Options { root: o.tools.root, home: absolute(home), codex_home: absolute(codex_home), harness }) }
     }
     let .Some(rules) = found else { return 0 }
     let out: Vec<u8> = b"{\"instructions\":"
@@ -285,3 +285,26 @@ pub fn workspace_rules(reply: u64, box: u64, harness: u32, home: [u8], codex_hom
     out.push('}')
     Shim.give(reply, out)
 }
+
+/// Whether a background task runs or has an end that no notice reported.
+@export("zeptos_blood_workspace_busy")
+pub fn workspace_busy(box: u64) -> u32 {
+    let busy = std.hot.try_with_box<Open, bool>(box) { o => o.tools.busy() }
+    if busy ?? false { 1 } else { 0 }
+}
+
+/// The stall notice for a tail that the host read and found to be a prompt.
+@export("zeptos_blood_workspace_task_stalled")
+pub fn workspace_task_stalled(reply: u64, box: u64, id: [u8], tail: [u8]) -> u32 needs { Shim } {
+    let notice = std.hot.try_with_box<Open, Option<Vec<u8>>>(box) { o => o.tools.stalled_notice(id, tail) }
+    match notice { .Some(text) => Shim.give(reply, text ?? b""), .None => 0 }
+}
+
+@export("zeptos_blood_workspace_lossy")
+pub fn workspace_lossy(reply: u64, bytes: [u8]) -> u32 needs { Shim } { Shim.give(reply, core.text.lossy(bytes)) }
+
+@export("zeptos_blood_workspace_without_escapes")
+pub fn workspace_without_escapes(reply: u64, text: [u8]) -> u32 needs { Shim } { Shim.give(reply, workspace.tasks.without_escapes(text)) }
+
+@export("zeptos_blood_workspace_is_prompt")
+pub fn workspace_is_prompt(text: [u8]) -> u32 { if workspace.tasks.is_prompt(text) { 1 } else { 0 } }
