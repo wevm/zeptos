@@ -1584,17 +1584,17 @@ pub const Session = struct {
         self.hand_context.fresh = false;
         try self.engine.command(bytes.written());
         try self.reportEnds();
-        const inbox_state = &self.engine.inbox;
-        if (inbox_state.turn != .idle) {
-            const id = try self.data.allocator().dupe(u8, self.engine.request_id);
+        const data = self.data.allocator();
+        if (self.engine.running) {
+            const id = try data.dupe(u8, self.engine.request_id);
             try self.requests.put(self.gpa, id, .{ .id = id, .status = .running });
             self.running = id;
         }
-        for (inbox_state.queue[0..inbox_state.queued]) |index| {
-            const request = self.engine.requests.items[index];
+        const known, const waiting = try self.engine.requests(data);
+        for (waiting) |index| {
+            const request = known[index];
             std.debug.assert(request.state == .queued);
-            const id = try self.data.allocator().dupe(u8, request.id);
-            try self.requests.put(self.gpa, id, .{ .id = id, .status = .queued });
+            try self.requests.put(self.gpa, request.id, .{ .id = request.id, .status = .queued });
         }
     }
 
@@ -1602,14 +1602,14 @@ pub const Session = struct {
     /// ends every request (J15). A request's log can lag its admission, and only the restored queue
     /// decides what can run.
     fn reportEnds(self: *Session) OpenError!void {
-        for (self.engine.requests.items, 0..) |request, known| {
+        const known, _ = try self.engine.requests(self.data.allocator());
+        for (known) |request| {
             // The end of a turn, and of a request that failed before its turn stored a record, names
             // how it ended. Any other request here was cancelled.
-            const ran = request.failure.len > 0 or
-                if (self.engine.last_end) |end| end.known == known else false;
+            const ran = request.ended;
             if (!ran and request.state != .dequeued and request.state != .steered) continue;
             if (self.requests.contains(request.id)) continue;
-            const id = try self.data.allocator().dupe(u8, request.id);
+            const id = request.id;
             // A turn's end carries its result, which `wait` reads once the log holds it.
             try self.requests.put(self.gpa, id, if (ran) .{ .id = id, .status = .running } else .{
                 .id = id,
@@ -3410,13 +3410,7 @@ pub const Session = struct {
         };
         return switch (kind) {
             // A send with `steer` is steered into the running turn, or queued without one.
-            .send => for (self.engine.requests.items) |request| {
-                if (std.mem.eql(
-                    u8,
-                    request.id,
-                    head.request_id.?,
-                )) break if (request.state == .steered) .steered else .queued;
-            } else .queued,
+            .send => if (self.engine.standing(head.request_id.?) == .steered) .steered else .queued,
             .steer => .steered,
             .cancel => .cancelled,
             .replace => .replaced,
@@ -4026,7 +4020,7 @@ pub const Session = struct {
             } else return;
             const op = self.ops.items[at];
             if (op.header.kind != .hook or !hooks.beforePrompt(op.payload)) return;
-            if (self.engine.asked_len > 0) return;
+            if (self.engine.asking) return;
             // The append refuses its records when another process took the lease.
             self.fence() catch return;
             _ = self.ops.orderedRemove(at);

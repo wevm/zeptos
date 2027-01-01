@@ -295,12 +295,19 @@ pub fn build(b: *std.Build) void {
     const cells = cellsModule(b, core, target, optimize);
 
     // The engine composes the cores behind the boundary. The C ABI wraps it.
+    // Blood's C library (tools/library.sh) serves the engine when `-Dlibrary` names one.
+    const library = b.option([]const u8, "library", "The C library that tools/library.sh built, which serves the engine in place of src/engine.zig");
     const engine = b.addModule("zeptos-engine", .{
-        .root_source_file = b.path("src/engine.zig"),
+        .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = cells } },
     });
+
+    if (library) |path| {
+        engine.addObjectFile(.{ .cwd_relative = path });
+        engine.link_libc = true;
+    }
 
     // The tool semantics over a host filesystem interface, shared by the native and wasm hosts.
     const workspace = b.addModule("zeptos-workspace", .{

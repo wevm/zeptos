@@ -41,8 +41,6 @@ struct Node {
     to: u32 = 0
     end: u32 = 0
     count: u32 = 0
-    /// An object names one key twice.
-    repeats: bool = false
 }
 
 pub struct Doc {
@@ -129,7 +127,6 @@ fn Doc.leave(mut d: Doc, mut open: Vec<u32>, from: u64) -> u64 fails { Malformed
         i += 1
         d.nodes[holder].to = i.to_u32()
         d.nodes[holder].end = d.nodes.len().to_u32()
-        if object { d.nodes[holder].repeats = d.find_repeat(holder.to_u32()) }
         open.truncate(open.len() - 1)
     }
     if skip_space(d.src, i) != d.src.len() { fail Malformed {} }
@@ -137,7 +134,7 @@ fn Doc.leave(mut d: Doc, mut open: Vec<u32>, from: u64) -> u64 fails { Malformed
 }
 
 /// Whether two members of the object `holder` share a key.
-fn Doc.find_repeat(d: Doc, holder: u32) -> bool {
+pub fn Doc.names_twice(d: Doc, holder: u32) -> bool {
     let count = d.nodes[holder.to_u64()].count
     if count < 2 { return false }
     // A few keys compare faster than they sort. A long object sorts its members by name.
@@ -174,6 +171,24 @@ pub fn Doc.kind(d: Doc, n: u32) -> Kind { d.nodes[n.to_u64()].kind }
 @inline
 pub fn Doc.count(d: Doc, n: u32) -> u32 { d.nodes[n.to_u64()].count }
 
+/// The index after the last value inside `n`. The values between `n` and it are those inside `n`, in the
+/// text's order.
+pub fn Doc.end(d: Doc, n: u32) -> u32 { d.nodes[n.to_u64()].end }
+
+/// The most arrays and objects that hold one another.
+pub fn Doc.depth(d: Doc) -> u64 {
+    let most: u64 = 0
+    // The ends of the arrays and objects around the value at hand.
+    let ends: Vec<u32> = []
+    for i in 0..d.nodes.len() {
+        while !ends.is_empty() && ends[ends.len() - 1] <= i { ends.truncate(ends.len() - 1) }
+        if d.nodes[i].kind != .Array && d.nodes[i].kind != .Object { continue }
+        ends.push(d.nodes[i].end)
+        most = std.num.max(most, ends.len())
+    }
+    most
+}
+
 /// The bytes of `n` as the text holds them.
 pub fn Doc.raw(d: Doc, n: u32) -> [u8] {
     let node = d.nodes[n.to_u64()]
@@ -203,13 +218,7 @@ pub fn Doc.first(d: Doc, n: u32) -> Option<u32> {
 /// The item or member of `holder` after `n`.
 pub fn Doc.next(d: Doc, holder: u32, n: u32) -> Option<u32> {
     let end = d.nodes[n.to_u64()].end
-    // An open holder has no end yet, and its last item is the document's last node.
-    let last = if d.nodes[holder.to_u64()].to < d.nodes[n.to_u64()].to {
-        d.nodes.len().to_u32()
-    } else {
-        d.nodes[holder.to_u64()].end
-    }
-    if end >= last { .None } else { .Some(end) }
+    if end >= d.nodes[holder.to_u64()].end { .None } else { .Some(end) }
 }
 
 /// The member `key` of `n`: the last one, when several share the name. None also when `n` is no object.
@@ -233,7 +242,7 @@ pub fn Doc.get_text(d: Doc, n: u32, key: [u8]) -> Option<[u8]> from { d } {
 
 /// Whether an object at or below `n` names a key twice.
 pub fn Doc.repeats(d: Doc, n: u32) -> bool {
-    for i in n..d.nodes[n.to_u64()].end { if d.nodes[i.to_u64()].repeats { return true } }
+    for i in n..d.nodes[n.to_u64()].end { if d.kind(i) == .Object && d.names_twice(i) { return true } }
     false
 }
 

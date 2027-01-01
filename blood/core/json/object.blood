@@ -1,0 +1,61 @@
+// The members of an object, written one at a time, and a value written again without white space. A
+// member takes a comma unless it follows the object's `{`, so a writer leaves members out freely.
+namespace core.json
+
+/// Appends `"name":`. The name needs no escape.
+pub fn push_key(mut out: Vec<u8>, name: [u8]) {
+    assert !out.is_empty()
+    if out[out.len() - 1] != '{' { out.push(',') }
+    out.push('"')
+    out.push_bytes(name)
+    out.push_bytes("\":")
+}
+
+pub fn push_text(mut out: Vec<u8>, name: [u8], value: [u8]) {
+    push_key(mut out, name)
+    push_string(mut out, value)
+}
+
+pub fn push_count(mut out: Vec<u8>, name: [u8], value: u64) {
+    push_key(mut out, name)
+    push_uint(mut out, value)
+}
+
+pub fn push_flag(mut out: Vec<u8>, name: [u8], value: bool) {
+    push_key(mut out, name)
+    out.push_bytes(if value { "true" } else { "false" })
+}
+
+/// Appends the value `n` without white space. A string takes the shortest escapes, and a number keeps its
+/// text.
+pub fn push_value(mut out: Vec<u8>, d: Doc, n: u32) {
+    let end = d.nodes[n.to_u64()].end
+    // The arrays and objects that are still open.
+    let open: Vec<u32> = []
+    for at in n..end {
+        while !open.is_empty() && d.nodes[open[open.len() - 1].to_u64()].end <= at { close_last(mut out, d, mut open) }
+        if !open.is_empty() {
+            let holder = open[open.len() - 1]
+            if at != holder + 1 { out.push(',') }
+            if d.kind(holder) == .Object {
+                push_string(mut out, d.key(at))
+                out.push(':')
+            }
+        }
+        match d.kind(at) {
+            .String => push_string(mut out, d.text(at)),
+            .Array | .Object => {
+                out.push(if d.kind(at) == .Object { '{' } else { '[' })
+                open.push(at)
+            },
+            .Null | .False | .True | .Number => { out.push_bytes(d.raw(at)) },
+        }
+    }
+    while !open.is_empty() { close_last(mut out, d, mut open) }
+}
+
+fn close_last(mut out: Vec<u8>, d: Doc, mut open: Vec<u32>) {
+    let last = open.len() - 1
+    out.push(closer(d.kind(open[last]) == .Object))
+    open.truncate(last)
+}

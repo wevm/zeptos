@@ -1,0 +1,24 @@
+// Numbers in text, as `std.fmt.parseInt` of Zig 0.17.1 reads them.
+namespace core.text
+
+/// Why a text holds no number.
+@derive(Copy, Eq, Show)
+pub enum BadNumber { InvalidCharacter, Overflow }
+
+/// The decimal number `text`, at most `most`. A sign may precede it, though only 0 may be negative, and a
+/// `_` may stand between two digits. The first byte that breaks a rule decides the failure.
+pub fn parse_uint(text: [u8], most: u64) -> u64 fails { BadNumber } {
+    let negative = text.starts_with(b"-")
+    let digits = if negative || text.starts_with(b"+") { text[1..] } else { text }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { fail BadNumber.InvalidCharacter }
+    let value: u64 = 0
+    for c in digits {
+        if c == '_' { continue }
+        if !core.json.is_digit(c) { fail BadNumber.InvalidCharacter }
+        let digit = (c - '0').to_u64()
+        if negative && digit > 0 { fail BadNumber.Overflow }
+        if value > most / 10 || value * 10 > most - digit { fail BadNumber.Overflow }
+        value = value * 10 + digit
+    }
+    value
+}
