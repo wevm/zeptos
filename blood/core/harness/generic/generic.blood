@@ -88,11 +88,11 @@ pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
     out.push(']')
     if o.tools || !o.host_tools.is_empty() {
         out.push_bytes(",\"tools\":[")
-        if o.tools {
-            core.harness.codex.shared.push(mut out, core.harness.codex.shared.EXEC_COMMAND_CHAT)
-            if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Chat) }
-            if !o.host_tools.is_empty() { out.push(',') }
-        }
+        if o.tools { core.harness.codex.shared.push(mut out, core.harness.codex.shared.EXEC_COMMAND_CHAT) }
+        // As claude/body.blood states, a refused command alone leaves agents without the harness's tools. Then no comma
+        // follows them, as in src/core/harness/generic.zig, so a host tool makes the body no JSON.
+        if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Chat) }
+        if o.tools && !o.host_tools.is_empty() { out.push(',') }
         out.push_bytes(o.host_tools)
         out.push(']')
     }

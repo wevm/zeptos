@@ -2,7 +2,8 @@
 // harness renders its requests from.
 namespace engine
 
-/// The efforts, models and texts change between runs only, except the hooks.
+/// The efforts, models and texts change between runs only, except the hooks. A refused command keeps what
+/// it set before the member that refused it, so the order below is `src/engine.zig`'s.
 fn Engine.settings(mut e: Engine, c: Command) fails { Error } {
     if e.phase != .Idle { fail Error.Busy }
     e.set.journal = c.flag("journal") ?? e.set.journal
@@ -33,19 +34,18 @@ fn Engine.settings(mut e: Engine, c: Command) fails { Error } {
     e.set.plan = c.flag("plan") ?? e.set.plan
     e.set.parallel_tools = c.flag("parallel_tools") ?? e.set.parallel_tools
     e.set.relative_addressing = c.flag("relative_addressing") ?? e.set.relative_addressing
+    if c.member("agent_providers") is .Some(list) { e.host.provider = provider_field(c, list)? }
+    if c.texts("agent_labels") is .Some(labels) { e.host.label = label_field(labels)? }
+    if c.text("orchestration") is .Some(o) { e.set.code_mode = one_of(o, b"code-mode", b"direct")? }
     e.set.harness_tools = c.flag("harness_tools") ?? e.set.harness_tools
     e.set.live_deltas = c.flag("live_deltas") ?? e.set.live_deltas
     e.set.tool_input_deltas = c.flag("tool_input_deltas") ?? e.set.tool_input_deltas
     e.set.nested_events = c.flag("nested_events") ?? e.set.nested_events
-    e.hand.cells = c.flag("hand_cells") ?? e.hand.cells
-    if c.member("agent_providers") is .Some(list) { e.host.provider = provider_field(c, list)? }
-    if c.texts("agent_labels") is .Some(labels) { e.host.label = label_field(labels)? }
-    if c.text("orchestration") is .Some(o) { e.set.code_mode = one_of(o, b"code-mode", b"direct")? }
     // `ask` is Claude Code's default mode, and `bypass` how a headless run goes.
     if c.text("permission_mode") is .Some(m) { e.set.ask = one_of(m, b"ask", b"bypass")? }
     if c.uint("context_window_tokens") is .Some(n) { e.set.window_tokens = .Some(above_zero(n)?) }
-    if c.uint("auto_compact_token_limit") is .Some(n) { e.set.compact_limit = .Some(above_zero(n)?) }
     if c.text("price") is .Some(text) { e.set.price = read_price(text)? }
+    if c.uint("auto_compact_token_limit") is .Some(n) { e.set.compact_limit = .Some(above_zero(n)?) }
     if c.member("servers") is .Some(list) {
         if !core.families.CELLS && c.doc.count(list) > 0 { fail Error.InvalidCommand }
         e.host.set_servers(c, list)?
@@ -57,8 +57,11 @@ fn Engine.settings(mut e: Engine, c: Command) fails { Error } {
     if c.text("sandbox_tools") is .Some(declaration) { e.host.set_sandbox(declaration) }
     e.join_nested()
     if e.set.code_mode { e.check_nested()? }
-    if c.doc.get(core.json.ROOT, b"output_schema") is .Some(at) { e.set.output_schema = read_schema(c.doc, at)? }
     e.check_settings()?
+    e.hand.cells = c.flag("hand_cells") ?? e.hand.cells
+    if first_member(c.doc, b"output_schema") is .Some(at) { e.set.output_schema = read_schema(c.doc, at)? }
+    // Only the claude, codex and grok harnesses offer structured output.
+    if !e.set.output_schema.is_empty() && !e.on(.Claude) && !e.on_responses() { fail Error.InvalidCommand }
     if Harness.Codex.linked() && c.text("hand_name") is .Some(name) {
         e.hand.note.clear()
         if !name.is_empty() {
@@ -87,7 +90,16 @@ fn Engine.check_settings(e: Engine) fails { Error } {
     // Agent nodes run the workspace's tools, and a Claude subscription expects Claude Code's prompt.
     if e.set.agents && !e.set.harness_tools { fail Error.InvalidCommand }
     if e.set.plan && !e.set.system.is_empty() && e.on(.Claude) { fail Error.InvalidCommand }
-    if !e.set.output_schema.is_empty() && !e.on(.Claude) && !e.on_responses() { fail Error.InvalidCommand }
+}
+
+/// The first member of a command named `name`, which is none of `MEMBERS`, so it may be there twice.
+fn first_member(doc: core.json.Doc, name: [u8]) -> Option<u32> {
+    let next = doc.first(core.json.ROOT)
+    while next is .Some(at) {
+        if doc.key(at) == name { return .Some(at) }
+        next = doc.next(core.json.ROOT, at)
+    }
+    .None
 }
 
 fn take_text(mut field: Vec<u8>, c: Command, name: str) {
