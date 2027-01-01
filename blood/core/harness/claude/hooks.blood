@@ -116,7 +116,8 @@ pub const NOTICE_PREAMBLE: str = r"[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis 
 /// Appends what arrived during a tool round as the one system message that follows its results: `hooks`,
 /// the round's hook texts, escaped and joined, then each notice after its preamble.
 pub fn push_round_notices(mut out: Vec<u8>, hooks: [u8], notices: [Vec<u8>]) {
-    assert core.families.ANTHROPIC
+    // Each harness but gemini writes its notices so.
+    assert core.families.CELLS || core.families.CHAT
     assert !hooks.is_empty() || !notices.is_empty()
     out.push_bytes(SYSTEM_TEXT)
     out.push_bytes(hooks)
@@ -130,7 +131,7 @@ pub fn push_round_notices(mut out: Vec<u8>, hooks: [u8], notices: [Vec<u8>]) {
 
 /// Appends a notice that arrived while the turn held, as a user message of its own.
 pub fn push_held_notice(mut out: Vec<u8>, notice: [u8]) {
-    assert core.families.ANTHROPIC
+    assert core.families.CELLS || core.families.CHAT
     out.push_bytes("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"")
     out.push_bytes(r"<system-reminder>\n")
     out.push_bytes(NOTICE_PREAMBLE)

@@ -150,13 +150,15 @@ const schema = { properties: { name: { type: 'string' }, size: { enum: [1, 2], t
 function settings(r: Random.Random, harness: Harness) {
   const some = <const value>(n: number, value: () => value) => (r.chance(n) ? value() : undefined)
   const workspace = !r.chance(5)
+  // A build without the claude and codex harnesses refuses MCP servers and an output schema.
+  const cells = named.some((name) => name !== 'generic' && name !== 'gemini')
   const tools = some(3, () =>
     Array.from({ length: 1 + r.below(3) }, (_, i) => ({
       name: r.pick(['lookup', 'mcp__docs__search', 'mcp__docs__read-page', 'run_on_hand']) + (i > 0 ? i : ''),
       description: r.pick(['Looks up a name.', 'Searches "docs".\nFast.', '']),
       input_schema: r.pick([schema, { type: 'object' }]),
       effect: r.pick(['external', 'read', 'write']),
-      ...(r.chance(2) ? { server: 'docs' } : {}),
+      ...(r.chance(2) && cells ? { server: 'docs' } : {}),
     })),
   )
   return {
@@ -185,9 +187,9 @@ function settings(r: Random.Random, harness: Harness) {
     nested_events: some(2, () => true),
     hooks: some(4, () => ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'].filter(() => r.chance(2))),
     price: some(4, () => r.pick(['3/15/0.3/3.75', '1/2/0.1'])),
-    output_schema: some(8, () => schema),
+    output_schema: some(8, () => (cells ? schema : undefined)),
     tools,
-    servers: tools && [{ name: 'docs', instructions: r.pick(['', 'Ask "docs" first.']) }],
+    servers: tools && cells ? [{ name: 'docs', instructions: r.pick(['', 'Ask "docs" first.']) }] : undefined,
     ...(workspace
       ? {
           arch: 'x64', is_git: r.chance(2), os_version: 'Linux 6.1', platform: 'linux', shell: 'bash', workdir: '/work',
