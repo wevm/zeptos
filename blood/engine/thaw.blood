@@ -121,7 +121,7 @@ fn leaves_running(result: [u8]) -> bool {
     let at = std.bytes.find(result, 0, result.len(), marker)
     if at == result.len() { return false }
     let body = result[at + marker.len()..]
-    body.starts_with(b"exec cell ") && body.ends_with(b" already has an active observer\"") && !holds(body, b"\\n")
+    body.starts_with(b"exec cell ") && body.ends_with(b" already has an active observer\"") && !core.text.contains(body, b"\\n")
 }
 
 /// Ends each nested call that a crash cut off, numbers new cells after every cell of the turn, and plans the thaws.

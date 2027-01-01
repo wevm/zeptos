@@ -1,0 +1,326 @@
+// What a cell printed and what its nested calls returned since a call last observed it, and the output
+// that an `exec` or `wait` call receives for it. Ports `Observation` of src/core/codemode.zig at 1ae7751b.
+//
+// The output is a header, `{status}\nWall time {s} seconds\nOutput:\n`, alone as a string or before the
+// cell's items. Texts join with a line feed until an image parts them. A cell that printed nothing
+// reports its nested calls instead: how many returned and failed, one line for each, and the last
+// 16 KiB of the latest. Codex CLI's running output of a call, its notifications and its output budget
+// are not served. The cap of 1 MiB and its text are zeptos's own.
+namespace cells
+
+/// The tail that the report of nested calls keeps.
+const TAIL_BYTES: u64 = 16 * 1024
+/// The most bytes of items between two observers. What a cell prints past it is dropped and counted.
+const MAX_OUTPUT_BYTES: u64 = 1 << 20
+
+const SILENT: str = "The script printed nothing since the last yield."
+
+struct Item {
+    /// An image's detail. Its `text` is the URL.
+    detail: Option<Vec<u8>>
+    text: Vec<u8>
+}
+
+struct Observation {
+    /// The output is the `tool_result` of a Messages API, and else a Responses output.
+    messages: bool = false
+    items: Vec<Item> = []
+    /// The last item is a text, which the next text joins.
+    joins: bool = false
+    returned: u64 = 0
+    failed: u64 = 0
+    statuses: Vec<u8> = []
+    latest_name: Vec<u8> = []
+    latest: Vec<u8> = []
+    /// The cell yielded before.
+    yielded: bool = false
+    /// The bytes of `items`, and of the items that the cap dropped.
+    held: u64 = 0
+    dropped: u64 = 0
+}
+
+/// How a cell ended.
+@derive(Copy)
+enum End {
+    Completed
+    Failed { message: [u8] }
+    Terminated
+}
+
+/// A nested call that still runs at a yield.
+@derive(Copy)
+struct Running { name: [u8], label: [u8], started_ms: u64 }
+
+/// Counts an item against the cap. False drops it.
+fn Observation.fits(mut o: Observation, size: u64) -> bool {
+    assert o.held <= MAX_OUTPUT_BYTES
+    if o.held + size > MAX_OUTPUT_BYTES {
+        o.dropped = o.dropped.saturating_add(size)
+        return false
+    }
+    o.held += size
+    true
+}
+
+fn Observation.push_text(mut o: Observation, text: [u8]) {
+    if !o.fits(text.len() + 1) { return }
+    if o.joins {
+        let last = o.items.len() - 1
+        o.items[last].text.push('\n')
+        o.items[last].text.push_bytes(text)
+        return
+    }
+    o.items.push(Item { detail: .None, text: text.to_vec() })
+    o.joins = true
+}
+
+fn Observation.push_image(mut o: Observation, url: [u8], detail: [u8]) {
+    if !o.fits(url.len() + detail.len() + 1) { return }
+    // A host's detail has no line feed. One that has splits there, as in the Zig.
+    let cut = std.bytes.find_byte(detail, 0, detail.len(), '\n')
+    let text: Vec<u8> = []
+    if cut < detail.len() {
+        text.push_bytes(detail[cut + 1..])
+        text.push('\n')
+    }
+    text.push_bytes(url)
+    o.items.push(Item { detail: .Some(detail[..cut].to_vec()), text: move text })
+    o.joins = false
+}
+
+/// Counts a nested call that returned `output` after `seconds`.
+fn Observation.push_returned(mut o: Observation, name: [u8], ok: bool, exit_code: Option<i64>, seconds: [u8], output: [u8]) {
+    o.returned += 1
+    if !ok { o.failed += 1 }
+    if !o.statuses.is_empty() { o.statuses.push('\n') }
+    o.statuses.push_bytes("- ")
+    o.statuses.push_bytes(name)
+    if exit_code is .Some(code) {
+        o.statuses.push_bytes(" exit code ")
+        core.json.push_int(mut o.statuses, code)
+    } else {
+        o.statuses.push_bytes(if ok { " returned" } else { " failed" })
+    }
+    o.statuses.push_bytes(" after ")
+    o.statuses.push_bytes(seconds)
+    o.statuses.push_bytes(" s")
+    o.latest_name = name.to_vec()
+    o.latest.clear()
+    push_tail(mut o.latest, output)
+}
+
+/// Whether anything was reported since the last yield.
+fn Observation.reported(o: Observation) -> bool { !o.items.is_empty() || o.returned > 0 }
+
+/// The output of the call that takes the cell's end, `wall_ms` after the call started. `abandoned` names
+/// the nested calls that still ran.
+fn Observation.finish(mut o: Observation, end: End, wall_ms: u64, abandoned: [Vec<u8>]) -> Vec<u8> {
+    let (status, when, advice) = match end {
+        .Completed => ("completed", "the script ended without awaiting them", "Await each call whose result or effect you need."),
+        .Failed(_) => ("failed", "the script failed", "A rejected call fails the script once it is awaited, Promise.all included, so use Promise.allSettled or a try/catch around each call to let the others finish."),
+        .Terminated => ("terminated", "the script was terminated", "Check what each one did before you call it again."),
+    }
+    let tail: Vec<u8> = []
+    push_abandoned(mut tail, abandoned, when, advice)
+    if end is .Failed(message) {
+        let text: Vec<u8> = b"Script error:\n"
+        text.push_bytes(message)
+        if !tail.is_empty() { text.push_bytes("\n\n") }
+        text.push_bytes(tail)
+        o.items.push(Item { detail: .None, text: move text })
+    } else {
+        if end is .Completed && o.items.is_empty() && o.returned > 0 {
+            let text: Vec<u8> = std.bytes.of_str(if o.yielded { SILENT } else { "The script printed nothing." })
+            o.push_summary(mut text, if o.yielded { " since then" } else { "" })
+            o.items.push(Item { detail: .None, text: move text })
+        }
+        if !tail.is_empty() { o.items.push(Item { detail: .None, text: move tail }) }
+    }
+    let header: Vec<u8> = b"Script "
+    header.push_bytes(status)
+    o.written(move header, wall_ms)
+}
+
+/// The running status of cell `id` at `now`, after which the items start over.
+fn Observation.yields(mut o: Observation, id: u32, wall_ms: u64, running: [Running], now: u64) -> Vec<u8> {
+    if o.items.is_empty() && (o.returned > 0 || !running.is_empty()) {
+        let text: Vec<u8> = std.bytes.of_str(SILENT)
+        o.push_summary(mut text, " since then")
+        if !running.is_empty() { text.push_bytes("\nNested calls still running:") }
+        for call in running {
+            text.push_bytes("\n- ")
+            text.push_bytes(call.name)
+            text.push_bytes(call.label)
+            text.push_bytes(", running for ")
+            push_seconds(mut text, now.saturating_sub(call.started_ms))
+            text.push_bytes(" s")
+        }
+        o.items.push(Item { detail: .None, text: move text })
+    }
+    let header: Vec<u8> = b"Script running with cell ID "
+    core.json.push_uint(mut header, id.to_u64())
+    let out = o.written(move header, wall_ms)
+    o = Observation { messages: o.messages, yielded: true }
+    out
+}
+
+/// Appends how many calls returned, one line for each, and the latest one's output.
+fn Observation.push_summary(o: Observation, mut out: Vec<u8>, since: str) {
+    if o.returned == 0 { return }
+    out.push(' ')
+    core.json.push_uint(mut out, o.returned)
+    out.push_bytes(" nested call(s) returned")
+    out.push_bytes(since)
+    out.push_bytes(", ")
+    core.json.push_uint(mut out, o.failed)
+    out.push_bytes(" of them failed:\n")
+    push_tail(mut out, o.statuses)
+    out.push_bytes("\nThe latest, ")
+    out.push_bytes(o.latest_name)
+    out.push_bytes(", returned:\n")
+    out.push_bytes(o.latest)
+}
+
+/// The header alone as a string, or the header and the items as an array.
+fn Observation.written(o: Observation, move header: Vec<u8>, wall_ms: u64) -> Vec<u8> {
+    header.push_bytes("\nWall time ")
+    push_seconds(mut header, wall_ms)
+    header.push_bytes(" seconds\nOutput:\n")
+    let out: Vec<u8> = []
+    if o.items.is_empty() && o.dropped == 0 {
+        core.json.push_string(mut out, header)
+        return out
+    }
+    out.push('[')
+    o.push_item(mut out, header)
+    for item in o.items {
+        // The Messages API refuses a text of white space, here and in every later request.
+        if o.messages && is_blank(item.text) && is_blank(item.detail ?? []) { continue }
+        out.push(',')
+        match item.detail {
+            .Some(detail) => o.push_image_item(mut out, item.text, detail),
+            .None => o.push_item(mut out, item.text),
+        }
+    }
+    if o.dropped > 0 {
+        let note: Vec<u8> = b"Output truncated: the script printed "
+        core.json.push_uint(mut note, o.dropped)
+        note.push_bytes(" more bytes past the 1024 KiB cap.")
+        out.push(',')
+        o.push_item(mut out, note)
+    }
+    out.push(']')
+    out
+}
+
+fn Observation.push_item(o: Observation, mut out: Vec<u8>, text: [u8]) {
+    out.push_bytes(if o.messages { "{\"type\":\"text\",\"text\":" } else { "{\"type\":\"input_text\",\"text\":" })
+    core.json.push_string(mut out, text)
+    out.push('}')
+}
+
+/// Appends an image in the shape of its API. A text takes the place of an image that the API refuses,
+/// since it would refuse every later request of the session too: a data URL that is no base64 of a type
+/// the providers read, and in a Messages result any other URL.
+fn Observation.push_image_item(o: Observation, mut out: Vec<u8>, url: [u8], detail: [u8]) {
+    let file = data_file(url)
+    let image: Option<DataFile> = if file is .Some(f) && f.kind.is_image() { file } else { .None }
+    if !o.messages {
+        if image.is_none() && url.len() >= 5 && core.text.eq_ignore_case(url[..5], b"data:") {
+            o.push_item(mut out, b"Image output omitted: its data URL is not base64 of a PNG, JPEG, GIF or WebP image.")
+            return
+        }
+        out.push_bytes("{\"type\":\"input_image\",\"image_url\":")
+        core.json.push_string(mut out, url)
+        out.push_bytes(",\"detail\":")
+        core.json.push_string(mut out, detail)
+        out.push('}')
+        return
+    }
+    let .Some(read) = image else {
+        o.push_item(mut out, b"Image output omitted: a Messages tool result takes only a base64 data URL of a PNG, JPEG, GIF or WebP image.")
+        return
+    }
+    push_source(mut out, read)
+}
+
+/// The file in a base64 data URL.
+@derive(Copy)
+struct DataFile { kind: core.attachments.Kind, data: [u8] }
+
+const KINDS: [core.attachments.Kind; 5] = [.Png, .Jpeg, .Gif, .Webp, .Pdf]
+
+/// The file of a data URL of a type that the providers read, with the scheme and the type in any case.
+fn data_file(url: [u8]) -> Option<DataFile> from { url } {
+    let comma = std.bytes.find_byte(url, 0, url.len(), ',')
+    if comma == url.len() || comma < 12 { return .None }
+    if !core.text.eq_ignore_case(url[..5], b"data:") || !core.text.eq_ignore_case(url[comma - 7..comma], b";base64") { return .None }
+    let data = url[comma + 1..]
+    if !core.attachments.valid_base64(data) { return .None }
+    for kind in KINDS {
+        if core.text.eq_ignore_case(url[5..comma - 7], kind.media_type()) { return .Some(DataFile { kind, data }) }
+    }
+    .None
+}
+
+/// Appends a file as a Messages block with a base64 source.
+fn push_source(mut out: Vec<u8>, file: DataFile) {
+    out.push_bytes(if file.kind.is_image() { "{\"type\":\"image\"" } else { "{\"type\":\"document\"" })
+    out.push_bytes(",\"source\":{\"type\":\"base64\",\"media_type\":\"")
+    out.push_bytes(file.kind.media_type())
+    out.push_bytes("\",\"data\":\"")
+    out.push_bytes(file.data)
+    out.push_bytes("\"}}")
+}
+
+/// Appends the text, or its last 16 KiB from a character's start after an ellipsis.
+fn push_tail(mut out: Vec<u8>, text: [u8]) {
+    if text.len() <= TAIL_BYTES {
+        out.push_bytes(text)
+        return
+    }
+    let from = text.len() - TAIL_BYTES
+    while from < text.len() && text[from] & 0xC0 == 0x80 { from += 1 }
+    out.push_bytes("…\n")
+    out.push_bytes(text[from..])
+}
+
+/// Appends each abandoned call's name with its count, in name order.
+fn push_abandoned(mut out: Vec<u8>, names: [Vec<u8>], when: str, advice: str) {
+    if names.is_empty() { return }
+    out.push_bytes("Nested calls that had not returned when ")
+    out.push_bytes(when)
+    out.push_bytes(" were abandoned: ")
+    let sorted = names.to_vec()
+    sorted.sort_by { a, b => std.bytes.cmp(a, b) }
+    let from: u64 = 0
+    while from < sorted.len() {
+        let to = from
+        while to < sorted.len() && sorted[to] == sorted[from] { to += 1 }
+        if from > 0 { out.push_bytes(", ") }
+        core.json.push_uint(mut out, to - from)
+        out.push(' ')
+        out.push_bytes(sorted[from])
+        from = to
+    }
+    out.push_bytes(". Whether each took effect is unknown. ")
+    out.push_bytes(advice)
+}
+
+/// Appends milliseconds as seconds with one decimal, rounded half up.
+fn push_seconds(mut out: Vec<u8>, ms: u64) { push_tenths(mut out, ms.saturating_add(50) / 100) }
+
+fn push_tenths(mut out: Vec<u8>, tenths: u64) {
+    core.json.push_uint(mut out, tenths / 10)
+    out.push('.')
+    core.json.push_uint(mut out, tenths % 10)
+}
+
+/// The output of a call that no cell ran for, a JSON string.
+fn failure(message: [u8]) -> Vec<u8> {
+    let text: Vec<u8> = b"Script failed\nWall time 0.0 seconds\nOutput:\n"
+    text.push_bytes(message)
+    let out: Vec<u8> = []
+    core.json.push_string(mut out, text)
+    out
+}

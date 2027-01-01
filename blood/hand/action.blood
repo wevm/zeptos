@@ -1,0 +1,199 @@
+// What a hand's host does with one frame from the brain, and the JSON in which the Node hand server reads
+// it. Ids and budgets are decimal strings there, since a JavaScript number holds 53 bits. Ports `Call`,
+// `Action`, `writeAction` and the readers of src/hand/server_wasm.zig at 1ae7751b.
+namespace hand
+
+/// A call or a `Notices` wait that the host runs on its own task.
+pub struct Call {
+    pub id: u64
+    pub session: Vec<u8>
+    /// Empty when the call names no turn.
+    pub turn: Vec<u8> = []
+    pub call_id: Vec<u8> = []
+    pub name: Vec<u8> = []
+    /// The JSON of the tool's input.
+    pub input: Vec<u8> = []
+    /// Set for a `Notices` request: how long it waits for a notice while a task runs.
+    pub notices_ms: Option<u64> = .None
+    /// The call's `output_token_budget`, which cuts an `exec_command` output and is Read's room.
+    pub budget: u64 = std.u64.MAX
+    pub model: Vec<u8> = []
+    /// Whether a Bash command may run in the background. False for a session whose selected tools leave out
+    /// `TaskStop`, whose model could not stop one, so each command ends at its timeout.
+    pub background: bool = true
+    pub flags: core.hands.Flags = core.hands.Flags {}
+}
+
+/// An operation of a Code Mode cell, which the host answers through `Server.cell_answer`.
+pub enum Op {
+    /// A request for the cell runtime.
+    Cell { id: u64, payload: Vec<u8> }
+    /// A nested call, whose id is the operation's.
+    Tool { call: Call }
+    /// A timer of `ms` milliseconds, answered with the host's clock.
+    Wait { id: u64, ms: Vec<u8> }
+    /// Stops the operation `stream`.
+    Cancel { id: u64, stream: u64 }
+}
+
+/// What the host does with one frame, in this order: send `send`, start `start`, stop each call in `stop`
+/// and wait for its reply, then send `after`. It carries out the operations in `cell` in order.
+pub struct Action {
+    pub send: Vec<Vec<u8>> = []
+    pub start: Option<Call> = .None
+    pub stop: Vec<u64> = []
+    pub after: Option<Vec<u8>> = .None
+    pub cell: Vec<Op> = []
+}
+
+/// How a call ended.
+pub enum Ran {
+    /// The tool's text, whether it failed, and the background notices that joined it.
+    Output { text: Vec<u8>, is_error: bool, notices: Vec<Vec<u8>> }
+    /// The notices of a `Notices` wait, and whether a task still runs.
+    Notices { notices: Vec<Vec<u8>>, busy: bool }
+    /// A cancel stopped the call before it ended.
+    Cancelled
+}
+
+/// Appends `action` as JSON.
+pub fn push_action(mut out: Vec<u8>, action: Action) {
+    out.push_bytes("{\"send\":[")
+    push_texts(mut out, action.send)
+    out.push_bytes("],\"start\":")
+    if action.start is .Some(call) { push_call(mut out, call) } else { out.push_bytes("null") }
+    out.push_bytes(",\"stop\":[")
+    for i in 0..action.stop.len() {
+        if i > 0 { out.push(',') }
+        push_id(mut out, action.stop[i])
+    }
+    out.push_bytes("],\"after\":")
+    if action.after is .Some(frame) { core.json.push_string(mut out, frame) } else { out.push_bytes("null") }
+    out.push_bytes(",\"cell\":[")
+    for i in 0..action.cell.len() {
+        if i > 0 { out.push(',') }
+        push_op(mut out, action.cell[i])
+    }
+    out.push_bytes("]}")
+}
+
+fn push_id(mut out: Vec<u8>, id: u64) {
+    out.push('"')
+    core.json.push_uint(mut out, id)
+    out.push('"')
+}
+
+fn push_op(mut out: Vec<u8>, op: Op) {
+    match op {
+        .Cell { id, payload } => push_op_head(mut out, id, "cell", 0, payload),
+        .Tool(call) => {
+            push_op_head(mut out, call.id, "tool", 0, "")
+            out.push_bytes(",\"call\":")
+            push_call(mut out, call)
+        },
+        .Wait { id, ms } => push_op_head(mut out, id, "wait", 0, ms),
+        .Cancel { id, stream } => push_op_head(mut out, id, "cancel", stream, ""),
+    }
+    out.push('}')
+}
+
+fn push_op_head(mut out: Vec<u8>, id: u64, kind: str, stream: u64, payload: [u8]) {
+    out.push_bytes("{\"id\":")
+    push_id(mut out, id)
+    out.push_bytes(",\"kind\":\"")
+    out.push_bytes(kind)
+    out.push_bytes("\",\"stream\":")
+    push_id(mut out, stream)
+    out.push_bytes(",\"payload\":")
+    core.json.push_string(mut out, payload)
+}
+
+fn push_call(mut out: Vec<u8>, call: Call) {
+    out.push_bytes("{\"id\":")
+    push_id(mut out, call.id)
+    core.json.push_text(mut out, "session", call.session)
+    core.json.push_text(mut out, "turn", call.turn)
+    core.json.push_text(mut out, "call_id", call.call_id)
+    core.json.push_text(mut out, "name", call.name)
+    core.json.push_text(mut out, "input", call.input)
+    out.push_bytes(",\"notices_ms\":")
+    if call.notices_ms is .Some(ms) { core.json.push_uint(mut out, ms) } else { out.push_bytes("null") }
+    out.push_bytes(",\"budget\":")
+    if call.budget == std.u64.MAX { out.push_bytes("null") } else { push_id(mut out, call.budget) }
+    core.json.push_text(mut out, "model", call.model)
+    core.json.push_flag(mut out, "background", call.background)
+    core.json.push_flag(mut out, "compact", call.flags.compact)
+    core.json.push_flag(mut out, "output_prefix", call.flags.output_prefix)
+    core.json.push_flag(mut out, "resumable", call.flags.resumable)
+    core.json.push_flag(mut out, "fresh", call.flags.fresh)
+    out.push('}')
+}
+
+/// The string `name` of an object that must have it.
+fn required(d: core.json.Doc, at: u32, name: str) -> [u8] from { d } fails { core.json.Malformed } {
+    let .Some(text) = d.string(at, name)? else { fail core.json.Malformed {} }
+    text
+}
+
+/// The items of the array `at`, each a string.
+fn texts_of(d: core.json.Doc, at: u32) -> Vec<Vec<u8>> fails { core.json.Malformed } {
+    if d.kind(at) != .Array { fail core.json.Malformed {} }
+    let list: Vec<Vec<u8>> = []
+    let next = d.first(at)
+    while next is .Some(item) {
+        next = d.next(at, item)
+        if d.kind(item) != .String { fail core.json.Malformed {} }
+        list.push(d.text(item).to_vec())
+    }
+    list
+}
+
+/// The object that `d` holds.
+fn top_object(d: core.json.Doc) -> u32 fails { core.json.Malformed } {
+    if d.kind(core.json.ROOT) != .Object { fail core.json.Malformed {} }
+    core.json.ROOT
+}
+
+/// Reads a call back from the JSON that `push_action` wrote. What a reply does not need is checked only.
+pub fn read_call(text: [u8]) -> Call fails { core.json.Malformed } {
+    let d = core.json.parse(text)?
+    let top = top_object(d)?
+    d.flag(top, "background")?
+    let .Ok(id) = try core.text.parse_uint(required(d, top, "id")?, std.u64.MAX) else { fail core.json.Malformed {} }
+    let budget = std.u64.MAX
+    if d.string(top, "budget")? is .Some(digits) {
+        let .Ok(tokens) = try core.text.parse_uint(digits, std.u64.MAX) else { fail core.json.Malformed {} }
+        budget = tokens
+    }
+    Call {
+        id,
+        session: required(d, top, "session")?.to_vec(),
+        turn: required(d, top, "turn")?.to_vec(),
+        call_id: required(d, top, "call_id")?.to_vec(),
+        name: required(d, top, "name")?.to_vec(),
+        input: required(d, top, "input")?.to_vec(),
+        notices_ms: d.uint(top, "notices_ms", std.u64.MAX)?,
+        budget,
+        model: required(d, top, "model")?.to_vec(),
+        flags: core.hands.Flags {
+            compact: d.flag(top, "compact")?,
+            output_prefix: d.flag(top, "output_prefix")?,
+            resumable: d.flag(top, "resumable")?,
+        },
+    }
+}
+
+/// Reads how a call ended: `{"output","is_error","notices"}`, `{"notices","busy"}` or `{"cancelled":true}`.
+pub fn read_ran(text: [u8]) -> Ran fails { core.json.Malformed } {
+    let d = core.json.parse(text)?
+    let top = top_object(d)?
+    let output = d.string(top, "output")?
+    let is_error = d.flag(top, "is_error")?
+    let notices: Vec<Vec<u8>> = match d.member(top, "notices")? {
+        .Some(at) => texts_of(d, at)?,
+        .None => [],
+    }
+    let busy = d.flag(top, "busy")?
+    if d.flag(top, "cancelled")? { return .Cancelled }
+    if output is .Some(said) { .Output { text: said.to_vec(), is_error, notices } } else { .Notices { notices, busy } }
+}

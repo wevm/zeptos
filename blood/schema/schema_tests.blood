@@ -1,0 +1,139 @@
+// Laws of the checker for any schema and value: no input traps, `validate` refuses what `check` refuses, and
+// a combination holds as its branches do. The differential calls of tools/differential/probe_schema.ts
+// compare the errors themselves.
+namespace schema
+
+const LEAVES: [str; 12] = [
+    "null", "true", "false", "0", "-0", "1.50", "15e-1", "1e400", "\"\"", "\"a\"", "\"\\u00e9\\n\"", "-12",
+]
+const NAMES: [str; 4] = ["\"a\":", "\"b\":", "\"c/d\":", "\"a\":"]
+const TYPES: [str; 7] = ["\"null\"", "\"boolean\"", "\"object\"", "\"array\"", "\"number\"", "\"integer\"", "\"string\""]
+const LIMITS: [str; 10] = [
+    "\"maximum\":", "\"minimum\":", "\"exclusiveMaximum\":", "\"exclusiveMinimum\":", "\"maxLength\":", "\"minLength\":",
+    "\"maxItems\":", "\"minItems\":", "\"maxProperties\":", "\"minProperties\":",
+]
+
+/// Appends a list or an object of up to three of `parts`.
+fn push_holder(mut t: std.Tape, mut out: Vec<u8>, parts: [Vec<u8>], object: bool) {
+    out.push(if object { '{' } else { '[' })
+    for i in 0..t.pick(4) {
+        if i > 0 { out.push(',') }
+        if object { out.push_bytes(NAMES[t.pick(NAMES.len())]) }
+        out.push_bytes(parts[t.pick(parts.len())])
+    }
+    out.push(if object { '}' } else { ']' })
+}
+
+/// A JSON value, made from the inside out.
+fn any_value(mut t: std.Tape) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = [std.bytes.of_str(LEAVES[t.pick(LEAVES.len())])]
+    for _ in 0..t.pick(7) {
+        let part: Vec<u8> = []
+        match t.pick(3) {
+            0 => { part.push_bytes(LEAVES[t.pick(LEAVES.len())]) },
+            1 => push_holder(mut t, mut part, parts, false),
+            _ => push_holder(mut t, mut part, parts, true),
+        }
+        parts.push(move part)
+    }
+    parts[parts.len() - 1].clone()
+}
+
+/// A schema without a `$$ref`, which means the same wherever it stands.
+fn any_schema(mut t: std.Tape) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = [b"true", b"{}"]
+    for _ in 0..1 + t.pick(6) {
+        let part: Vec<u8> = b"{"
+        for i in 0..1 + t.pick(3) {
+            if i > 0 { part.push(',') }
+            match t.pick(8) {
+                0 => {
+                    part.push_bytes("\"type\":")
+                    part.push_bytes(TYPES[t.pick(TYPES.len())])
+                },
+                1 | 2 => {
+                    part.push_bytes(LIMITS[t.pick(LIMITS.len())])
+                    core.json.push_uint(mut part, t.pick(4))
+                },
+                3 => {
+                    part.push_bytes("\"properties\":")
+                    push_holder(mut t, mut part, parts, true)
+                },
+                4 => {
+                    part.push_bytes("\"items\":")
+                    part.push_bytes(parts[t.pick(parts.len())])
+                },
+                5 => {
+                    part.push_bytes("\"additionalProperties\":")
+                    if t.pick(2) == 0 { part.push_bytes("false") } else { part.push_bytes(parts[t.pick(parts.len())]) }
+                },
+                6 => part.push_bytes("\"required\":[\"a\",\"b\"]"),
+                _ => {
+                    part.push_bytes("\"const\":")
+                    part.push_bytes(any_value(mut t))
+                },
+            }
+        }
+        part.push('}')
+        parts.push(move part)
+    }
+    parts[parts.len() - 1].clone()
+}
+
+/// `text` between `head` and `tail`.
+fn within(head: str, text: [u8], tail: str) -> Vec<u8> {
+    let out = std.bytes.of_str(head)
+    out.push_bytes(text)
+    out.push_bytes(tail)
+    out
+}
+
+/// The errors of `value`, or none when the checker refuses either text.
+fn errors_of(schema: [u8], value: [u8]) -> Option<Vec<u8>> {
+    let errors: Vec<u8> = []
+    if (try validate(schema, value, mut errors)).is_err() { .None } else { .Some(move errors) }
+}
+
+test "a combination holds as its branches do" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let schema = any_schema(mut t)
+        let value = any_value(mut t)
+        let .Some(errors) = errors_of(schema, value) else { return false }
+        let all = errors_of(within("{\"allOf\":[", schema, "]}"), value)
+        let any = errors_of(within("{\"anyOf\":[", schema, "]}"), value)
+        let one = errors_of(within("{\"oneOf\":[", schema, ",false]}"), value)
+        let twice = errors_of(within("{\"oneOf\":[true,", schema, "]}"), value)
+        let holds = errors.is_empty()
+        all == .Some(errors) && (any == .Some([])) == holds && (one == .Some([])) == holds && (twice == .Some([])) != holds
+    }
+}
+
+test "a value is the constant that it is, and one of the values that hold it" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let value = any_value(mut t)
+        errors_of(within("{\"const\":", value, "}"), value) == .Some([]) && errors_of(within("{\"enum\":[[7],", value, "]}"), value) == .Some([])
+    }
+}
+
+test "fuzz: validate refuses the damaged schemas that check refuses" (seed: u64) {
+    verify.property(seed: seed, trials: 3000) { mut t =>
+        let schema = within("{\"$$defs\":{\"a\":", any_schema(mut t), "},\"$$ref\":\"#/$$defs/a\",\"enum\":[1]}")
+        let value = any_value(mut t)
+        for _ in 0..t.pick(3) {
+            let at = t.pick(schema.len())
+            schema[at] = if t.pick(2) == 0 { t.draw<u8>() } else { b"{}[]\",:#/0"[t.pick(10)] }
+        }
+        for _ in 0..t.pick(2) { value[t.pick(value.len())] = t.draw<u8>() }
+        let checked = match try core.json.parse(schema) {
+            .Ok(d) => (try check(d, core.json.ROOT)).is_ok(),
+            .Err(_) => false,
+        }
+        let errors: Vec<u8> = []
+        match try validate(schema, value, mut errors) {
+            .Ok(_) => checked,
+            .Err(.InvalidSchema) => !checked,
+            .Err(.InvalidValue) => checked && errors.is_empty(),
+            .Err(.TooComplex) => errors.is_empty(),
+        }
+    }
+}

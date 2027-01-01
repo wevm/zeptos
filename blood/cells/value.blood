@@ -1,0 +1,153 @@
+// What a nested call resolves to inside its cell, read back from the text that the tool returns to a
+// model. Ports `structured`, `claudeValue` and `readBlocks` of src/core/codemode.zig at 1ae7751b.
+namespace cells
+
+/// A nested call's structured result.
+enum Structured {
+    /// The cell receives the text.
+    None
+    /// The text is the JSON.
+    Itself
+    Made(Vec<u8>)
+}
+
+struct Value {
+    structured: Structured = .None
+    exit_code: Option<i64> = .None
+    /// The call's duration, which only a process reports.
+    seconds: Vec<u8> = b"0.0"
+}
+
+/// The object that Codex CLI returns to a cell for call `name`: a process call's fields, `{}` for a patch
+/// that applied, and an agent tool's result object. A failed call has none.
+fn codex_value(name: [u8], ok: bool, text: [u8]) -> Value {
+    if !ok { return Value {} }
+    if name == b"apply_patch" { return Value { structured: .Made(b"{}") } }
+    if core.harness.agents.offers(name) { return agent_value(text) }
+    if name == b"exec_command" || name == b"write_stdin" { return process_value(text) ?? Value {} }
+    Value {}
+}
+
+/// The fields of a process call in the key order of Codex CLI.
+fn process_value(text: [u8]) -> Option<Value> {
+    let (chunk, after_chunk) = field(text, b"Chunk ID: ", b"\n")?
+    let (wall, after_wall) = field(after_chunk, b"Wall time: ", b" seconds\n")?
+    let (code_text, after_code) = field(after_wall, b"Process exited with code ", b"\n")?
+    let (tokens_text, rest) = field(after_code, b"Original token count: ", b"\n")?
+    let head = b"Output:\n"
+    if !rest.starts_with(head) { return .None }
+    let code = parse_exit(code_text)?
+    let tokens = (try core.text.parse_uint(tokens_text, std.u64.MAX)).ok()?
+    let dot = std.bytes.find_byte(wall, 0, wall.len(), '.')
+    if dot == 0 || wall.len() < dot + 2 || wall[0] == '0' && dot > 1 { return .None }
+    for i in 0..wall.len() { if i != dot && !core.json.is_digit(wall[i]) { return .None } }
+    let out: Vec<u8> = b"{\"chunk_id\":"
+    core.json.push_string(mut out, chunk)
+    out.push_bytes(",\"wall_time_seconds\":")
+    out.push_bytes(wall)
+    out.push_bytes(",\"exit_code\":")
+    core.json.push_int(mut out, code)
+    out.push_bytes(",\"original_token_count\":")
+    core.json.push_uint(mut out, tokens)
+    out.push_bytes(",\"output\":")
+    core.json.push_string(mut out, rest[head.len()..])
+    out.push('}')
+    .Some(Value { structured: .Made(move out), exit_code: .Some(code), seconds: rounded(wall[..dot], wall[dot + 1..]) })
+}
+
+/// The text between `prefix` and `end` at the front of `text`, and the rest.
+fn field(text: [u8], prefix: [u8], end: [u8]) -> Option<([u8], [u8])> from { text } {
+    if !text.starts_with(prefix) { return .None }
+    let at = std.bytes.find(text, prefix.len(), text.len(), end)
+    if at == text.len() { return .None }
+    .Some((text[prefix.len()..at], text[at + end.len()..]))
+}
+
+/// A process's exit code, in the grammar of `parse_uint`.
+fn parse_exit(text: [u8]) -> Option<i64> {
+    let negative = text.starts_with(b"-")
+    let digits = if negative { text[1..] } else { text }
+    if negative && digits.starts_with(b"+") || digits.starts_with(b"-") { return .None }
+    let n = (try core.text.parse_uint(digits, std.u64.MAX)).ok()?
+    if negative { return if n <= 1u64 << 63 { .Some(0u64.wrapping_sub(n).to_i64()) } else { .None } }
+    if n < 1u64 << 63 { .Some(n.to_i64()) } else { .None }
+}
+
+/// Seconds with one decimal, rounded half up. A time past any clock keeps its size.
+fn rounded(whole: [u8], fraction: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let .Ok(seconds) = try core.text.parse_uint(whole, std.u64.MAX) else { return b"0.0" }
+    let tenths = seconds.saturating_mul(10).saturating_add((fraction[0] - '0').to_u64())
+    if fraction.len() > 1 && fraction[1] >= '5' { tenths = tenths.saturating_add(1) }
+    push_tenths(mut out, tenths)
+    out
+}
+
+/// What a cell of the claude harness receives for call `name`: the result object of a Bash call that
+/// ran, of an agent tool, or the content items of a Read, and the text otherwise.
+fn claude_value(name: [u8], ok: bool, text: [u8]) -> Value {
+    if !ok || !text.starts_with(b"{") { return Value {} }
+    if name == b"Read" { return Value { structured: if read_blocks(text).is_some() { .Itself } else { .None } } }
+    if name != b"Bash" { return if core.harness.agents.offers(name) { agent_value(text) } else { Value {} } }
+    let .Ok(d) = try core.json.parse(text) else { return Value {} }
+    let value = Value { structured: .Itself }
+    let next = d.first(core.json.ROOT)
+    while next is .Some(at) {
+        next = d.next(core.json.ROOT, at)
+        if d.key(at) == b"exit_code" && d.kind(at) == .Number { value.exit_code = parse_exit(d.text(at)) }
+    }
+    value
+}
+
+/// An agent tool's result object. A refusal is text.
+fn agent_value(text: [u8]) -> Value {
+    if text.starts_with(b"{") && core.json.valid(text) { Value { structured: .Itself } } else { Value {} }
+}
+
+/// The `tool_result` blocks of a Read that returned an image, a PDF or a notebook, from the content items
+/// that src/workspace/media.zig writes, or none for any other text. The items' JSON strings go into the
+/// blocks as they are.
+pub fn read_blocks(text: [u8]) -> Option<Vec<u8>> {
+    let head = b"{\"content\":["
+    if !text.starts_with(head) { return .None }
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 64)
+    out.push('[')
+    let from = head.len()
+    while true {
+        if out.len() > 1 { out.push(',') }
+        let rest = text[from..]
+        if quoted(rest, b"{\"text\":\"", b"\",\"type\":\"input_text\"}") is .Some((value, used)) {
+            out.push_bytes("{\"type\":\"text\",\"text\":\"")
+            out.push_bytes(value)
+            out.push_bytes("\"}")
+            from += used
+        } else {
+            let image = b"{\"detail\":\"auto\",\"image_url\":\""
+            let is_image = rest.starts_with(image)
+            let (url, used) = if is_image {
+                quoted(rest, image, b"\",\"type\":\"input_image\"}")?
+            } else {
+                quoted(rest, b"{\"file_data\":\"", b"\",\"type\":\"input_file\"}")?
+            }
+            let file = data_file(url)?
+            if file.kind.is_image() != is_image { return .None }
+            push_source(mut out, file)
+            from += used
+        }
+        if text[from..] == b"]}" { break }
+        if !text[from..].starts_with(b",") { return .None }
+        from += 1
+    }
+    out.push(']')
+    .Some(out)
+}
+
+/// The JSON string between `head` and `tail` at the front of `text`, as written, and the bytes up to the
+/// end of `tail`, which starts with the closing quote.
+fn quoted(text: [u8], head: [u8], tail: [u8]) -> Option<([u8], u64)> from { text } {
+    if !text.starts_with(head) { return .None }
+    let end = head.len()
+    while end < text.len() && text[end] != '"' { end += if text[end] == '\\' { 2 } else { 1 } }
+    if end > text.len() || !text[end..].starts_with(tail) { return .None }
+    .Some((text[head.len()..end], end + tail.len()))
+}

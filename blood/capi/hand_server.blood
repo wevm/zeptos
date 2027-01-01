@@ -1,0 +1,93 @@
+// The hand server behind `zs_*` (hand_server.c): `hand` decides, and a server lives in a box of `std.hot`
+// between calls. Each function returns 0 for a result the host does not get.
+namespace capi
+
+const HAND_SERVER: std.hot.BoxKey<hand.Server> = std.hot.box_key<hand.Server>()
+
+fn open_server(options: [u8]) -> hand.Server fails { core.json.Malformed, hand.BadPricing } { hand.Server.new(hand.read_options(options)?)? }
+
+@export("zeptos_blood_hand_server_open")
+pub fn hand_server_open(options: [u8]) -> u64 {
+    let opened: Option<hand.Server> = try open_server(options)
+    let .Some(server) = move opened else { return 0 }
+    match move std.hot.try_box_new_shared_with_key<hand.Server>(move server, HAND_SERVER) {
+        .Ok(raw) => raw,
+        .Err(_) => 0,
+    }
+}
+
+@export("zeptos_blood_hand_server_close")
+pub fn hand_server_close(raw: u64) {
+    if move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) is .Claimed((lease, _)) { std.hot.box_retire(move lease) }
+}
+
+@export("zeptos_blood_hand_server_pricing_error")
+pub fn hand_server_pricing_error(reply: u64, text: [u8]) -> u32 needs { Shim } {
+    match move try hand.Pricing.parse(text) {
+        .Ok(_) => {
+            Shim.mark(reply, 1, 0, 0, 0)
+            Shim.give(reply, "")
+        },
+        .Err(bad) => {
+            Shim.mark(reply, 0, 0, 1, 0)
+            Shim.give(reply, bad.text)
+        },
+    }
+}
+
+@export("zeptos_blood_hand_server_catalog")
+pub fn hand_server_catalog(reply: u64, raw: u64, definitions: [u8]) -> u32 needs { Shim } {
+    let .Claimed((lease, server)) = move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) else { return 0 }
+    let text = server.catalog(definitions)
+    std.hot.box_restore(move lease, move server)
+    Shim.give(reply, text)
+}
+
+@export("zeptos_blood_hand_server_receive")
+pub fn hand_server_receive(reply: u64, raw: u64, text: [u8]) -> u32 needs { Shim } {
+    let .Claimed((lease, server)) = move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) else { return 0 }
+    let action = server.receive(text)
+    std.hot.box_restore(move lease, move server)
+    give_action(reply, action)
+}
+
+fn give_action(reply: u64, action: hand.Action) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    hand.push_action(mut out, action)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_hand_server_finish")
+pub fn hand_server_finish(reply: u64, raw: u64, call: [u8], ran: [u8]) -> u32 needs { Shim } {
+    let .Ok(ended) = try hand.read_call(call) else { return 0 }
+    let .Ok(how) = try hand.read_ran(ran) else { return 0 }
+    let .Claimed((lease, server)) = move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) else { return 0 }
+    let text = server.finish(ended, how)
+    std.hot.box_restore(move lease, move server)
+    Shim.give(reply, text)
+}
+
+@export("zeptos_blood_hand_server_stamp")
+pub fn hand_server_stamp(reply: u64, raw: u64, text: [u8]) -> u32 needs { Shim } {
+    let .Claimed((lease, server)) = move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) else { return 0 }
+    let stamped = server.stamp(text)
+    std.hot.box_restore(move lease, move server)
+    Shim.give(reply, stamped)
+}
+
+@export("zeptos_blood_hand_server_cell_answer")
+pub fn hand_server_cell_answer(reply: u64, raw: u64, op: [u8], status: u32, text: [u8]) -> u32 needs { Shim } {
+    let .Ok(id) = try core.text.parse_uint(op, std.u64.MAX) else { return 0 }
+    let .Claimed((lease, server)) = move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) else { return 0 }
+    let answered = server.cell_answer(id, status, text)
+    std.hot.box_restore(move lease, move server)
+    if answered is .Some(action) { give_action(reply, action) } else { 0 }
+}
+
+@export("zeptos_blood_hand_server_disconnected")
+pub fn hand_server_disconnected(reply: u64, raw: u64) -> u32 needs { Shim } {
+    let .Claimed((lease, server)) = move std.hot.try_box_lease<hand.Server>(raw, HAND_SERVER) else { return 0 }
+    let cell = server.disconnected()
+    std.hot.box_restore(move lease, move server)
+    give_action(reply, hand.Action { cell })
+}

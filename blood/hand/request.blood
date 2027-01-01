@@ -1,0 +1,141 @@
+// The operations inside a brain's requests, as the hand reads them: serde's externally tagged
+// `RemoteOperation`, a name in a string or an object of one key. Ports the readers of src/hand/server.zig
+// at 1ae7751b. A value of the wrong kind, a repeated name or a missing field voids the whole operation.
+namespace hand
+
+/// The tag of an operation's text. An escape in it stays as it is written.
+fn tag_of(operation: [u8]) -> [u8] from { operation } {
+    if !operation.starts_with(b"{") { return core.text.trim(operation, b"\"") }
+    let from = std.bytes.find_byte(operation, 0, operation.len(), '"') + 1
+    if from > operation.len() { return operation[..0] }
+    let to = std.bytes.find_byte(operation, from, operation.len(), '"')
+    if to == operation.len() { return operation[..0] }
+    operation[from..to]
+}
+
+/// The object that the variant `name` of `op` holds, or none when it is absent.
+fn variant(d: core.json.Doc, op: u32, name: str) -> Option<u32> fails { core.json.Malformed } {
+    if d.kind(op) != .Object { fail core.json.Malformed {} }
+    let .Some(at) = d.present(op, name)? else { return .None }
+    if d.kind(at) != .Object { fail core.json.Malformed {} }
+    .Some(at)
+}
+
+/// The same for a variant that must be there.
+fn only_variant(d: core.json.Doc, op: u32, name: str) -> u32 fails { core.json.Malformed } {
+    let .Some(at) = variant(d, op, name)? else { fail core.json.Malformed {} }
+    at
+}
+
+/// The object `context` of a call.
+fn context_of(d: core.json.Doc, at: u32) -> u32 fails { core.json.Malformed } { only_variant(d, at, "context")? }
+
+/// The session that an operation names, or nothing for one that names none or does not read.
+fn session_of(d: core.json.Doc, op: u32) -> [u8] from { d } { (try read_session(d, op)).ok() ?? b"" }
+
+fn read_session(d: core.json.Doc, op: u32) -> [u8] from { d } fails { core.json.Malformed } {
+    let found: Option<[u8]> = .None
+    for name in ["Call", "Execute", "Wait"] {
+        if variant(d, op, name)? is .Some(at) {
+            let session = required(d, context_of(d, at)?, "session_id")?
+            if found is .None { found = .Some(session) }
+        }
+    }
+    for name in ["Notices", "Cancel", "CancelTurn", "CancelCall", "CellStep", "CellRead", "CellDrop"] {
+        if variant(d, op, name)? is .Some(at) {
+            let session = required(d, at, "session_id")?
+            if found is .None { found = .Some(session) }
+        }
+    }
+    let .Some(session) = found else { fail core.json.Malformed {} }
+    session
+}
+
+/// What a cancel stops: every call of a session, or only those of a turn or of one id.
+@derive(Copy)
+struct Target {
+    session: [u8]
+    turn: Option<[u8]>
+    call_id: Option<[u8]>
+}
+
+fn read_target(d: core.json.Doc, op: u32) -> Target from { d } fails { core.json.Malformed } {
+    let found: Option<Target> = .None
+    for name in ["CancelCall", "CancelTurn", "Cancel"] {
+        if variant(d, op, name)? is .Some(at) {
+            let target = Target { session: required(d, at, "session_id")?, turn: d.string(at, "turn_id")?, call_id: d.string(at, "call_id")? }
+            if found is .None { found = .Some(target) }
+        }
+    }
+    let .Some(target) = found else { fail core.json.Malformed {} }
+    target
+}
+
+/// A `Notices` request: its session, and how long it waits.
+fn read_notices(d: core.json.Doc, op: u32) -> ([u8], u64) from { d } fails { core.json.Malformed } {
+    let at = only_variant(d, op, "Notices")?
+    (required(d, at, "session_id")?, plain_uint(d, at, "yield_time_ms", std.i64.MAX.to_u64())?)
+}
+
+/// The number `name`, which is 0 when it is absent and may not be `null`.
+fn plain_uint(d: core.json.Doc, at: u32, name: str, most: u64) -> u64 fails { core.json.Malformed } {
+    match d.member(at, name)? {
+        .Some(n) => d.uint_at(n, most)?,
+        .None => 0,
+    }
+}
+
+/// A `Call` request, and the tools it selects, joined by newlines, or none for every tool.
+fn read_request(d: core.json.Doc, op: u32, id: u64, flags: core.hands.Flags) -> (Call, Option<Vec<u8>>) fails { core.json.Malformed } {
+    let at = only_variant(d, op, "Call")?
+    let context = context_of(d, at)?
+    let input = d.member(at, "input")?
+    let call = Call {
+        id,
+        name: required(d, at, "name")?.to_vec(),
+        input: if input is .Some(value) { d.raw(value).to_vec() } else { b"{}" },
+        call_id: required(d, context, "call_id")?.to_vec(),
+        session: required(d, context, "session_id")?.to_vec(),
+        turn: (d.string(context, "turn_id")? ?? b"").to_vec(),
+        budget: d.uint(context, "output_token_budget", std.u64.MAX)? ?? std.u64.MAX,
+        model: (d.string(context, "model")? ?? b"").to_vec(),
+        flags,
+    }
+    let .Some(tools) = d.present(at, "selected_tools")? else { return (call, .None) }
+    let joined: Vec<u8> = []
+    let first = true
+    for name in texts_of(d, tools)? {
+        if !first { joined.push('\n') }
+        first = false
+        joined.push_bytes(name)
+    }
+    call.background = permits(joined, "TaskStop")
+    (call, .Some(joined))
+}
+
+/// Whether a selection, whose names newlines join, holds `name`.
+fn permits(names: [u8], name: [u8]) -> bool {
+    let lines = Lines { text: names }
+    while lines.next() is .Some(n) { if n == name { return true } }
+    false
+}
+
+/// Whether `op` is a sound `CellStep`, `CellRead` or `CellDrop`, which drive a cell of the brain's engine.
+fn is_cell_step(d: core.json.Doc, op: u32) -> bool { (try read_cell_step(d, op)).ok() ?? false }
+
+fn read_cell_step(d: core.json.Doc, op: u32) -> bool fails { core.json.Malformed } {
+    let found: Option<bool> = .None
+    for name in ["CellStep", "CellRead", "CellDrop"] {
+        if variant(d, op, name)? is .Some(at) {
+            required(d, at, "session_id")?
+            if d.present(at, "run")? is .None { fail core.json.Malformed {} }
+            d.uint(at, "run", std.u64.MAX)?
+            let step = d.uint(at, "op", std.u64.MAX)?
+            for number in ["at", "max_checks", "memory_bytes"] { plain_uint(d, at, number, std.u64.MAX)? }
+            if d.member(at, "data")? is .Some(data) && d.kind(data) != .String { fail core.json.Malformed {} }
+            d.flag(at, "more")?
+            if found is .None { found = .Some(name == "CellDrop" || step.is_some()) }
+        }
+    }
+    found ?? false
+}

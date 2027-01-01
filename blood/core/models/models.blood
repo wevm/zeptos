@@ -1,0 +1,18 @@
+// The models that the codex harness serves with a request of their own. Ports the names of `known` in
+// src/core/harness/codex.zig at 1ae7751b.
+namespace core.models
+
+/// The slugs, with their short names.
+const KNOWN: [str; 22] = [
+    "gpt-6.3-astra", "gpt-6.2-sol", "sol", "gpt-6.1-sol", "gpt-6.1-terra", "terra", "gpt-6-luna", "luna",
+    "gpt-6.2-astra", "astra", "gpt-6-astra", "@cf/zai-org/glm-5.3", "glm-5.3", "glm53", "kimi-k3", "kimi",
+    "mimo-v2.6-pro", "mimo", "deepseek-flash", "deepseek-v4-pro", "gpt-daybreak-blue-latest", "daybreak-blue",
+]
+
+/// Whether the codex harness knows the model `slug`.
+pub fn is_known(slug: [u8]) -> bool {
+    for name in KNOWN { if same(name, slug) { return true } }
+    false
+}
+
+fn same(a: [u8], b: [u8]) -> bool { a == b }

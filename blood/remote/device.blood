@@ -114,6 +114,9 @@ pub fn Device.begin(mut d: Device, position: u32) { if d.length == 0 { d.length 
 /// The host read the stored list to its end.
 pub fn Device.start(mut d: Device) { d.started = true }
 
+/// The rows that the device's copy of the log holds.
+pub fn Device.copy_length(d: Device) -> u32 { d.state.copied }
+
 /// The pending row that adds `command`. With `ready` the host sends it at once, so the row counts as its
 /// `Mark`. One with files waits for them first.
 pub fn Device.add(d: Device, command: [u8], ready: bool) -> Added {

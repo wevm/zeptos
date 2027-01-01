@@ -23,7 +23,7 @@ export type Files = {
   fail: (after: number, fault: Fault) => void
   folder: (path: string) => void
   /** The functions that the module imports, for the memory it exports. */
-  imports: (memory: () => WebAssembly.Memory) => WebAssembly.ModuleImports
+  imports: (memory: () => WebAssembly.Memory) => WebAssembly.Imports
   link: (path: string, target: string) => void
   /** Returns at most this many bytes for each read from here on. */
   most: (bytes: number) => void
@@ -47,8 +47,7 @@ class Refusal extends Error {
   }
 }
 
-// `TextDecoder` reads `latin1` as Windows-1252, which changes the bytes from 0x80 to 0x9f.
-const decode = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1')
+const decoder = new TextDecoder('latin1')
 const empty = new Uint8Array(0)
 /** An edit may replace each letter of a file, so a disk without a limit would grow past the memory. */
 const maxFile = 16 << 20
@@ -91,7 +90,7 @@ export function create(): Files {
       }
       if (node.kind === 'link' && (follow || left.length > 0)) {
         if (++links > maxLinks) throw new Refusal('ELOOP')
-        const target = decode(node.bytes)
+        const target = decoder.decode(node.bytes)
         if (target.startsWith('/')) at = ''
         left.unshift(...parts(target))
         continue
@@ -151,7 +150,7 @@ export function create(): Files {
     folder: (path) => attempt(() => makePath(path)),
     imports(memory) {
       const view = () => new Uint8Array(memory().buffer)
-      const text = (ptr: number, len: number) => decode(view().subarray(ptr >>> 0, (ptr >>> 0) + len))
+      const text = (ptr: number, len: number) => decoder.decode(view().subarray(ptr >>> 0, (ptr >>> 0) + len))
 
       const serve = (name: string, path: string, more: string, out: number, cap: number, make: () => Uint8Array) => {
         const fault = faults.find((entry) => entry.after === 0)?.fault
@@ -183,58 +182,60 @@ export function create(): Files {
         serve(name, text(ptr, len), '', out, cap, () => make(text(ptr, len)))
 
       return {
-        zw_fs_list: plain('list', (path) => {
-          const at = found(path)
-          if (at.node.kind !== 'directory') throw new Refusal('ENOTDIR')
-          const names = [...nodes.keys()].filter((key) => key !== '' && key !== '/' && folderOf(key) === at.path)
-          // A disk lists names in no order, and this one in the order they were made.
-          return bytesOf(names.map((key) => `${key.slice(key.lastIndexOf('/') + 1)}\0`).join(''))
-        }),
-        zw_fs_make_path: plain('make_path', (path) => {
-          makePath(path)
-          return empty
-        }),
-        zw_fs_read: (ptr: number, len: number, offset: bigint, max: number, out: number, cap: number) =>
-          serve('read', text(ptr, len), ` ${offset} ${max} ${cap}`, out, cap, () => {
-            const { node } = found(text(ptr, len))
-            if (node.kind === 'directory') throw new Refusal('EISDIR')
-            const from = Number(offset)
-            // A large file takes at most 64 more reads.
-            return node.bytes.subarray(from, from + Math.min(max, Math.max(most, node.bytes.length >> 6)))
+        env: {
+          zw_fs_list: plain('list', (path) => {
+            const at = found(path)
+            if (at.node.kind !== 'directory') throw new Refusal('ENOTDIR')
+            const names = [...nodes.keys()].filter((key) => key !== '' && key !== '/' && folderOf(key) === at.path)
+            // A disk lists names in no order, and this one in the order they were made.
+            return bytesOf(names.map((key) => `${key.slice(key.lastIndexOf('/') + 1)}\0`).join(''))
           }),
-        zw_fs_read_link: plain('read_link', (path) => {
-          const { node } = found(path, false)
-          if (node.kind !== 'link') throw new Refusal('EINVAL')
-          return node.bytes
-        }),
-        zw_fs_real_path: plain('real_path', (path) => bytesOf(found(path).path)),
-        zw_fs_remove: plain('remove', (path) => {
-          const at = found(path, false)
-          if (at.node.kind === 'directory') throw new Refusal('EPERM')
-          nodes.delete(at.path)
-          changed = true
-          return empty
-        }),
-        zw_fs_stat: (ptr: number, len: number, follow: number, out: number, cap: number) =>
-          serve('stat', text(ptr, len), ` ${follow}`, out, cap, () => {
-            const { node } = found(text(ptr, len), follow === 1)
-            const bytes = new Uint8Array(24)
-            const fields = new DataView(bytes.buffer)
-            fields.setUint32(0, ['file', 'directory', 'link', 'other'].indexOf(node.kind), true)
-            fields.setBigUint64(8, BigInt(node.bytes.length), true)
-            fields.setBigInt64(16, node.modified, true)
-            return bytes
-          }),
-        zw_fs_write_atomic: (ptr: number, len: number, data: number, dataLen: number, out: number, cap: number) =>
-          serve('write_atomic', text(ptr, len), ` ${dataLen}`, out, cap, () => {
-            const path = walk(text(ptr, len), false)
-            const parent = nodes.get(folderOf(path.path))
-            if (parent?.kind !== 'directory') throw new Refusal('create temp file: ENOTDIR')
-            if (path.node?.kind === 'directory') throw new Refusal('rename: EISDIR')
-            if (dataLen > maxFile) throw new Refusal('write: ENOSPC')
-            set(path.path, 'file', view().slice(data >>> 0, (data >>> 0) + dataLen))
+          zw_fs_make_path: plain('make_path', (path) => {
+            makePath(path)
             return empty
           }),
+          zw_fs_read: (ptr: number, len: number, offset: bigint, max: number, out: number, cap: number) =>
+            serve('read', text(ptr, len), ` ${offset} ${max} ${cap}`, out, cap, () => {
+              const { node } = found(text(ptr, len))
+              if (node.kind === 'directory') throw new Refusal('EISDIR')
+              const from = Number(offset)
+              // A large file takes at most 64 more reads.
+              return node.bytes.subarray(from, from + Math.min(max, Math.max(most, node.bytes.length >> 6)))
+            }),
+          zw_fs_read_link: plain('read_link', (path) => {
+            const { node } = found(path, false)
+            if (node.kind !== 'link') throw new Refusal('EINVAL')
+            return node.bytes
+          }),
+          zw_fs_real_path: plain('real_path', (path) => bytesOf(found(path).path)),
+          zw_fs_remove: plain('remove', (path) => {
+            const at = found(path, false)
+            if (at.node.kind === 'directory') throw new Refusal('EPERM')
+            nodes.delete(at.path)
+            changed = true
+            return empty
+          }),
+          zw_fs_stat: (ptr: number, len: number, follow: number, out: number, cap: number) =>
+            serve('stat', text(ptr, len), ` ${follow}`, out, cap, () => {
+              const { node } = found(text(ptr, len), follow === 1)
+              const bytes = new Uint8Array(24)
+              const fields = new DataView(bytes.buffer)
+              fields.setUint32(0, ['file', 'directory', 'link', 'other'].indexOf(node.kind), true)
+              fields.setBigUint64(8, BigInt(node.bytes.length), true)
+              fields.setBigInt64(16, node.modified, true)
+              return bytes
+            }),
+          zw_fs_write_atomic: (ptr: number, len: number, data: number, dataLen: number, out: number, cap: number) =>
+            serve('write_atomic', text(ptr, len), ` ${dataLen}`, out, cap, () => {
+              const path = walk(text(ptr, len), false)
+              const parent = nodes.get(folderOf(path.path))
+              if (parent?.kind !== 'directory') throw new Refusal('create temp file: ENOTDIR')
+              if (path.node?.kind === 'directory') throw new Refusal('rename: EISDIR')
+              if (dataLen > maxFile) throw new Refusal('write: ENOSPC')
+              set(path.path, 'file', view().slice(data >>> 0, (data >>> 0) + dataLen))
+              return empty
+            }),
+        },
       }
     },
     link(path, target) {

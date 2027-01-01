@@ -1,0 +1,7 @@
+/// The server side of the hand protocol: what a hand answers each frame, what it remembers, and what it charges.
+Package {
+    name: "hand"
+    caps: []
+    deps: [Dep { name: "cells" }, Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

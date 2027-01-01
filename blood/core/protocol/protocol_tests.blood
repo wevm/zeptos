@@ -1,0 +1,226 @@
+// Laws of the reducers for any stream: no event traps, each output lies in `texts`, an ended reply takes
+// nothing more, and a warm reducer streams without the heap. The differential calls of
+// tools/differential/probe_protocol.ts compare the outputs themselves.
+namespace core.protocol
+
+const MESSAGES: [str; 14] = [
+    "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}",
+    "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a token\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\u00e9\\n\"}}",
+    "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":\"}}",
+    "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"web_search_tool_result\",\"content\":[1]}}",
+    "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"compaction\",\"content\":\"c\",\"signature\":\"s\"}}",
+    "{\"type\":\"content_block_stop\",\"index\":2}",
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}",
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+    "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"m\"}}",
+    "{\"type\":\"ping\"}",
+    "{\"type\":\"message_stop\"}",
+]
+const RESPONSES: [str; 12] = [
+    "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\"}}",
+    "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"a token\"}",
+    "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"content\":[{\"text\":\"a\"},{\"text\":\"b\"}]}}",
+    "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"f\",\"call_id\":\"c\",\"name\":\"n\"}}",
+    "{\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"a\\\":\"}",
+    "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"arguments\":\"{}\"}}",
+    "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"summary\":[{\"text\":\"s\"}],\"encrypted_content\":\"e\"}}",
+    "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"tool_search_call\",\"arguments\":{}}}",
+    "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"e\"}}",
+    "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":1}}}}",
+    "{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}",
+    "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"c\",\"message\":\"m\"}}}",
+]
+const CHAT: [str; 11] = [
+    "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"a token\"}}]}",
+    "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"text\":\"t\"}]},{\"text\":\"u\"}]}}]}",
+    "{\"choices\":[{\"delta\":{\"reasoning\":\"r\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"index\":0,\"text\":\"x\"}]}}]}",
+    "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"index\":0,\"id\":\"i\",\"format\":\"f\"}]}}]}",
+    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"n\",\"arguments\":\"{\"}}]}}]}",
+    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"},\"extra_content\":{\"a\":1}}]}}]}",
+    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"d\",\"function\":{\"name\":\"m\"}},{}]}}]}",
+    "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"cached_tokens\":4}}",
+    "{\"choices\":[],\"usage\":{\"completion_tokens\":9,\"completion_tokens_details\":{\"reasoning_tokens\":4}}}",
+    "{\"error\":{\"type\":\"t\",\"message\":\"m\"}}",
+    "[DONE]",
+]
+const INTERACTIONS: [str; 11] = [
+    "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\",\"signature\":\"\",\"summary\":[{\"text\":\"s\"}]}}",
+    "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"s\"}}",
+    "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_summary\",\"content\":{\"text\":\"s\"}}}",
+    "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\",\"content\":[{\"text\":\"a\"}]}}",
+    "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"a token\"}}",
+    "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"i\",\"name\":\"n\",\"arguments\":{}}}",
+    "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{}\"}}",
+    "{\"event_type\":\"step.stop\",\"index\":0}",
+    "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\",\"usage\":{\"total_input_tokens\":1}}}",
+    "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"failed\"}}",
+    "{\"event_type\":\"error\",\"error\":{\"code\":\"c\",\"message\":\"m\"}}",
+]
+
+fn lies_in(r: core.text.Range, texts: [u8]) -> bool { r.start <= r.end && r.end.to_u64() <= texts.len() }
+
+/// Whether each output lies in `texts`. `ended` tells whether the reply ended, which only its last output
+/// does.
+fn sound(outputs: [Output], texts: [u8], mut ended: bool) -> bool {
+    for output in outputs {
+        if ended { return false }
+        let good = match output {
+            .Text(t) | .Thinking(t) | .Signature(t) | .RedactedThinking(t) | .ToolInput(t) => lies_in(t, texts),
+            .ToolStart { id, name } => lies_in(id, texts) && lies_in(name, texts),
+            .Compaction { content, signature } => lies_in(content, texts) && lies_in(signature, texts),
+            .BlockStop => true,
+            .Finished { raw, .. } => {
+                ended = true
+                lies_in(raw, texts)
+            },
+            .Failed { raw, message } => {
+                ended = true
+                lies_in(raw, texts) && lies_in(message, texts)
+            },
+        }
+        if !good { return false }
+    }
+    true
+}
+
+/// An event of `events`, whole or with a few bytes changed.
+fn event(mut t: std.Tape, events: [str]) -> Vec<u8> {
+    let data = std.bytes.of_str(events[t.pick(events.len())])
+    if t.pick(4) != 0 { return move data }
+    for _ in 0..1 + t.pick(3) {
+        let at = t.pick(data.len())
+        match t.pick(3) {
+            0 => { data[at] = t.draw<u8>() },
+            1 => { data[at] = b"{}[]\",:\\"[t.pick(8)] },
+            _ => { data.truncate(at + 1) },
+        }
+    }
+    move data
+}
+
+test "fuzz: a Messages stream ends once, and its outputs lie in its texts" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let r = core.protocol.messages.Reducer {}
+        let ended = false
+        for _ in 0..t.pick(20) {
+            let data = event(mut t, MESSAGES)
+            match try r.accept(data) {
+                .Ok(_) => { if ended || !sound(r.outputs, r.texts, mut ended) { return false } },
+                .Err(e) => { if ended != (e == .StreamClosed) { return false } },
+            }
+        }
+        (try r.end()).is_ok() == ended
+    }
+}
+
+test "fuzz: a Responses stream ends once, and its outputs lie in its texts" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let r = core.protocol.responses.Reducer {}
+        for _ in 0..t.pick(20) {
+            let data = event(mut t, RESPONSES)
+            let closed = (try r.end()).is_ok()
+            match try r.accept(data) {
+                .Ok(_) => {
+                    if closed { return false }
+                    for output in r.outputs {
+                        let good = match output {
+                            .Text(a) | .Arguments(a) | .ItemDone(a) => lies_in(a, r.texts),
+                            .ItemStart { id, call_id, name, scope, .. } => lies_in(id, r.texts) && lies_in(call_id, r.texts) && lies_in(name, r.texts) && lies_in(scope, r.texts),
+                            .Reasoning { id, .. } => lies_in(id, r.texts),
+                            .Compaction { id, encrypted } => lies_in(id, r.texts) && lies_in(encrypted, r.texts),
+                            .Finished { raw, .. } => lies_in(raw, r.texts) && (try r.end()).is_ok(),
+                            .Failed { code, event } => lies_in(code, r.texts) && event.of(r.texts) == data[..],
+                        }
+                        if !good { return false }
+                    }
+                },
+                .Err(e) => { if closed != (e == .StreamClosed) { return false } },
+            }
+        }
+        true
+    }
+}
+
+test "fuzz: a Chat stream closes at an error, and its echo is JSON members" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let r = core.protocol.chat.Reducer.new(t.pick(4), 200)
+        let ended = false
+        let failed = false
+        for _ in 0..t.pick(20) {
+            let data = event(mut t, CHAT)
+            match try r.accept(data) {
+                .Ok(_) => { if ended || failed || !sound(r.outputs, r.texts, mut ended) { return false } },
+                .Err(e) => {
+                    if (ended || failed) != (e == .StreamClosed) { return false }
+                    failed = true
+                },
+            }
+        }
+        if !ended || !r.has_echo() { return true }
+        let out: Vec<u8> = []
+        r.push_echo(mut out, core.protocol.chat.tag_of(b"p", b"m"))
+        let .Some(echo) = core.protocol.chat.read_echo(out) else { return false }
+        let message: Vec<u8> = b"{\"a\":0"
+        message.push_bytes(echo.message)
+        message.push('}')
+        core.json.valid(message)
+    }
+}
+
+test "fuzz: an Interactions stream closes at an error, and its outputs lie in its texts" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let r = core.protocol.interactions.Reducer {}
+        let closed = false
+        for _ in 0..t.pick(20) {
+            let data = event(mut t, INTERACTIONS)
+            match try r.accept(data) {
+                .Ok(_) => { if closed || !sound(r.outputs, r.texts, mut closed) { return false } },
+                .Err(e) => {
+                    if closed != (e == .StreamClosed) { return false }
+                    closed = true
+                },
+            }
+        }
+        true
+    }
+}
+
+struct Warm {
+    messages: core.protocol.messages.Reducer
+    responses: core.protocol.responses.Reducer
+    chat: core.protocol.chat.Reducer
+    interactions: core.protocol.interactions.Reducer
+}
+
+/// Streams tokens of text and of a call's input. A call of Chat Completions grows a list, as its
+/// arguments leave at the end.
+fn stream(mut w: Warm) -> u64 {
+    let outputs: u64 = 0
+    for _ in 0..100 {
+        for i in [2u64, 3, 5] { if (try w.messages.accept(MESSAGES[i])).is_ok() { outputs += w.messages.outputs.len() } }
+        if (try w.responses.accept(RESPONSES[1])).is_ok() { outputs += w.responses.outputs.len() }
+        for i in [0u64, 1] { if (try w.chat.accept(CHAT[i])).is_ok() { outputs += w.chat.outputs.len() } }
+        if (try w.interactions.accept(INTERACTIONS[4])).is_ok() { outputs += w.interactions.outputs.len() }
+    }
+    outputs
+}
+
+@budget(max_heap_allocs: 0)
+fn stream_without_heap(mut w: Warm) -> u64 { stream(mut w) }
+
+test "a warm reducer streams tokens without the heap" {
+    let w = Warm {
+        messages: core.protocol.messages.Reducer {},
+        responses: core.protocol.responses.Reducer {},
+        chat: core.protocol.chat.Reducer.new(4, 1000),
+        interactions: core.protocol.interactions.Reducer {},
+    }
+    w.messages.accept(MESSAGES[0])?
+    w.responses.accept(RESPONSES[0])?
+    w.interactions.accept(INTERACTIONS[3])?
+    assert stream(mut w) == 800
+    assert stream_without_heap(mut w) == 800
+}

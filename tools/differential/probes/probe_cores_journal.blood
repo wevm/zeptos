@@ -1,0 +1,157 @@
+// The journal under a script of events with crashes, the frame of a record, and the digests.
+namespace capi
+
+@export("zeptos_blood_probe_journal")
+pub fn probe_journal(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let width = s.below(4).to_u32() + 1
+    let nests = s.below(4).to_u16()
+    let log: Vec<core.journal.Record> = []
+    let state = core.journal.State.new(width, nests)
+    while s.more() {
+        let kind = s.below(16)
+        let pick = s.int(1)
+        if kind == 15 {
+            // The store holds every acknowledged record, and may hold more.
+            log.truncate(state.stored.to_u64() + pick % (state.made - state.stored + 1).to_u64())
+            if s.below(8) == 0 { width = s.below(4).to_u32() + 1 }
+            if s.below(6) == 0 && !log.is_empty() { damage(mut s, mut log) }
+            match try core.journal.fold(log, width, nests) {
+                .Ok(folded) => { state = folded },
+                .Err(refusal) => {
+                    out.push_bytes("${refusal}")
+                    return Shim.give(reply, out)
+                },
+            }
+            out.push_bytes("crash ")
+            push_journal(mut out, state)
+            continue
+        }
+        let .Some(event) = journal_event(mut state, kind, pick) else { continue }
+        let plan = core.journal.step(mut state, event)
+        if plan is .Append(r) | .Interrupted(r) { log.push(r) }
+        out.push_bytes("${plan} ")
+        push_journal(mut out, state)
+    }
+    Shim.give(reply, out)
+}
+
+/// The event that `kind` and `pick` name, or none when its precondition does not hold.
+fn journal_event(mut s: core.journal.State, kind: u64, pick: u64) -> Option<core.journal.Event> {
+    let runs = s.phase == .Running && s.stage == .Steps
+    match kind {
+        0 | 1 => {
+            let named = kind_of(pick % 4)
+            let input = pick / 4 % 3
+            let joins = pick & 64 != 0
+            // A resumed turn begins the steps of its log again, now and then with a change.
+            if kind == 0 {
+                for r in s.log {
+                    if r.tag == .Intent && r.kind != .Nested && r.step == s.step {
+                        named = r.kind
+                        input = r.input
+                        joins = r.offset > 0
+                    }
+                }
+            }
+            if !s.may_begin(joins) { return .None }
+            s.eager = pick & 128 != 0
+            .Some(.Begin { kind: named, input, joins })
+        },
+        2 => .Some(.Result(acting(s, pick)?)),
+        3 => if s.may_finish() { .Some(.Finish) } else { .None },
+        4 => if runs && s.cut == 0 { .Some(.Skip) } else { .None },
+        5 | 6 => if s.stored < s.made { .Some(.Stored) } else { .None },
+        7 => .Some(.Pump),
+        8 => if s.phase == .Running && s.stage == .Close && s.stored == s.made { .Some(.Ended) } else { .None },
+        9 => {
+            let from = (pick % (s.step.to_u64() + 1)).to_u32()
+            .Some(.Nest { slot: s.may_nest(from)?, step: from })
+        },
+        10 | 11 => {
+            if s.cut > 0 || s.phase != .Running || s.nests.is_empty() { return .None }
+            let at = pick % s.nests.len()
+            let n = s.nests[at]
+            if kind == 11 { return if n.phase == .Done { .None } else { .Some(.NestCancel(at.to_u16())) } }
+            if n.phase == .Act && n.barrier <= s.stored { .Some(.NestResult(at.to_u16())) } else { .None }
+        },
+        12 => .Some(.Recover),
+        13 => if s.phase == .Running { .Some(.Cancel) } else { .None },
+        _ => {
+            let k = acting(s, pick / 2)?
+            if !s.slots[(k - s.batch).to_u64()].kind.is_call() { return .None }
+            .Some(.Yield { step: k, quiet: pick & 1 == 1 })
+        },
+    }
+}
+
+/// The step at `pick` of the open batch when it acts and its barrier is stored.
+fn acting(s: core.journal.State, pick: u64) -> Option<u32> {
+    if s.phase != .Running || s.stage != .Steps || s.slots.is_empty() { return .None }
+    let at = pick % s.slots.len()
+    if s.slots[at].phase != .Act || s.slots[at].barrier > s.stored { .None } else { .Some(s.batch + at.to_u32()) }
+}
+
+fn kind_of(n: u64) -> core.journal.Kind {
+    match n {
+        0 => .Model,
+        1 => .External,
+        2 => .Safe,
+        3 => .Compact,
+        _ => .Nested,
+    }
+}
+
+fn type_of(n: u64) -> core.journal.Type {
+    match n {
+        0 => .Intent,
+        1 => .Result,
+        2 => .Interrupted,
+        3 => .Finished,
+        _ => .Cancelling,
+    }
+}
+
+/// Changes one field of one record.
+fn damage(mut s: Script, mut log: Vec<core.journal.Record>) {
+    let at = s.int(1) % log.len()
+    let field = s.below(5)
+    let value = s.below(5)
+    match field {
+        0 => { log[at].tag = type_of(value) },
+        1 => { log[at].kind = kind_of(value) },
+        2 => { log[at].offset = value.to_u16() },
+        3 => { log[at].step = value.to_u32() },
+        _ => { log[at].input = value },
+    }
+}
+
+fn push_journal(mut out: Vec<u8>, s: core.journal.State) {
+    out.push_bytes("${s.phase}${s.stage} ${s.step} ${s.batch} ${s.made} ${s.stored} ${s.nested} ${s.cut} ")
+    out.push_bytes("${s.replied}${s.cancelling}${s.slots}${s.nests}")
+    out.push_bytes(" ${s.may_begin(false)} ${s.may_begin(true)} ${s.may_finish()}\n")
+}
+
+@export("zeptos_blood_probe_record")
+pub fn probe_record(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let record = core.journal.read(s.text())
+    out.push_bytes("${record}")
+    if record is .Some(r) {
+        let frame: Vec<u8> = Vec.filled(core.journal.FRAME_BYTES, 0)
+        r.write(mut frame)
+        out.push_bytes(frame)
+    }
+    let joined = core.journal.Conversation.new()
+    let parts: Vec<u8> = []
+    while s.more() {
+        let part = s.text()
+        joined.push(part)
+        parts.push_bytes(part)
+        out.push_bytes(" ${joined.digest()}")
+    }
+    out.push_bytes(" ${core.journal.digest([parts])}")
+    Shim.give(reply, out)
+}

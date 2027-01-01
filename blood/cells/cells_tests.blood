@@ -1,0 +1,109 @@
+namespace cells
+
+// The expected texts are recorded outputs of Codex CLI's harness, as the tests of src/core/codemode.zig
+// hold them, kept apart from the code that writes them.
+
+fn shown(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Starts a cell of the codex harness, and returns its first operation.
+fn started(mut c: Cells, mut next: u64) -> u64 {
+    let acts: Vec<Act> = []
+    c.call(mut acts, mut next, 0, "exec", "call", "\"text(1)\"", 1_000)
+    next - 2
+}
+
+/// The output that call `call` received in `acts`.
+fn result_of(acts: [Act], call: u16) -> str {
+    for act in acts { if act is .Result { call: to, out, .. } && to == call { return shown(out) } }
+    "none"
+}
+
+fn answered(mut c: Cells, mut next: u64, op: u64, status: u32, bytes: [u8]) -> Vec<Act> {
+    let acts: Vec<Act> = []
+    assert c.answer(mut acts, mut next, op, status, bytes)
+    acts
+}
+
+test "a cell prints, calls a tool, yields while it runs, and ends for a wait" {
+    let c = Cells {}
+    let next: u64 = 1
+    let op = started(mut c, mut next)
+    let asks = b"{\"calls\":[{\"id\":1,\"tool\":\"exec_command\",\"input\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}],\"now\":1200}"
+    let acts = answered(mut c, mut next, op, 0, asks)
+    assert acts.len() == 1 && acts[0] is .Tool { op: 3, slot: 0, payload, .. } && shown(payload) == "{\"id\":\"call/code-1\",\"name\":\"exec_command\",\"input\":{\"cmd\":\"ls\"}}"
+    let yields = answered(mut c, mut next, op + 1, 0, "2000")
+    assert result_of(yields, 0) == r#"[{"type":"input_text","text":"Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n"},{"type":"input_text","text":"The script printed nothing since the last yield.\nNested calls still running:\n- exec_command, running for 0.8 s"}]"#
+    let settles = answered(mut c, mut next, 3, 0, b"Chunk ID: a21020\nWall time: 1.2500 seconds\nProcess exited with code 17\nOriginal token count: 1\nOutput:\nhi\n")
+    assert settles.len() == 2 && settles[1] is .Cell { op: 4, payload } && shown(payload) == r#"{"id":"call","call":1,"value":{"chunk_id":"a21020","wall_time_seconds":1.2500,"exit_code":17,"original_token_count":1,"output":"hi\n"},"failed":false,"slot":"0"}"#
+    assert answered(mut c, mut next, 4, 1, "{\"output\":[{\"text\":\"a\"},{\"text\":\"b\"}]}").is_empty()
+    let ends: Vec<Act> = []
+    c.call(mut ends, mut next, 1, "wait", "w", "{\"cell_id\":\"1\"}", 3_000)
+    assert result_of(ends, 1) == r#"[{"type":"input_text","text":"Script completed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"a\nb"}]"#
+    let gone: Vec<Act> = []
+    c.call(mut gone, mut next, 2, "wait", "w", "{\"cell_id\":9}", 3_000)
+    assert result_of(gone, 2) == r#""Script failed\nWall time 0.0 seconds\nOutput:\nexec cell 9 not found""#
+}
+
+fn asked(id: u32, tool: str) -> str { "{\"id\":$id,\"tool\":\"$tool\",\"input\":\"{}\"}" }
+
+test "calls that a script left running count by name when it fails" {
+    let c = Cells {}
+    let next: u64 = 1
+    let op = started(mut c, mut next)
+    let asks = "{\"calls\":[${asked(1, "exec_command")},${asked(2, "apply_patch")},${asked(3, "exec_command")}]}"
+    assert answered(mut c, mut next, op, 0, asks).len() == 3
+    let acts = answered(mut c, mut next, 5, 0, "Success.")
+    assert result_of(acts, 0) == "none"
+    let resolve = next - 1
+    let ends = answered(mut c, mut next, resolve, 2, "{\"error\":\"Error: boom\"}")
+    assert result_of(ends, 0).ends_with(r#"{"type":"input_text","text":"Script error:\nError: boom\n\nNested calls that had not returned when the script failed were abandoned: 1 apply_patch, 1 exec_command. Whether each took effect is unknown. A rejected call fails the script once it is awaited, Promise.all included, so use Promise.allSettled or a try/catch around each call to let the others finish."}]"#)
+    assert c.state.slots[0].id == 0
+}
+
+test "a tail of a long output starts at a character" {
+    let long: Vec<u8> = b"a"
+    long.push_bytes("é")
+    for _ in 0..TAIL_BYTES - 1 { long.push('x') }
+    let out: Vec<u8> = []
+    push_tail(mut out, long)
+    assert out.len() == TAIL_BYTES - 1 + 4 && out[..5] == b"\xE2\x80\xA6\nx"
+}
+
+test "a text past the cap is dropped and counted" {
+    let o = Observation {}
+    let big: Vec<u8> = []
+    for _ in 0..MAX_OUTPUT_BYTES - 1 { big.push('x') }
+    o.push_text(big)
+    o.push_text("y")
+    let out = o.finish(.Completed, 0, [])
+    assert shown(out).ends_with("x\"},{\"type\":\"input_text\",\"text\":\"Output truncated: the script printed 2 more bytes past the 1024 KiB cap.\"}]")
+}
+
+/// Pieces of what a host answers.
+const PIECES: [str; 34] = [
+    "{\"wall_us\":12345,\"result\":{", "}}", "{", "}", "[", "]", ",", "\"content\":[", "\"structuredContent\":", "\"isError\":true", "null", "-1.50e2",
+    "{\"type\":\"text\",\"text\":\"a \\u0001\"}", "{\"type\":\"image\",\"data\":\"iVBO\",\"mimeType\":\"image/png\"}", "{\"type\":\"resource\",\"resource\":{\"uri\":\"u\"}}",
+    "{\"type\":3}", "\"cell_id\":", "\"terminate\":", "true", "\"7\"", "10.0", "\"yield_time_ms\":", "\"calls\":[", "\"id\":1", "\"tool\":\"Read\"", "\"input\":\"{}\"",
+    "\"timer\":true", "\"output\":[", "{\"text\":\"x\"}", "{\"image_url\":\"data:,\"}", "\"stores\":[", "{\"key\":\"k\",\"value\":\"1\"}", "\"yield\":true", "\n",
+]
+
+test "fuzz: no answer of a host stops the loop, and each result is JSON" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let c = Cells { claude: t.pick(2) == 0, host_names: [b"Read"], host_servers: [b"s"], harness_tools: false, snapshots: t.pick(2) == 0 }
+        let next: u64 = 1
+        let acts: Vec<Act> = []
+        c.call(mut acts, mut next, 0, "exec", "c", "\"x\"", 0)
+        if c.claude { c.call(mut acts, mut next, 1, "exec", "c", "{\"code\":\"x\"}", 0) }
+        for call in 2..9u64 {
+            let text: Vec<u8> = []
+            for _ in 0..t.pick(12) { text.push_bytes(PIECES[t.pick(34)]) }
+            let op = 1 + t.pick(next)
+            let _ = c.answer(mut acts, mut next, op, t.pick(3).to_u32(), text)
+            c.call(mut acts, mut next, call.to_u16(), "wait", "w", text, 0)
+        }
+        c.end(mut acts, mut next)
+        let fine = true
+        for act in acts { if act is .Result { out, .. } && !core.json.valid(out) { fine = false } }
+        fine && !c.state.slots.any({ slot => slot.id != 0 })
+    }
+}

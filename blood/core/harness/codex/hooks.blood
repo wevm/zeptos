@@ -1,0 +1,66 @@
+// The texts of hooks as Codex CLI 0.178.0 sends them, recorded with a hook on each event: each context is
+// a developer message of its own, and a stop's reason is a user message in a `hook_prompt` element. Codex
+// names the hook's file in `hook_run_id`. A host's callback has none, so the id here is `stop`. The
+// contexts of a round follow its results, where Codex records them before the output they are about.
+namespace core.harness.codex
+
+/// The start of a stop's text, escaped, which a restart and a summary read back.
+pub const STOP_MARKER: str = r#"<hook_prompt hook_run_id=\"stop\">"#
+
+/// Appends the reason of a Stop hook's block, escaped. Codex's XML writer leaves quotes as they are.
+pub fn push_stop(mut out: Vec<u8>, reason: [u8]) {
+    out.push_bytes(STOP_MARKER)
+    let from: u64 = 0
+    for i in 0..reason.len() {
+        let entity = match reason[i] {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            _ => { continue },
+        }
+        core.json.push_escaped(mut out, reason[from..i])
+        out.push_bytes(entity)
+        from = i + 1
+    }
+    core.json.push_escaped(mut out, reason[from..])
+    out.push_bytes("</hook_prompt>")
+}
+
+/// Appends the result of a call to `tool` that a PreToolUse hook denied, as text, without the reason's
+/// last full stops (`core/src/hook_runtime.rs`).
+pub fn push_denied(mut out: Vec<u8>, tool: [u8], reason: [u8]) {
+    let to = reason.len()
+    while to > 0 && reason[to - 1] == '.' { to -= 1 }
+    if tool == b"exec_command" || tool == b"apply_patch" {
+        out.push_bytes("Command blocked by PreToolUse hook: ")
+        out.push_bytes(reason[..to])
+        return
+    }
+    out.push_bytes("Tool call blocked by PreToolUse hook: ")
+    out.push_bytes(reason[..to])
+    out.push_bytes(". Tool: ")
+    out.push_bytes(tool)
+}
+
+/// Appends each hook text of `list` as a message, comma-joined: a user message for a stop's reason and a
+/// developer message for a context. The first is item `first` of the history segment `segment`.
+pub fn push_hook_messages(mut out: Vec<u8>, session_id: [u8], segment: u64, first: u64, stop: bool, list: [u8]) {
+    let ids = Ids { segment, next: first }
+    for part in core.harness.hooks.parts_of(list) {
+        if ids.next > first { out.push(',') }
+        push_message(mut out, session_id, mut ids, if stop { .User } else { .Developer }, part)
+    }
+}
+
+/// Appends the id of a call's output, a string: `prefix` is `fco_` for a function and `ctco_` for a custom
+/// tool.
+pub fn push_output_id(mut out: Vec<u8>, prefix: [u8], session_id: [u8], segment: u64, n: u64) {
+    out.push('"')
+    out.push_bytes(prefix)
+    core.json.push_escaped(mut out, session_id)
+    out.push('-')
+    core.json.push_uint(mut out, segment)
+    out.push('-')
+    core.json.push_uint(mut out, n)
+    out.push('"')
+}

@@ -1,0 +1,584 @@
+// The model of specs/011-hands/tla/Hands.tla, and the shipped ledger on each of its edges. Calls of one or
+// two sessions go to one hand, which may restart as a new runtime and lose what it held. The connection may
+// drop with the frames in flight, and a request may pass its deadline. Each of those takes one environment
+// event, of which a run has two.
+//
+// The model states the brain's side by itself. `Brain` below runs the same world on `step` and `act` of
+// hands.blood, and `conform` requires both to agree after each edge. Each planted bug is the one that its
+// law names in specs/011-hands/README.md.
+namespace core.hands
+
+const MAX_EVENTS: u8 = 2
+/// Each environment event ends at most one connection, and the first needs none.
+const MAX_CONNECTIONS: u8 = 5
+
+@derive(Copy, Eq, Hash, Show)
+enum Bug { None, LeakKey, ResendUnknown, CrossReplies, SkipRecord, AckBeforeStore, ForgetPending, MangleRuntime }
+
+/// A reply names the call that it answers and the runtime that ran it, so a reply under a wrong call shows.
+@derive(Copy, Eq, Hash, Show)
+enum Value { None, NotReceived, Ran { call: u8, runtime: u8 } }
+
+@derive(Copy, Eq, Hash, Show)
+enum Row { None, Request, Reply }
+
+@derive(Copy, Eq, Hash, Show)
+enum Step { New, Admitted, Recorded, Sent, Replied, Stored, Acked, Unknown, Done }
+
+@derive(Copy, Eq, Hash, Show)
+enum End { None, Value, NotDispatched, Unknown }
+
+/// One call: the brain's phase and rows, what the hand did, and the frames in flight.
+@derive(Copy, Eq, Hash, Show)
+struct Side {
+    step: Step = .New
+    row: Row = .None
+    row_runtime: u8 = 0
+    row_value: Value = .None
+    /// The call whose reply the row stores.
+    row_from: u8 = 0
+    end: End = .None
+    end_value: Value = .None
+    /// The connection that the request was recorded or resumed on.
+    conn: u8 = 0
+    got: Value = .None
+    /// The hand runs the call, or keeps its reply.
+    runs: bool = false
+    kept: Value = .None
+    run_count: u8 = 0
+    run_runtime: u8 = 0
+    /// Frames to the hand, and the replies to the brain: bit 0 for `NotReceived`, and bit `1 + r` for the
+    /// value of runtime `r`.
+    request: bool = false
+    /// A request frame carries the brain's credential.
+    leaks: bool = false
+    ack: bool = false
+    resume: bool = false
+    replies: u8 = 0
+    /// The hand restarted before the outcome, or the deadline passed.
+    exposed: bool = false
+    late: bool = false
+    /// The hand sent the reply again on `resume`.
+    resumed: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+struct World {
+    calls: [Side; 2] = [Side {}; 2]
+    conn: u8 = 0
+    up: bool = false
+    runtime: u8 = 0
+    /// Every request reached the hand after its row, and the hand saw an ack before the reply's row.
+    folded: bool = true
+    ack_early: bool = false
+    events: u8 = 0
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Act {
+    Admit { call: u8 }
+    Record { call: u8 }
+    Send { call: u8 }
+    Recover { call: u8 }
+    /// The brain reads the reply that `bit` names.
+    Receive { call: u8, bit: u8 }
+    Store { call: u8 }
+    Ack { call: u8 }
+    Commit { call: u8 }
+    HandRequest { call: u8 }
+    HandAck { call: u8 }
+    HandResume { call: u8 }
+    Finish { call: u8 }
+    Connect
+    Drop
+    Restart
+    Deadline { call: u8 }
+    /// Each call has its outcome.
+    Idle
+}
+
+impl verify.Named<Act> for Ledger {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Admit(_) => "Admit",
+            .Record(_) => "Record",
+            .Send(_) => "Send",
+            .Recover(_) => "Recover",
+            .Receive { .. } => "Receive",
+            .Store(_) => "Store",
+            .Ack(_) => "Ack",
+            .Commit(_) => "Commit",
+            .HandRequest(_) => "HandRequest",
+            .HandAck(_) => "HandAck",
+            .HandResume(_) => "HandResume",
+            .Finish(_) => "Finish",
+            .Connect => "Connect",
+            .Drop => "Drop",
+            .Restart => "Restart",
+            .Deadline(_) => "Deadline",
+            .Idle => "Idle",
+        }
+    }
+}
+
+fn bit_of(v: Value) -> u8 {
+    match v {
+        .None => 0,
+        .NotReceived => 1,
+        .Ran { runtime, .. } => 2 << runtime,
+    }
+}
+
+fn value_of(call: u8, bit: u8) -> Value {
+    if bit == 0 { .NotReceived } else { .Ran { call, runtime: bit - 1 } }
+}
+
+fn World.is_settled(w: World) -> bool { w.calls[0].end != .None && w.calls[1].end != .None }
+
+/// Loses the frames in flight.
+fn World.lose_frames(mut w: World) {
+    for i in 0..2u64 {
+        w.calls[i].request = false
+        w.calls[i].leaks = false
+        w.calls[i].ack = false
+        w.calls[i].resume = false
+        w.calls[i].replies = 0
+    }
+}
+
+/// The steps of the hand and of the environment, which the model and the ledger's world share. None when the
+/// step is not possible now.
+fn World.move_outside(w: World, a: Act) -> Option<World> {
+    let n = w
+    match a {
+        .HandRequest(call) => {
+            let c = w.calls[call.to_u64()]
+            if !c.request || !w.up { return .None }
+            n.folded = w.folded && c.row != .None
+            c.request = false
+            c.leaks = false
+            if c.kept != .None {
+                c.replies |= bit_of(c.kept)
+            } else if !c.runs {
+                c.runs = true
+                c.run_count += 1
+                c.run_runtime = w.runtime
+            }
+            n.calls[call.to_u64()] = c
+        },
+        .HandAck(call) => {
+            let c = w.calls[call.to_u64()]
+            if !c.ack || !w.up { return .None }
+            n.ack_early = w.ack_early || c.row != .Reply
+            c.ack = false
+            c.kept = .None
+            n.calls[call.to_u64()] = c
+        },
+        .HandResume(call) => {
+            let c = w.calls[call.to_u64()]
+            if !c.resume || !w.up { return .None }
+            c.resume = false
+            if c.kept != .None {
+                c.replies |= bit_of(c.kept)
+                c.resumed = true
+            } else if !c.runs {
+                c.replies |= 1
+            }
+            n.calls[call.to_u64()] = c
+        },
+        .Finish(call) => {
+            let c = w.calls[call.to_u64()]
+            if !c.runs || !w.up { return .None }
+            c.runs = false
+            c.kept = .Ran { call, runtime: w.runtime }
+            c.replies |= bit_of(c.kept)
+            n.calls[call.to_u64()] = c
+        },
+        .Connect => {
+            if w.up || w.conn >= MAX_CONNECTIONS { return .None }
+            n.up = true
+            n.conn += 1
+            n.lose_frames()
+        },
+        .Drop => {
+            if w.events >= MAX_EVENTS || !w.up { return .None }
+            n.events += 1
+            n.up = false
+            n.lose_frames()
+        },
+        .Restart => {
+            if w.events >= MAX_EVENTS || w.runtime >= MAX_EVENTS { return .None }
+            n.events += 1
+            n.runtime += 1
+            n.up = false
+            n.lose_frames()
+            for i in 0..2u64 {
+                n.calls[i].runs = false
+                n.calls[i].kept = .None
+                n.calls[i].exposed = w.calls[i].exposed || w.calls[i].end == .None
+            }
+        },
+        .Idle => { if !w.is_settled() { return .None } },
+        _ => { return .None },
+    }
+    .Some(n)
+}
+
+@derive(Copy)
+struct Ledger {
+    bug: Bug = .None
+    /// The two calls belong to two sessions, and else to one.
+    routed: bool = false
+}
+
+/// The call whose row takes the reply of `call`.
+fn Ledger.store_at(m: Ledger, call: u8) -> u64 {
+    let crossed = if m.routed { m.bug == .MangleRuntime } else { m.bug == .CrossReplies }
+    if crossed { 1 - call.to_u64() } else { call.to_u64() }
+}
+
+fn Ledger.next(m: Ledger, w: World, a: Act) -> Option<World> {
+    let n = w
+    match a {
+        .Admit(call) => {
+            if w.calls[call.to_u64()].step != .New { return .None }
+            n.calls[call.to_u64()].step = .Admitted
+        },
+        .Record(call) => {
+            let c = w.calls[call.to_u64()]
+            if c.step != .Admitted || !w.up { return .None }
+            if m.bug == .SkipRecord {
+                c.request = true
+                c.step = .Sent
+            } else {
+                c.row = .Request
+                c.row_runtime = w.runtime
+                c.step = .Recorded
+            }
+            c.conn = w.conn
+            n.calls[call.to_u64()] = c
+        },
+        .Send(call) => {
+            let c = w.calls[call.to_u64()]
+            if c.step != .Recorded || !w.up || c.conn != w.conn { return .None }
+            c.request = true
+            c.leaks = m.bug == .LeakKey
+            c.step = .Sent
+            n.calls[call.to_u64()] = c
+        },
+        .Recover(call) => {
+            let c = w.calls[call.to_u64()]
+            if m.bug == .ForgetPending || c.step != .Recorded && c.step != .Sent || !w.up || c.conn == w.conn { return .None }
+            c.conn = w.conn
+            if c.row_runtime == w.runtime {
+                c.resume = true
+                c.step = .Sent
+            } else if m.bug == .ResendUnknown {
+                c.request = true
+                c.row_runtime = w.runtime
+                c.step = .Sent
+            } else {
+                c.step = .Unknown
+            }
+            n.calls[call.to_u64()] = c
+        },
+        .Receive { call, bit } => {
+            let c = w.calls[call.to_u64()]
+            if c.step != .Sent || !w.up || c.replies >> bit & 1 == 0 { return .None }
+            c.got = value_of(call, bit)
+            c.replies &= ~(1u8 << bit)
+            if m.bug == .AckBeforeStore { c.ack = true }
+            c.step = .Replied
+            n.calls[call.to_u64()] = c
+        },
+        .Store(call) => {
+            let c = w.calls[call.to_u64()]
+            if c.step != .Replied { return .None }
+            let at = m.store_at(call)
+            n.calls[at].row = .Reply
+            n.calls[at].row_value = c.got
+            n.calls[at].row_from = call
+            n.calls[call.to_u64()].step = if m.bug == .AckBeforeStore { .Acked } else { .Stored }
+        },
+        .Ack(call) => {
+            if w.calls[call.to_u64()].step != .Stored || !w.up { return .None }
+            n.calls[call.to_u64()].ack = true
+            n.calls[call.to_u64()].step = .Acked
+        },
+        .Commit(call) => {
+            let c = w.calls[call.to_u64()]
+            if c.step != .Acked && c.step != .Unknown { return .None }
+            // A bug that stored the reply under another row leaves this one without a value.
+            if c.step == .Unknown || c.row != .Reply && c.row_value != .NotReceived {
+                c.end = .Unknown
+            } else if c.row_value == .NotReceived {
+                c.end = .NotDispatched
+            } else {
+                c.end = .Value
+                c.end_value = c.row_value
+            }
+            c.step = .Done
+            n.calls[call.to_u64()] = c
+        },
+        .Deadline(call) => {
+            if w.events >= MAX_EVENTS || w.calls[call.to_u64()].step != .Sent { return .None }
+            n.events += 1
+            n.calls[call.to_u64()].step = .Unknown
+            n.calls[call.to_u64()].late = true
+        },
+        _ => { return w.move_outside(a) },
+    }
+    .Some(n)
+}
+
+impl verify.Model<World, Act> for Ledger {
+    fn init(_m: Self, mut out: Vec<World>) {
+        let w = World {}
+        w.calls[1].row_from = 1
+        out.push(w)
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let some: Vec<Act> = [.Connect, .Drop, .Restart, .Idle]
+        for call in 0..2u8 {
+            let own: Vec<Act> = [
+                .Admit(call), .Record(call), .Send(call), .Recover(call), .Store(call), .Ack(call), .Commit(call),
+                .HandRequest(call), .HandAck(call), .HandResume(call), .Finish(call), .Deadline(call),
+            ]
+            some.append_copy(own)
+            for bit in 0..4u8 { some.push(.Receive { call, bit }) }
+        }
+        for a in some { if m.next(w, a).is_some() { out.push(a) } }
+    }
+
+    fn step(m: Self, w: World, a: Act) -> Option<World> { m.next(w, a) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        for i in 0..2u64 {
+            let c = w.calls[i]
+            let other = c.row_from.to_u64() != i
+            let honest = match c.end {
+                .None => true,
+                .Value => c.run_count == 1 && c.end_value == .Ran { call: i.to_u8(), runtime: c.run_runtime },
+                .NotDispatched => c.run_count == 0,
+                .Unknown => c.exposed || c.late,
+            }
+            if c.leaks { broken.push(law("H1")) }
+            if c.run_count > 1 { broken.push(law("H2")) }
+            if !honest { broken.push(law("H3")) }
+            if m.routed && c.row == .Reply && other { broken.push(law("H9")) }
+        }
+        if !w.folded { broken.push(law("H4")) }
+        if w.ack_early { broken.push(law("H5")) }
+    }
+}
+
+fn law(name: str) -> verify.FailureId { verify.FailureId.invariant(name, .Custom("law")) }
+
+/// H6: every call ends. The brain, the hand and the reconnect take each step that they can.
+@derive(Copy, Eq)
+enum Goal { Settled }
+
+@derive(Copy, Eq)
+enum Fair { First, Second, Connect, Hand }
+
+impl verify.Temporal<World, Act, Goal, Fair> for Ledger {
+    fn holds(_m: Self, _p: Goal, w: World) -> bool { w.is_settled() }
+
+    fn law(_m: Self, a: Act) -> Option<Fair> {
+        match a {
+            .Admit(call) | .Record(call) | .Send(call) | .Recover(call) | .Receive { call, .. } | .Store(call) | .Ack(call) | .Commit(call) => .Some(if call == 0 { .First } else { .Second }),
+            .HandRequest(_) | .HandAck(_) | .HandResume(_) | .Finish(_) => .Some(.Hand),
+            .Connect => .Some(.Connect),
+            .Drop | .Restart | .Deadline(_) | .Idle => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, f: Fair) -> u8 {
+        match f {
+            .First => 0,
+            .Second => 1,
+            .Connect => 2,
+            .Hand => 3,
+        }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Goal>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(.Eventually(.Settled))
+        for f in [Fair.First, Fair.Second, Fair.Connect, Fair.Hand] { fair.push(.Weak(f)) }
+    }
+}
+
+/// The shipped ledger, with the host's rows and the world around it.
+struct Brain {
+    ledger: State
+    world: World
+}
+
+fn start() -> World {
+    let w = World {}
+    w.calls[1].row_from = 1
+    w
+}
+
+/// Reports an event that asks for nothing at once.
+fn Brain.tell(mut b: Brain, event: Event) { assert step(mut b.ledger, event) == .None }
+
+/// Requires that the ledger's next move for `call` is `wanted`.
+fn Brain.expect(mut b: Brain, call: u8, wanted: Plan) fails { verify.Refused } { if act(mut b.ledger, call.to_u32()) != wanted { fail verify.Refused {} } }
+
+impl verify.Sut<World, Act> for Brain {
+    fn reset(mut b: Self) {
+        b.ledger = State { calls: [Call {}, Call {}] }
+        b.world = start()
+    }
+
+    fn apply(mut b: Self, a: Act) fails { verify.Refused } {
+        match a {
+            .Admit(call) => { b.tell(.Admit(call.to_u32())) },
+            .Record(call) => {
+                let at = call.to_u64()
+                b.expect(call, .Record { call: call.to_u32(), runtime: b.world.runtime.to_u64() })?
+                // H4: nothing goes out until the host reports the row.
+                b.expect(call, .None)?
+                b.world.calls[at].row = .Request
+                b.world.calls[at].row_runtime = b.world.runtime
+                b.tell(.Recorded(call.to_u32()))
+            },
+            .Send(call) => {
+                b.expect(call, .Send(call.to_u32()))?
+                b.world.calls[call.to_u64()].request = true
+            },
+            .Recover(call) => {
+                let resumes = b.world.calls[call.to_u64()].row_runtime == b.world.runtime
+                b.expect(call, if resumes { .Resume(call.to_u32()) } else { .None })?
+                b.world.calls[call.to_u64()].resume = resumes
+            },
+            .Receive { call, bit } => {
+                let at = call.to_u64()
+                let value = value_of(call, bit)
+                let reply: Reply = if value == .NotReceived { .NotReceived } else { .Value }
+                let plan = step(mut b.ledger, .Reply { id: request_id(call.to_u32()), reply })
+                if plan != (Plan.Store { call: call.to_u32(), reply }) { fail verify.Refused {} }
+                b.world.calls[at].got = value
+                b.world.calls[at].replies &= ~(1u8 << bit)
+            },
+            .Store(call) => {
+                let at = call.to_u64()
+                // H5: the same for the ack.
+                b.expect(call, .None)?
+                b.world.calls[at].row = .Reply
+                b.world.calls[at].row_value = b.world.calls[at].got
+                b.tell(.Stored(call.to_u32()))
+            },
+            .Ack(call) => {
+                b.expect(call, .Ack(call.to_u32()))?
+                b.world.calls[call.to_u64()].ack = true
+            },
+            .Commit(call) => {
+                let .Commit { call: named, outcome } = act(mut b.ledger, call.to_u32()) else { fail verify.Refused {} }
+                let at = named.to_u64()
+                match outcome {
+                    .Unknown => { b.world.calls[at].end = .Unknown },
+                    .NotDispatched => { b.world.calls[at].end = .NotDispatched },
+                    .Value => {
+                        b.world.calls[at].end = .Value
+                        b.world.calls[at].end_value = b.world.calls[at].row_value
+                    },
+                }
+            },
+            .Deadline(call) => {
+                b.world.events += 1
+                b.world.calls[call.to_u64()].late = true
+                b.tell(.Deadline(call.to_u32()))
+            },
+            _ => {
+                let .Some(next) = b.world.move_outside(a) else { fail verify.Refused {} }
+                b.world = next
+                match a {
+                    .Connect => { b.tell(.Connected(next.runtime.to_u64())) },
+                    .Drop | .Restart => { b.tell(.Dropped) },
+                    _ => {},
+                }
+            },
+        }
+    }
+
+    fn observe(b: Self) -> World {
+        let w = b.world
+        w.conn = b.ledger.conn.to_u8()
+        w.up = b.ledger.up
+        for i in 0..2u64 {
+            let c = b.ledger.calls[i]
+            w.calls[i].conn = c.conn.to_u8()
+            w.calls[i].row_runtime = c.runtime.to_u8()
+            w.calls[i].step = match c.phase {
+                .New => .New,
+                .Admitted | .Recording => .Admitted,
+                .Recorded => .Recorded,
+                .Sent => .Sent,
+                .Replied => .Replied,
+                .Stored => .Stored,
+                .Acked => .Acked,
+                .Unknown => .Unknown,
+                .Done => .Done,
+            }
+        }
+        w
+    }
+}
+
+const LEDGER: verify.ExploreOptions = verify.ExploreOptions { name: "hands", deadlock: true }
+
+/// The states that TLC finds for Hands.tla at each of these bounds.
+const STATES: u64 = 33_994
+
+fn prove(m: Ledger) needs { std.test.Asserts } {
+    let spec = verify.spec<Ledger, World, Act>(m)
+    let found = spec.try_explore(LEDGER)
+    if found.verdict is .Proved { stats: .Graph { states, .. } } { assert states == STATES } else { assert false }
+    spec.liveness(found.space, .{ name: "hands" })
+    let brain = Brain { ledger: State { calls: [Call {}, Call {}] }, world: start() }
+    spec.conform(found.space, mut brain, .{ name: "hands" })
+}
+
+test "the ledger keeps H1 to H6 for two calls of one session" { prove(Ledger {}) }
+
+test "the ledger keeps H9 for a call of each of two sessions" { prove(Ledger { routed: true }) }
+
+test "the model reaches a resumed reply, a call that never ran and an unknown outcome" {
+    let found = verify.spec<Ledger, World, Act>(Ledger {}).try_explore(LEDGER)
+    let resumed = false
+    let skipped = false
+    let unknown = false
+    for i in 0..found.space.states_len() {
+        if found.space.get_cloned(i) is .Some(w) {
+            for c in w.calls {
+                resumed = resumed || c.end == .Value && c.resumed
+                skipped = skipped || c.end == .NotDispatched
+                unknown = unknown || c.end == .Unknown
+            }
+        }
+    }
+    assert resumed
+    assert skipped
+    assert unknown
+}
+
+fn verdict(bug: Bug, routed: bool) -> verify.Proof<Act> { verify.spec<Ledger, World, Act>(Ledger { bug, routed }).try_explore(LEDGER).verdict }
+
+fn breaks_law(name: str, bug: Bug, routed: bool, law: str) -> verify.BreakVerdict { verify.breaks(name, verdict(bug, routed), op: .Some(law.clone()), kind: .Some(.Custom("law"))) }
+
+test "each law catches its planted bug" {
+    let pending = verify.spec<Ledger, World, Act>(Ledger { bug: .ForgetPending })
+    let space = pending.try_explore(.{ name: "hands", deadlock: false }).space
+    verify.assert_all_break([
+        breaks_law("leak_key", .LeakKey, false, "H1"),
+        breaks_law("resend_unknown", .ResendUnknown, false, "H2"),
+        breaks_law("cross_replies", .CrossReplies, false, "H3"),
+        breaks_law("skip_record", .SkipRecord, false, "H4"),
+        breaks_law("ack_before_store", .AckBeforeStore, false, "H5"),
+        verify.breaks("forget_pending", pending.try_liveness(space, .{ name: "hands" }), kind: .Some(.Liveness)),
+        breaks_law("mangle_runtime", .MangleRuntime, true, "H9"),
+    ])
+}

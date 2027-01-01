@@ -1,0 +1,184 @@
+// A JSON number as an exact decimal, so a price rounds to the micro-dollar and compares with a limit
+// exactly. Ports `Decimal` of src/hand/pricing.zig at 1ae7751b.
+namespace hand
+
+/// The digits that a mantissa keeps. Past them, a digit only shifts the exponent.
+const MAX_DIGITS: u64 = 19
+/// The largest exponent that a number may write, either way.
+const MAX_EXPONENT: u64 = 400
+
+/// `mant` times ten to `exp`. A mantissa that is not 0 does not end in a zero.
+@derive(Copy, Eq, Show)
+pub struct Decimal {
+    pub negative: bool = false
+    pub mant: u64 = 0
+    pub exp: i64 = 0
+}
+
+/// The value of a JSON value's text, or none for one that is no number or whose exponent is out of range.
+pub fn Decimal.parse(text: [u8]) -> Option<Decimal> {
+    let d = Decimal {}
+    let at: u64 = 0
+    if text.starts_with(b"-") {
+        d.negative = true
+        at = 1
+    }
+    let digits: u64 = 0
+    let point = false
+    let any = false
+    while at < text.len() {
+        let c = text[at]
+        if c == '.' && !point {
+            point = true
+            at += 1
+            continue
+        }
+        if !core.json.is_digit(c) { break }
+        any = true
+        at += 1
+        if d.mant == 0 && c == '0' {
+            if point { d.exp -= 1 }
+            continue
+        }
+        if digits == MAX_DIGITS {
+            if !point { d.exp += 1 }
+            continue
+        }
+        d.mant = d.mant * 10 + (c - '0').to_u64()
+        digits += 1
+        if point { d.exp -= 1 }
+    }
+    if !any { return .None }
+    if at < text.len() {
+        if text[at] != 'e' && text[at] != 'E' { return .None }
+        d.exp += read_exponent(text[at + 1..])?
+    }
+    while d.mant != 0 && d.mant % 10 == 0 {
+        d.mant /= 10
+        d.exp += 1
+    }
+    .Some(d)
+}
+
+fn read_exponent(text: [u8]) -> Option<i64> {
+    let signed = text.starts_with(b"+") || text.starts_with(b"-")
+    let digits = if signed { text[1..] } else { text }
+    let size = core.json.plain_uint(digits, MAX_EXPONENT)?.to_i64()
+    .Some(if text.starts_with(b"-") { -size } else { size })
+}
+
+/// `v` times ten to `power`, at most the largest u64.
+fn scaled(v: u64, power: i64) -> u64 {
+    if v == 0 { return 0 }
+    let out = v
+    for _ in 0..power {
+        if out > std.u64.MAX / 10 { return std.u64.MAX }
+        out *= 10
+    }
+    out
+}
+
+/// The size in micro-dollars, rounded half away from zero, at most the largest u64.
+pub fn Decimal.micro(d: Decimal) -> u64 {
+    let shift = d.exp + 6
+    if shift >= 0 { return scaled(d.mant, shift) }
+    // A mantissa is less than ten to 19, so a larger divisor leaves less than half.
+    if shift < -19 { return 0 }
+    let divisor = scaled(1, -shift)
+    (d.mant + divisor / 2) / divisor
+}
+
+/// Whether `n` micro-dollars are more than this.
+pub fn Decimal.is_below(d: Decimal, n: u64) -> bool {
+    if d.is_negative() { return true }
+    let shift = d.exp + 6
+    if shift >= 0 {
+        // A product at the largest u64 is not less than any price.
+        return n > scaled(d.mant, shift)
+    }
+    if n == 0 { return false }
+    let left = n
+    for _ in 0..-shift {
+        if left > std.u64.MAX / 10 { return true }
+        left *= 10
+    }
+    left > d.mant
+}
+
+pub fn Decimal.is_negative(d: Decimal) -> bool { d.negative && d.mant != 0 }
+
+/// Appends the number without an exponent.
+pub fn Decimal.push(d: Decimal, mut out: Vec<u8>) {
+    if d.is_negative() { out.push('-') }
+    let digits: Vec<u8> = []
+    core.json.push_uint(mut digits, d.mant)
+    if d.exp >= 0 {
+        out.push_bytes(digits)
+        push_zeros(mut out, d.exp)
+        return
+    }
+    let places = (-d.exp).to_u64()
+    if places < digits.len() {
+        out.push_bytes(digits[..digits.len() - places])
+        out.push('.')
+        out.push_bytes(digits[digits.len() - places..])
+        return
+    }
+    out.push_bytes("0.")
+    push_zeros(mut out, (places - digits.len()).to_i64())
+    out.push_bytes(digits)
+}
+
+fn push_zeros(mut out: Vec<u8>, count: i64) { for _ in 0..count { out.push('0') } }
+
+/// Appends micro-dollars as `$1.25`: at most six decimals, without trailing zeros.
+pub fn push_dollars(mut out: Vec<u8>, micro: u64) {
+    out.push('$')
+    core.json.push_uint(mut out, micro / 1_000_000)
+    let rest = micro % 1_000_000
+    if rest == 0 { return }
+    out.push('.')
+    let unit: u64 = 100_000
+    while rest > 0 {
+        out.push('0' + (rest / unit).to_u8())
+        rest %= unit
+        unit /= 10
+    }
+}
+
+/// Appends micro-dollars as serde_json writes the nearest f64: ryu's shortest digits in its layout, such as
+/// `0.01`, `2.0`, `0.00001` and `1e-6`. The six-place decimal is that f64's shortest form below 2^53
+/// micro-dollars, about nine billion dollars.
+pub fn push_shortest(mut out: Vec<u8>, micro: u64) {
+    let rest = micro
+    let exp: i64 = -6
+    while rest >= 10 && rest % 10 == 0 {
+        rest /= 10
+        exp += 1
+    }
+    let digits: Vec<u8> = []
+    core.json.push_uint(mut digits, rest)
+    // The value is at least ten to `top - 1` and less than ten to `top`.
+    let top = digits.len().to_i64() + exp
+    if exp >= 0 && top <= 16 {
+        out.push_bytes(digits)
+        push_zeros(mut out, exp)
+        out.push_bytes(".0")
+    } else if top > 0 && top <= 16 {
+        out.push_bytes(digits[..top.to_u64()])
+        out.push('.')
+        out.push_bytes(digits[top.to_u64()..])
+    } else if top > -5 && top <= 0 {
+        out.push_bytes("0.")
+        push_zeros(mut out, -top)
+        out.push_bytes(digits)
+    } else {
+        out.push(digits[0])
+        if digits.len() > 1 {
+            out.push('.')
+            out.push_bytes(digits[1..])
+        }
+        out.push('e')
+        core.json.push_int(mut out, top - 1)
+    }
+}

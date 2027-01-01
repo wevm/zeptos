@@ -1,0 +1,282 @@
+// The OpenAI Responses protocol: the reducer of its stream, and the writers of its request. Ports
+// src/core/protocol/openai_responses.zig at 1ae7751b.
+//
+// The reducer keeps no history: an item opens, text or arguments stream into it, and it closes. Every
+// event type that `event_type` does not name is ignored.
+//
+// - An item's text and arguments come from its deltas, and from its `output_item.done` only when no delta
+//   came. The two agree for every server that streams, and `assistant.delta` shows the deltas.
+// - A reasoning item is taken whole at its end, without its `status`: its summary, its `reasoning_text`
+//   content, which a server without encrypted reasoning sends, such as DeepSeek's, and its encrypted
+//   content. A remote compaction's item is taken whole too.
+// - xAI opens and ends the calls of a reply inside its message, and ends the message last. The message has
+//   streamed its text by then, so the call ends it, and its own end is skipped. Text after such a call is
+//   an error, since the reply has closed the message.
+// - `response.incomplete` ends the reply cut off (`max_output_tokens`) or filtered (`content_filter`), as
+//   the Messages `max_tokens` and `refusal` do.
+//
+// An event has no size limit here, where Zig fails with `ScratchTooSmall` past a buffer that its engine
+// grows with the event.
+namespace core.protocol.responses
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidEvent, IncompleteStream, StreamClosed }
+
+/// The kinds of the items that stream.
+@derive(Copy, Eq)
+pub enum ItemKind { Message, FunctionCall, CustomToolCall }
+
+/// One thing that an event produced. Its texts are ranges of the reducer's `texts`.
+@derive(Copy)
+pub enum Output {
+    /// An item opened. A call also ends the message that is still open. `id` is the server's item id, which
+    /// later requests send back, and `scope` names the namespace tool a call belongs to, such as
+    /// `mcp__docs` for the tools of an MCP server.
+    ItemStart {
+        kind: ItemKind
+        id: core.text.Range
+        call_id: core.text.Range
+        name: core.text.Range
+        scope: core.text.Range
+    }
+    /// Text of the open message.
+    Text(core.text.Range)
+    /// A piece of the open function call's JSON, or of the open custom tool call's freeform input.
+    Arguments(core.text.Range)
+    /// The item closed. The text or the arguments are here when no delta carried them, and else it is empty.
+    ItemDone(core.text.Range)
+    /// A whole reasoning item. The reducer's `reasoning` holds its texts.
+    Reasoning { id: core.text.Range, encrypted: Option<core.text.Range> }
+    /// The whole item of a remote compaction.
+    Compaction { id: core.text.Range, encrypted: core.text.Range }
+    /// The reply ended. `raw` is `completed` or the reason of a `response.incomplete`.
+    Finished { reason: core.protocol.StopReason, raw: core.text.Range, usage: core.protocol.Usage }
+    /// The server failed the response. `code` is the error's code, or its type when it has no code, which
+    /// the retry rules read, and `event` the event's JSON, which the error text quotes.
+    Failed { code: core.text.Range, event: core.text.Range }
+}
+
+/// The texts of a reasoning item, as ranges of the reducer's `texts`.
+pub struct Reasoning {
+    pub summary: Vec<core.text.Range> = []
+    pub content: Vec<core.text.Range> = []
+}
+
+@derive(Copy)
+struct Open {
+    index: u32
+    kind: ItemKind
+    streamed: bool = false
+}
+
+pub struct Reducer {
+    /// What the last event produced, one output at most.
+    pub outputs: Vec<Output> = []
+    pub texts: Vec<u8> = []
+    /// The texts of the item of the last `Output.Reasoning`.
+    pub reasoning: Reasoning = Reasoning {}
+    /// The parts of the last event's item.
+    content: Vec<Part> = []
+    summary: Vec<Part> = []
+    closed: bool = false
+    open: Option<Open> = .None
+    /// The message that a call ended, whose own end is still to come.
+    ended: Option<u32> = .None
+    called: bool = false
+}
+
+/// Starts the next reply, and keeps the buffers.
+pub fn Reducer.reset(mut r: Reducer) {
+    r.clear()
+    r.closed = false
+    r.open = .None
+    r.ended = .None
+    r.called = false
+}
+
+fn Reducer.clear(mut r: Reducer) {
+    r.outputs.clear()
+    r.texts.clear()
+    r.content.clear()
+    r.summary.clear()
+}
+
+/// Reduces the data of one event. Its JSON `type` decides, and the event's name only repeats it.
+pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    if r.closed { fail .StreamClosed }
+    r.clear()
+    let read: Option<Event> = try r.read_event(data)
+    let .Some(event) = read else { return r.unread(data)? }
+    let .Some(kind) = event_type(event.kind.of(r.texts)) else { return }
+    match kind {
+        .TextDelta => r.stream(.Message, event)?,
+        .ArgumentsDelta => r.stream(.FunctionCall, event)?,
+        .InputDelta => r.stream(.CustomToolCall, event)?,
+        .ItemAdded => {
+            let .Some(item) = event.item else { fail .InvalidEvent }
+            r.start_item(event.index, item)?
+        },
+        .ItemDone => {
+            let .Some(item) = event.item else { fail .InvalidEvent }
+            r.end_item(event.index, item)?
+        },
+        .Completed => {
+            if r.open.is_some() { fail .InvalidEvent }
+            r.closed = true
+            let reason: core.protocol.StopReason = if r.called { .ToolCalls } else { .Stop }
+            r.outputs.push(.Finished { reason, raw: core.text.put(mut r.texts, "completed"), usage: event.usage })
+        },
+        .Incomplete => {
+            r.closed = true
+            if !event.response { fail .InvalidEvent }
+            let raw = event.reason ?? core.text.Range {}
+            let name = raw.of(r.texts)
+            let reason: core.protocol.StopReason = if name.eq("max_output_tokens") {
+                .Length
+            } else if name.eq("content_filter") {
+                .ContentFilter
+            } else {
+                .Other
+            }
+            r.outputs.push(.Finished { reason, raw, usage: event.usage })
+        },
+        .Failed => {
+            r.closed = true
+            r.outputs.push(.Failed { code: failure_code(event), event: core.text.put(mut r.texts, data) })
+        },
+    }
+}
+
+/// Fails for a stream that ended before its reply did.
+pub fn Reducer.end(r: Reducer) fails { Error } { if !r.closed { fail .IncompleteStream } }
+
+/// The event's own code, then its error's, then the error's type. `response.failed` nests the error in its
+/// `response`.
+fn failure_code(event: Event) -> core.text.Range {
+    if event.code is .Some(code) { return code }
+    let .Some(error) = (if event.error.is_some() { event.error } else { event.response_error }) else { return core.text.Range {} }
+    error[0] ?? error[1] ?? core.text.Range {}
+}
+
+/// Takes a delta of the open item, which must be a `kind`.
+fn Reducer.stream(mut r: Reducer, kind: ItemKind, event: Event) fails { Error } {
+    let open = r.opened(kind)?
+    r.open = .Some(Open { streamed: true, ..open })
+    let .Some(delta) = event.delta else { fail .InvalidEvent }
+    r.outputs.push(if kind == .Message { .Text(delta) } else { .Arguments(delta) })
+}
+
+fn Reducer.opened(r: Reducer, kind: ItemKind) -> Open fails { Error } {
+    let .Some(open) = r.open else { fail .InvalidEvent }
+    if open.kind != kind { fail .InvalidEvent }
+    open
+}
+
+fn Reducer.start_item(mut r: Reducer, index: u32, item: [Option<core.text.Range>; 8]) fails { Error } {
+    let name = item[TYPE] ?? core.text.Range {}
+    let kind: ItemKind = match item_type(name.of(r.texts)) {
+        .Some(.Message) => .Message,
+        .Some(.FunctionCall) => .FunctionCall,
+        .Some(.CustomToolCall) => .CustomToolCall,
+        // These are taken whole at their end.
+        .Some(.Reasoning) | .Some(.Compaction) | .None => { return },
+    }
+    if r.open is .Some(open) {
+        if open.kind != .Message || !open.streamed || kind == .Message { fail .InvalidEvent }
+        r.ended = .Some(open.index)
+    }
+    r.open = .Some(Open { index, kind })
+    let absent = core.text.Range {}
+    let id = item[ID] ?? absent
+    if kind == .Message {
+        r.outputs.push(.ItemStart { kind, id, call_id: absent, name: absent, scope: absent })
+        return
+    }
+    r.called = true
+    let (.Some(call_id), .Some(tool)) = (item[CALL_ID], item[NAME]) else { fail .InvalidEvent }
+    r.outputs.push(.ItemStart { kind, id, call_id, name: tool, scope: item[NAMESPACE] ?? absent })
+}
+
+fn Reducer.end_item(mut r: Reducer, index: u32, item: [Option<core.text.Range>; 8]) fails { Error } {
+    let name = item[TYPE] ?? core.text.Range {}
+    let absent = core.text.Range {}
+    let (kind, rest): (ItemKind, core.text.Range) = match item_type(name.of(r.texts)) {
+        .None => { return },
+        .Some(.Compaction) => {
+            let .Some(encrypted) = item[ENCRYPTED] else { fail .InvalidEvent }
+            if r.open.is_some() { fail .InvalidEvent }
+            r.outputs.push(.Compaction { id: item[ID] ?? absent, encrypted })
+            return
+        },
+        .Some(.Reasoning) => {
+            if r.open.is_some() { fail .InvalidEvent }
+            r.keep_reasoning()
+            r.outputs.push(.Reasoning { id: item[ID] ?? absent, encrypted: item[ENCRYPTED] })
+            return
+        },
+        .Some(.Message) => {
+            if r.ended is .Some(at) && at == index {
+                r.ended = .None
+                return
+            }
+            (.Message, absent)
+        },
+        .Some(.FunctionCall) => (.FunctionCall, item[ARGUMENTS] ?? absent),
+        .Some(.CustomToolCall) => (.CustomToolCall, item[INPUT] ?? absent),
+    }
+    let open = r.opened(kind)?
+    r.open = .None
+    let done = if open.streamed { absent } else if kind == .Message { r.join_content() } else { rest }
+    r.outputs.push(.ItemDone(done))
+}
+
+/// The texts of a message that streamed none, joined.
+fn Reducer.join_content(mut r: Reducer) -> core.text.Range {
+    if r.content.len() == 1 { return r.content[0].text ?? core.text.Range {} }
+    let start = r.texts.len()
+    for part in r.content {
+        let .Some(text) = part.text else { continue }
+        r.texts.reserve((text.end - text.start).to_u64())
+        for i in text.start..text.end { r.texts.push(r.texts[i.to_u64()]) }
+    }
+    core.text.Range { start: start.to_u32(), end: r.texts.len().to_u32() }
+}
+
+fn Reducer.keep_reasoning(mut r: Reducer) {
+    r.reasoning.summary.clear()
+    r.reasoning.content.clear()
+    for part in r.summary { if part.text is .Some(text) { r.reasoning.summary.push(text) } }
+    for part in r.content {
+        let (.Some(kind), .Some(text)) = (part.kind, part.text) else { continue }
+        if kind.of(r.texts).eq("reasoning_text") { r.reasoning.content.push(text) }
+    }
+}
+
+/// An event that `read_event` does not describe. An unknown event or item type may give a field another
+/// shape, as a `tool_search_call` item's `arguments` are an object, so it is skipped. Any other event is
+/// malformed.
+@cold
+fn Reducer.unread(mut r: Reducer, data: [u8]) fails { Error } {
+    r.clear()
+    let read: Option<(core.text.Range, core.text.Range)> = try read_loosely(mut r.texts, data)
+    let .Some((name, item)) = read else { fail .InvalidEvent }
+    let .Some(kind) = event_type(name.of(r.texts)) else { return }
+    if kind != .ItemAdded && kind != .ItemDone { fail .InvalidEvent }
+    let typed: Option<core.text.Range> = try core.protocol.read_type(mut r.texts, data, item)
+    let .Some(range) = typed else { fail .InvalidEvent }
+    if item_type(range.of(r.texts)).is_some() { fail .InvalidEvent }
+}
+
+/// The type of an event, and where its item lies in `data`, whatever its shape.
+fn read_loosely(mut texts: Vec<u8>, data: [u8]) -> (core.text.Range, core.text.Range) fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(data, 0)
+    let (name, item) = (core.text.Range {}, core.text.Range {})
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, ["type", "item"], mut seen)? is .Some(n) {
+        if n == 0 { name = r.text(mut texts)? } else { item = r.raw()? }
+    }
+    r.end()?
+    if seen & 1 == 0 { fail core.json.Unexpected {} }
+    (name, item)
+}

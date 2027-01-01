@@ -1,0 +1,17 @@
+namespace core.hash
+
+test "the hash has the values of Zig 0.17.1" {
+    // std.hash.Wyhash.hash(0, ..) at each edge of its branches.
+    assert wyhash("") == 0x409638ee2bde459
+    let text: Vec<u8> = []
+    for i in 0..200 { text.push((i % 251).to_u8()) }
+    for (n, want) in VALUES { assert wyhash(text[..n]) == want }
+}
+
+/// The first `n` bytes of 0, 1, 2, ... and their hash.
+const VALUES: [(u64, u64); 13] = [
+    (1, 0xfbe5af10e5f8bd85), (3, 0xf971e76c35096d43), (4, 0xed0d4340e81b7c4d), (8, 0xb425a02f871eb75f),
+    (16, 0xff5ae257316b07b5), (17, 0x7ed011944b0c00ad), (32, 0x129f13f84e73df6d), (47, 0x6c297a0e19ac67a7),
+    (48, 0xce6cc055c4aa2354), (49, 0xdd118c769fb13542), (96, 0x4acbe2a4e0e44872), (97, 0xad119c0496db2624),
+    (200, 0xb96493db7846fe8c),
+]

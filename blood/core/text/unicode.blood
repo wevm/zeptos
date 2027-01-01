@@ -39,7 +39,7 @@ pub fn is_whitespace(c: u32) -> bool {
 }
 
 @inline
-fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
+pub fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
 
 /// The number of bytes that a character starting with `b` takes.
 @inline

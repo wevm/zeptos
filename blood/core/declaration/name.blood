@@ -1,0 +1,48 @@
+// The names of host tools inside a cell. Ports the names of src/core/declaration.zig at 1ae7751b.
+//
+// A tool's global name is its name with each character outside `[A-Za-z0-9_$]`, or a digit first, replaced
+// by `_`, as Codex CLI renders a nested tool. zeptos's own addition: a tool named `namespace__action`, both
+// parts identifiers, is an action, which a cell calls as `tools.namespace.action(input)`.
+namespace core.declaration
+
+fn fits(c: u8, first: bool) -> bool { c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || !first && core.json.is_digit(c) }
+
+fn is_identifier(text: [u8]) -> bool {
+    for i in 0..text.len() { if !fits(text[i], i == 0) { return false } }
+    !text.is_empty()
+}
+
+/// Appends the global name of `name`.
+pub fn push_global_name(mut out: Vec<u8>, name: [u8]) {
+    if name.is_empty() { out.push('_') }
+    for i in 0..name.len() { out.push(if fits(name[i], i == 0) { name[i] } else { '_' }) }
+}
+
+/// Whether `candidate` is the global name of `name`.
+pub fn is_global_name(name: [u8], candidate: [u8]) -> bool {
+    let global: Vec<u8> = []
+    push_global_name(mut global, name)
+    candidate == global
+}
+
+/// An action's namespace and name, each an identifier.
+@derive(Copy)
+pub struct Action {
+    pub space: [u8]
+    pub name: [u8]
+}
+
+/// The action that a host tool `name` names, or none for any other name.
+pub fn action(name: [u8]) -> Option<Action> from { name } {
+    let cut = std.bytes.find(name, 0, name.len(), b"__")
+    if cut == name.len() { return .None }
+    let found = Action { space: name[..cut], name: name[cut + 2..] }
+    if is_identifier(found.space) && is_identifier(found.name) { .Some(found) } else { .None }
+}
+
+/// Whether `candidate` is how a cell calls the action `name`, as `namespace.action`.
+pub fn is_action_name(name: [u8], candidate: [u8]) -> bool {
+    let .Some(a) = action(name) else { return false }
+    let cut = a.space.len()
+    candidate.len() == name.len() - 1 && candidate[..cut] == a.space && candidate[cut] == '.' && candidate[cut + 1..] == a.name
+}

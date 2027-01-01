@@ -1,0 +1,134 @@
+// The records of a journal: their fields, their frame in a store, and the digests of a step's input.
+// The frame ports `encodeRecord` and `decodeRecord` of src/engine.zig at 1ae7751b.
+namespace core.journal
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Kind {
+    /// A model call.
+    Model
+    /// A tool call with effect class `external`.
+    External
+    /// A tool call with effect class `idempotent` or `none`. A crash that cuts it off reads interrupted,
+    /// as for an external one.
+    Safe
+    /// A compaction's summary call, which the journal treats as a model call. Its result commits the
+    /// compaction.
+    Compact
+    /// A nested call of a Code Mode cell. Its record's `step` is the step that started the cell, its
+    /// `input` is the call's ordinal among the turn's nested calls, and its `offset` is 0.
+    Nested
+}
+
+/// Whether the step is a model call, the summary included. A crash never interrupts one, and one without
+/// a stored reply goes out again.
+pub fn Kind.is_call(kind: Kind) -> bool { kind == .Model || kind == .Compact }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Type {
+    /// The step is about to act.
+    Intent
+    /// The step's outcome: the reply or the tool result.
+    Result
+    /// The outcome of a tool call that a crash cut off. Its result is unknown.
+    Interrupted
+    /// The turn ended. This core uses neither `kind` nor `input`, and `offset` is 0.
+    Finished
+    /// The host cancelled the turn: no step acts after it, and a restart ends the turn cancelled (J12).
+    /// Its `step` is the step the turn would begin next, and its `offset` is 0. The engine keeps in
+    /// `input` whether the next prompt names the cancel.
+    Cancelling
+}
+
+/// One record of a turn. The engine stores the payload of a result after its frame.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Record {
+    /// The engine's digest of the step's input: the request of a model call, or the call of a tool.
+    pub input: u64
+    pub step: u32
+    pub tag: Type
+    pub kind: Kind
+    /// How many steps of the step's batch come before it.
+    pub offset: u16
+}
+
+/// The bytes of a record's frame.
+pub const FRAME_BYTES: u64 = 16
+
+/// Fills the first `FRAME_BYTES` of `frame`, which the engine left free before the payload. Little
+/// endian: the input `u64`, the step `u32`, the type `u8`, the kind `u8` and the offset `u16`.
+pub fn Record.write(r: Record, mut frame: Vec<u8>) {
+    assert frame.len() >= FRAME_BYTES
+    frame.put_u64_le(0, r.input)
+    frame.put_u32_le(8, r.step)
+    // 4 is the engine's record of a request that ended without a turn, which never reaches this core.
+    frame[12] = match r.tag {
+        .Intent => 0,
+        .Result => 1,
+        .Interrupted => 2,
+        .Finished => 3,
+        .Cancelling => 5,
+    }
+    frame[13] = match r.kind {
+        .Model => 0,
+        .External => 1,
+        .Safe => 2,
+        .Compact => 3,
+        .Nested => 4,
+    }
+    frame.put_u16_le(14, r.offset)
+}
+
+/// The record at the start of `frame`, or none for bytes that `Record.write` never writes.
+pub fn read(frame: [u8]) -> Option<Record> {
+    if frame.len() < FRAME_BYTES { return .None }
+    let tag: Type = match frame[12] {
+        0 => .Intent,
+        1 => .Result,
+        2 => .Interrupted,
+        3 => .Finished,
+        5 => .Cancelling,
+        _ => { return .None },
+    }
+    let kind: Kind = match frame[13] {
+        0 => .Model,
+        1 => .External,
+        2 => .Safe,
+        3 => .Compact,
+        4 => .Nested,
+        _ => { return .None },
+    }
+    .Some(Record {
+        input: std.bytes.load_u64_le(frame, 0),
+        step: std.bytes.load_u32_le(frame, 8),
+        tag,
+        kind,
+        offset: std.bytes.load_u16_le(frame, 14),
+    })
+}
+
+/// The FNV-1a digest of `parts` joined. A prompt's is that of its text and its files' blob, so one
+/// without files keeps the digest of its text alone.
+pub fn digest(parts: [[u8]]) -> u64 {
+    let hash = std.hash.Fnv64.new()
+    for part in parts { hash.update(part) }
+    hash.finish()
+}
+
+/// The digest of the conversation: the history segments as a request holds them, joined by commas. It
+/// goes on from the segments it holds, so an append costs only its own bytes.
+@derive(Copy)
+pub struct Conversation {
+    hash: std.hash.Fnv64
+    /// The history segments that `hash` holds. Any change of history but an append starts a new one.
+    pub count: u32 = 0
+}
+
+pub fn Conversation.new() -> Conversation { Conversation { hash: std.hash.Fnv64.new() } }
+
+pub fn Conversation.push(mut c: Conversation, segment: [u8]) {
+    if c.count > 0 { c.hash.update(b",") }
+    c.hash.update(segment)
+    c.count += 1
+}
+
+pub fn Conversation.digest(c: Conversation) -> u64 { c.hash.finish() }

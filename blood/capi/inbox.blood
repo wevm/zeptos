@@ -156,3 +156,26 @@ pub fn inbox_sent(log: u64, expected: u32) -> u64 {
         1
     }
 }
+
+@export("zeptos_blood_inbox_unclaimed")
+pub fn inbox_unclaimed(log: u64) -> u64 { with_log(log) { l => l.unclaimed().to_u64() } }
+
+@export("zeptos_blood_inbox_look")
+pub fn inbox_look(reply: u64, log: u64) -> u32 needs { Shim } {
+    let until: u64 = 0
+    let length: u32 = 0
+    let role: u32 = 0
+    let _ = with_log(log) { l =>
+        until = l.until()
+        length = l.length
+        role = match l.role() {
+            .Idle => 0,
+            .Waiting => 1,
+            .Owning => 2,
+            .Done => 3,
+        }
+        1
+    }
+    Shim.mark(reply, role, length, 0, until)
+    1
+}

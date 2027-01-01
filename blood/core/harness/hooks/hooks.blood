@@ -1,0 +1,84 @@
+// What a host's hooks tell the model on a harness without texts of its own for them: generic, grok,
+// gemini and plain. Ports the hook texts of src/core/harness/generic.zig and their messages in
+// src/engine.zig at 1ae7751b.
+//
+// The texts are zeptos's own. A `<system-reminder>` tells the host's words from the user's, and a
+// summary and a transcript leave such a message out.
+namespace core.harness.hooks
+
+/// The note before the prompt that follows a cancelled turn. Codex's own text tells of its commands and
+/// does not say that the task is over, and a model without a note goes back to the cancelled task.
+pub const INTERRUPTED: str = "<turn_aborted>\nThe previous turn was interrupted before it finished. Its task no longer applies unless a later message asks for it.\n</turn_aborted>"
+
+/// The start of a stop's text, escaped, which a restart reads back.
+pub const STOP_MARKER: str = r"<system-reminder>\nThe application asks you to keep working before you end this turn:\n"
+
+/// Appends a context that a hook added, escaped and without quotes.
+pub fn push_context(mut out: Vec<u8>, value: [u8]) {
+    out.push_bytes(r"<system-reminder>\nThe application adds this context:\n")
+    core.json.push_escaped(mut out, value)
+    out.push_bytes(r"\n</system-reminder>")
+}
+
+/// Appends the reason of a Stop hook's block, escaped and without quotes.
+pub fn push_stop(mut out: Vec<u8>, reason: [u8]) {
+    out.push_bytes(STOP_MARKER)
+    core.json.push_escaped(mut out, reason)
+    out.push_bytes(r"\n</system-reminder>")
+}
+
+/// Appends the result of a call to `tool` that a hook denied, as text.
+pub fn push_denied(mut out: Vec<u8>, tool: [u8], reason: [u8]) {
+    out.push_bytes("The application blocked this ")
+    out.push_bytes(tool)
+    out.push_bytes(" call: ")
+    out.push_bytes(reason)
+}
+
+/// The hook texts of a list that the engine keeps. No escaped text holds a line feed, so one parts two
+/// texts.
+pub fn parts_of(list: [u8]) -> Vec<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    while from < list.len() {
+        let to = std.bytes.find_byte(list, from, list.len(), '\n')
+        if to > from { parts.push(list[from..to].to_vec()) }
+        from = to + 1
+    }
+    parts
+}
+
+/// Appends each text of `list` as a message of its own between `open` and `close`, comma-joined.
+pub fn push_messages(mut out: Vec<u8>, list: [u8], open: [u8], close: [u8]) {
+    let parts = parts_of(list)
+    for i in 0..parts.len() {
+        if i > 0 { out.push(',') }
+        out.push_bytes(open)
+        out.push_bytes(parts[i])
+        out.push_bytes(close)
+    }
+}
+
+/// Whether `history` holds the escaped text `part` as a message. A quote inside a text is escaped, so
+/// `":"` starts a message's own text.
+pub fn holds_text(history: [Vec<u8>], part: [u8]) -> bool {
+    assert !part.is_empty()
+    for item in history {
+        let segment = item[..]
+        let from: u64 = 0
+        while true {
+            let at = std.bytes.find(segment, from, segment.len(), part)
+            if at == segment.len() { break }
+            if segment[..at].ends_with("\":\"") && segment[at + part.len()..].starts_with(b"\"}") { return true }
+            from = at + 1
+        }
+    }
+    false
+}
+
+/// Whether the text of `segment` starts with `marker`, as a stop's message does. The message is the
+/// segment's only one, so its text is the first.
+pub fn is_marked(segment: [u8], marker: [u8]) -> bool {
+    let at = std.bytes.find(segment, 0, segment.len(), marker)
+    at < segment.len() && segment[..at].ends_with("\":\"")
+}

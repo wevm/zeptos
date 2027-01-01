@@ -1,0 +1,247 @@
+// The brain's ledger of hand requests: what a session does with each hand operation between the step
+// that admits it and the step that commits its outcome. The host reports an event and `step` answers
+// with a `Plan`, and `act` returns the brain's next move for one call. The host carries out each plan:
+// it connects the hand, keeps the request and reply rows, writes the frames, and commits the outcome.
+// Ports src/core/hands.zig at 1ae7751b.
+//
+// Laws: specs/011-hands/README.md (H1 to H6 and H9), modelled in hands_model_tests.blood. A request id
+// is the call's slot plus one, so an id names one call across reconnects and restarts of the brain. The
+// ledger lives in the brain's memory. The session's journal is the durable record.
+namespace core.hands
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    New
+    /// The step that admits the call is durable.
+    Admitted
+    /// The host writes the request row.
+    Recording
+    /// The ledger holds the request row.
+    Recorded
+    /// The request or its resume went out.
+    Sent
+    /// The reply arrived, and the host writes its row.
+    Replied
+    /// The ledger holds the reply row.
+    Stored
+    /// The ack went out.
+    Acked
+    /// The outcome is unknown: the hand restarted or the deadline passed.
+    Unknown
+    /// The outcome is committed.
+    Done
+}
+
+/// A reply: the hand ran the call, or it answered `resume` with `NOT_RECEIVED`.
+@derive(Copy, Eq, Show)
+pub enum Reply { Value, NotReceived }
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Value, NotDispatched, Unknown }
+
+/// One hand operation of the session.
+@derive(Copy, Eq, Show)
+pub struct Call {
+    pub phase: Phase = .New
+    /// The connection the request was recorded or resumed on. 0 names none.
+    pub conn: u32 = 0
+    /// The hand runtime the request row names.
+    pub runtime: u64 = 0
+    pub reply: Option<Reply> = .None
+}
+
+pub struct State {
+    pub calls: Vec<Call>
+    /// The number of the connection, which each connect raises. 0 before the first.
+    pub conn: u32 = 0
+    pub up: bool = false
+    /// The runtime the live hand's catalog names.
+    pub runtime: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// The step that admits a hand operation is durable.
+    Admit { call: u32 }
+    /// The hand connected, and its catalog names this runtime.
+    Connected { runtime: u64 }
+    /// The connection dropped.
+    Dropped
+    /// The ledger holds the request row of a call.
+    Recorded { call: u32 }
+    /// A `reply` frame with this request id arrived.
+    Reply { id: u64, reply: Reply }
+    /// The ledger holds the reply row of a call.
+    Stored { call: u32 }
+    /// A sent request passed its operation's deadline.
+    Deadline { call: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Plan {
+    None
+    /// Write the call's request row for this runtime.
+    Record { call: u32, runtime: u64 }
+    /// Write the call's `request` frame.
+    Send { call: u32 }
+    /// Write a `resume` frame that names the call.
+    Resume { call: u32 }
+    /// Write the call's reply row.
+    Store { call: u32, reply: Reply }
+    /// Write an `ack` frame that names the call.
+    Ack { call: u32 }
+    /// Commit the call's outcome with the step that answers it.
+    Commit { call: u32, outcome: Outcome }
+}
+
+/// The `Err` a hand answers `resume` with for an id it never received: the call did not run.
+pub const NOT_RECEIVED: str = "the hand never received this operation before its connection dropped; it was not dispatched"
+
+/// The request id of a call. Id 0 names no call, so a reply with it is dropped.
+pub fn request_id(call: u32) -> u64 { call.to_u64() + 1 }
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    assert !s.up || s.conn > 0
+    match event {
+        .Admit(call) => { s.advance(call, .New, .Admitted) },
+        .Connected(runtime) => {
+            s.up = true
+            s.conn += 1
+            s.runtime = runtime
+        },
+        .Dropped => { s.up = false },
+        .Recorded(call) => { s.advance(call, .Recording, .Recorded) },
+        .Reply { id, reply } => {
+            // H9: a reply is stored only for the call whose request id it names.
+            if id == 0 || id > s.calls.len() { return .None }
+            let at = id - 1
+            if s.calls[at].phase != .Sent || !s.up { return .None }
+            assert s.calls[at].conn > 0
+            s.calls[at].phase = .Replied
+            s.calls[at].reply = .Some(reply)
+            // H5: the ack waits for the reply's row.
+            return .Store { call: at.to_u32(), reply }
+        },
+        .Stored(call) => { s.advance(call, .Replied, .Stored) },
+        // H3: an outcome is unknown only after the deadline passed.
+        .Deadline(call) => { s.advance(call, .Sent, .Unknown) },
+    }
+    .None
+}
+
+/// Moves a call that is in phase `from` to `to`, and leaves any other as it is.
+fn State.advance(mut s: State, call: u32, from: Phase, to: Phase) {
+    let at = call.to_u64()
+    if s.calls[at].phase == from { s.calls[at].phase = to }
+}
+
+/// The brain's next move for `call`, or none. A move with no plan, such as an unknown outcome found on
+/// reconnect, changes the phase, so the host asks again until none changes.
+pub fn act(mut s: State, call: u32) -> Plan {
+    assert !s.up || s.conn > 0
+    let at = call.to_u64()
+    let c = s.calls[at]
+    let plan: Plan = match c.phase {
+        .New | .Recording | .Replied | .Done => { return .None },
+        .Admitted | .Recorded | .Sent | .Stored if !s.up => { return .None },
+        .Admitted => {
+            c.phase = .Recording
+            c.conn = s.conn
+            c.runtime = s.runtime
+            .Record { call, runtime: s.runtime }
+        },
+        .Recorded | .Sent => {
+            if c.conn == s.conn {
+                if c.phase == .Sent { return .None }
+                // H4: the request goes out only after the ledger holds its row, on the connection it was
+                // recorded on.
+                c.phase = .Sent
+                .Send(call)
+            } else {
+                c.conn = s.conn
+                // H2, H3: a hand that restarted lost the request and what it kept, so the outcome is
+                // unknown and the request never goes out again. H5, H6: the same runtime keeps the reply
+                // until its ack, and answers `resume`.
+                c.phase = if c.runtime == s.runtime { .Sent } else { .Unknown }
+                if c.phase == .Sent { .Resume(call) } else { .None }
+            }
+        },
+        .Stored => {
+            // H5: the ack goes out only after the ledger holds the reply's row.
+            c.phase = .Acked
+            .Ack(call)
+        },
+        .Acked | .Unknown => {
+            // H3: `NotReceived` means that the hand never ran the call.
+            let outcome: Outcome = if c.phase == .Unknown { .Unknown } else { outcome_of(c.reply) }
+            c.phase = .Done
+            .Commit { call, outcome }
+        },
+    }
+    s.calls[at] = c
+    plan
+}
+
+fn outcome_of(reply: Option<Reply>) -> Outcome {
+    assert reply.is_some()
+    if reply is .Some(.NotReceived) { .NotDispatched } else { .Value }
+}
+
+/// The flags of a `request` frame, each written only when it is set.
+@derive(Copy)
+pub struct Flags {
+    pub max_frame_bytes: Option<u64> = .None
+    pub compact: bool = false
+    pub output_prefix: bool = false
+    pub resumable: bool = false
+    pub answers: bool = false
+    pub asks: bool = false
+    pub shared_images: bool = false
+    /// The session has no past before this hand's process, so the hand knows every file that its model
+    /// read. Without it a `Write` over a file the hand never read asks for a Read.
+    pub fresh: bool = false
+}
+
+/// Appends a `request` frame around an operation that is JSON already. H1: the frame holds the id, the
+/// operation and the flags only, never a credential of the host.
+pub fn push_request(mut out: Vec<u8>, id: u64, operation: [u8], flags: Flags) {
+    assert !operation.is_empty()
+    out.push_bytes("{\"type\":\"request\",\"id\":")
+    core.json.push_uint(mut out, id)
+    out.push_bytes(",\"operation\":")
+    out.push_bytes(operation)
+    if flags.max_frame_bytes is .Some(most) {
+        out.push_bytes(",\"max_frame_bytes\":")
+        core.json.push_uint(mut out, most)
+    }
+    push_flag(mut out, "compact", flags.compact)
+    push_flag(mut out, "output_prefix", flags.output_prefix)
+    push_flag(mut out, "resumable", flags.resumable)
+    push_flag(mut out, "answers", flags.answers)
+    push_flag(mut out, "asks", flags.asks)
+    push_flag(mut out, "shared_images", flags.shared_images)
+    push_flag(mut out, "fresh", flags.fresh)
+    out.push('}')
+}
+
+fn push_flag(mut out: Vec<u8>, name: str, set: bool) {
+    if !set { return }
+    out.push_bytes(",\"")
+    out.push_bytes(name)
+    out.push_bytes("\":true")
+}
+
+/// Appends an `ack` frame for the replies to the requests `ids`.
+pub fn push_ack(mut out: Vec<u8>, ids: [u64]) { push_ids(mut out, "{\"type\":\"ack\",\"ids\":[", ids) }
+
+/// Appends a `resume` frame for the requests whose outcome the brain lacks.
+pub fn push_resume(mut out: Vec<u8>, ids: [u64]) { push_ids(mut out, "{\"type\":\"resume\",\"pending\":[", ids) }
+
+fn push_ids(mut out: Vec<u8>, head: str, ids: [u64]) {
+    out.push_bytes(head)
+    for i in 0..ids.len() {
+        if i > 0 { out.push(',') }
+        core.json.push_uint(mut out, ids[i])
+    }
+    out.push_bytes("]}")
+}

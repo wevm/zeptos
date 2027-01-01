@@ -49,7 +49,7 @@ const images = [
   '%PDF-1.4\n<</Type/Pages/Count 2>>endobj', '%PDF-1.4\n<</Type /Pages /Count 11>>endobj<</Type/Page>>endobj', '%PDF-1.4\n<</Type/Catalog>>endobj', '%PDF-1.4 <<>>stream/Type/Pages/Count 20 endobj <</Type/Font/Type/Pages/Count 4294967296>>endobj',
 ] as const
 
-export function* calls(random: Random.Random): Generator<Module.Call, void, Module.Answer> {
+export function* calls(random: Random.Random): Iterable<Module.Call> {
   const list = <item>(most: number, item: () => item) => Array.from({ length: random.below(most + 1) }, item)
   const damaged = (text: string | Uint8Array) => {
     const value = typeof text === 'string' ? encoder.encode(text) : text
@@ -273,7 +273,6 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, Modu
             ['version', maybe(2, () => random.pick(['null', '"v1"', '1', '[1,2]']))],
           ]))
 
-    const w: Module.Handle = { handle: 'w' }
     const first = [...list(6, () => { const at = random.pick(names); return put(at, content(at)) }), ...list(14, change), ...list(6, rulesOf)]
     yield {
       act: (disk) => {
@@ -282,9 +281,10 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, Modu
         acts(first)(disk)
       },
       name: 'open',
-      returns: w,
+      returns: { handle: 'w' },
       values: [bytesOf(random.chance(60) ? random.pick(['', 'w']) : root)],
     }
+    const w = { handle: 'w' } as const
     // A busy session starts more tasks than a workspace tracks.
     const busy = random.chance(15)
     for (let left = (busy ? 150 : 20) + random.below(60); left > 0; left--) {

@@ -1,0 +1,14 @@
+// The digests.
+namespace capi
+
+@export("zeptos_blood_probe_digest")
+pub fn probe_digest(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let seed = s.int(8)
+    let a = s.text()
+    let b = s.text()
+    let out: Vec<u8> = []
+    out.push_bytes(core.digest.sha256([a, b]))
+    out.push_bytes("${std.hash.xxh64(a, seed)} ${std.hash.xxh64(b, 0)}")
+    Shim.give(reply, out)
+}

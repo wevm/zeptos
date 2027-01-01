@@ -1,0 +1,234 @@
+// The brain's hand frames behind `zh_*` (hand.c): `core.remote` writes each operation and reads each frame,
+// `core.hands` writes the request with its flags, and `core.offload` decides a `run_on_hand` call, which
+// lives in a box of `std.hot` between calls. Each function returns 0 for a result the host does not get.
+namespace capi
+
+/// The largest frame the brain reads, which each request names.
+const MAX_FRAME_BYTES: u64 = 67_108_864
+
+/// The longest name of a turn.
+const MAX_TURN_ID_BYTES: u64 = 512
+
+/// The longest operation that carries no payload.
+const MAX_CELL_OPERATION_BYTES: u64 = 4096
+
+/// The `request` frame of `operation`, with the flags `zeptos` sends on every request
+/// (tests/golden/hand-direct-exec). Bit 0 of `bits` sets `resumable` and bit 1 `fresh`.
+fn give_request(reply: u64, id: u64, bits: u32, operation: [u8]) -> u32 needs { Shim } {
+    if bits > 3 { return 0 }
+    let out: Vec<u8> = Vec.with_capacity(operation.len() + 256)
+    core.hands.push_request(mut out, id, operation, core.hands.Flags {
+        max_frame_bytes: .Some(MAX_FRAME_BYTES),
+        compact: true,
+        output_prefix: true,
+        resumable: bits & 1 != 0,
+        answers: true,
+        asks: true,
+        shared_images: true,
+        fresh: bits & 2 != 0,
+    })
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_hand_call")
+pub fn hand_call(reply: u64, id: u64, bits: u32, cell: u32, harness: [u8], model: [u8], session: [u8], call_id: [u8], turn: u32, host_context: [u8], name: [u8], input: [u8], host_tools: [u8]) -> u32 needs { Shim } {
+    let turn_id = session.to_vec()
+    turn_id.push(':')
+    core.json.push_uint(mut turn_id, turn.to_u64())
+    if turn_id.len() > MAX_TURN_ID_BYTES { return 0 }
+    let context = core.remote.Context {
+        model,
+        session_id: session,
+        call_id,
+        turn_id,
+        output_token_budget: core.remote.output_token_budget(harness, model),
+        host_context,
+    }
+    let operation: Vec<u8> = []
+    if cell == 0 { core.remote.push_call(mut operation, harness, name, input, context) } else { core.remote.push_cell(mut operation, name == b"wait", harness, input, host_tools, context) }
+    give_request(reply, id, bits, operation)
+}
+
+@export("zeptos_blood_hand_callback_result")
+pub fn hand_callback_result(reply: u64, id: u64, failed: u32, text: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    core.remote.push_callback_result(mut out, id, failed != 0, text)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_hand_cell_step")
+pub fn hand_cell_step(reply: u64, id: u64, bits: u32, session: [u8], run: u64, op: u64, at: u64, payload: [u8], more: u32, max_checks: u64, memory_bytes: u64) -> u32 needs { Shim } {
+    let operation: Vec<u8> = []
+    core.remote.push_cell_step(mut operation, session, run, core.remote.CellStep { op, at, more: more != 0, max_checks, memory_bytes }, payload)
+    give_request(reply, id, bits, operation)
+}
+
+@export("zeptos_blood_hand_cell_read")
+pub fn hand_cell_read(reply: u64, id: u64, bits: u32, session: [u8], run: u64, op: u64, at: u64) -> u32 needs { Shim } {
+    let operation: Vec<u8> = []
+    core.remote.push_cell_read(mut operation, session, run, op, at)
+    if operation.len() > MAX_CELL_OPERATION_BYTES { return 0 }
+    give_request(reply, id, bits, operation)
+}
+
+@export("zeptos_blood_hand_cell_drop")
+pub fn hand_cell_drop(reply: u64, id: u64, session: [u8], run: u64, op: u64) -> u32 needs { Shim } {
+    let operation: Vec<u8> = []
+    core.remote.push_cell_drop(mut operation, session, run, if op == 0 { .None } else { .Some(op) })
+    if operation.len() > MAX_CELL_OPERATION_BYTES { return 0 }
+    give_request(reply, id, 0, operation)
+}
+
+@export("zeptos_blood_hand_cancel_turn")
+pub fn hand_cancel_turn(reply: u64, id: u64, bits: u32, session: [u8]) -> u32 needs { Shim } {
+    let operation: Vec<u8> = []
+    core.remote.push_cancel_turn(mut operation, session)
+    give_request(reply, id, bits, operation)
+}
+
+/// A result without a text, which only its kind describes: 1 for a frame the brain skips, and 2 for bytes
+/// that end the call.
+fn give_kind(reply: u64, kind: u32) -> u32 needs { Shim } {
+    Shim.mark(reply, kind, 0, 0, 0)
+    Shim.give(reply, "")
+}
+
+fn give_outcome(reply: u64, text: [u8], is_error: bool) -> u32 needs { Shim } {
+    Shim.mark(reply, 0, 0, if is_error { 1 } else { 0 }, 0)
+    Shim.give(reply, text)
+}
+
+fn parse_frame(text: [u8]) -> core.json.Doc fails { core.json.Malformed } {
+    if text.len() > MAX_FRAME_BYTES { fail core.json.Malformed {} }
+    core.json.parse(text)?
+}
+
+@export("zeptos_blood_hand_catalog")
+pub fn hand_catalog(reply: u64, text: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try parse_frame(text) else { return give_kind(reply, 1) }
+    let .Ok(.Catalog(catalog)) = try core.remote.read_frame(d) else { return give_kind(reply, 1) }
+    if d.kind(catalog.definitions) != .Array { return give_kind(reply, 1) }
+    Shim.mark(reply, 0, d.count(catalog.definitions), if catalog.tools_only { 1 } else { 0 }, 0)
+    if catalog.workspace is .Some(workspace) && Shim.give_extra(reply, workspace) == 0 { return 0 }
+    Shim.give(reply, catalog.name ?? b"hand")
+}
+
+/// Reads the reply to request `id`: what the model reads for `what` 0, a cell's output JSON for 1, and the
+/// reply's JSON value for 2.
+@export("zeptos_blood_hand_reply")
+pub fn hand_reply(reply: u64, what: u32, text: [u8], id: u64) -> u32 needs { Shim } {
+    let .Ok(d) = try parse_frame(text) else { return give_kind(reply, 2) }
+    let .Ok(frame) = try core.remote.read_frame(d) else { return give_kind(reply, 2) }
+    let .Reply { id: answered, answer } = frame else { return give_kind(reply, 1) }
+    if answered != id { return give_kind(reply, 1) }
+    match answer {
+        // A refused call answers with the hand's message.
+        .Err(message) => give_outcome(reply, message, true),
+        .Ok(value) => match what {
+            0 => match try core.remote.read_output(d, value) {
+                .Ok(output) => give_outcome(reply, output.text, !output.success),
+                .Err(_) => give_kind(reply, 2),
+            },
+            1 => match try read_cell(d, value) {
+                .Ok((output, success)) => give_outcome(reply, output, !success),
+                .Err(_) => give_kind(reply, 2),
+            },
+            _ => give_outcome(reply, d.raw(value), false),
+        },
+    }
+}
+
+/// The JSON of a cell's `output`, or nothing, and whether the cell succeeded.
+fn read_cell(d: core.json.Doc, at: u32) -> ([u8], bool) from { d } fails { core.json.Malformed } {
+    if d.kind(at) != .Object { fail core.json.Malformed {} }
+    let success = d.flag(at, "success")?
+    match d.member(at, "output")? {
+        .Some(output) => (d.raw(output), success),
+        .None => (b"", success),
+    }
+}
+
+@export("zeptos_blood_hand_offload_tool")
+pub fn hand_offload_tool(reply: u64, hands: [u8]) -> u32 needs { Shim } {
+    let .Ok(tool) = try core.offload.read_tool(hands) else { return 0 }
+    if Shim.give_extra(reply, tool.input_schema) == 0 { return 0 }
+    Shim.give(reply, tool.description)
+}
+
+/// One `run_on_hand` call. Its `call` starts once the host reached the hand.
+struct Offload {
+    /// None when the model's input does not read.
+    input: Option<core.offload.Input>
+    own: Vec<u8>
+    key: u64
+    call: Option<core.offload.Call> = .None
+}
+
+const OFFLOAD: std.hot.BoxKey<Offload> = std.hot.box_key<Offload>()
+
+@export("zeptos_blood_hand_offload_open")
+pub fn hand_offload_open(input: [u8], own: [u8], key: u64) -> u64 {
+    let o = Offload { input: (try core.offload.read_input(input)).ok(), own: own.to_vec(), key }
+    match move std.hot.try_box_new_shared_with_key<Offload>(move o, OFFLOAD) {
+        .Ok(raw) => raw,
+        .Err(_) => 0,
+    }
+}
+
+@export("zeptos_blood_hand_offload_close")
+pub fn hand_offload_close(raw: u64) {
+    if move std.hot.try_box_lease<Offload>(raw, OFFLOAD) is .Claimed((lease, _)) { std.hot.box_retire(move lease) }
+}
+
+@export("zeptos_blood_hand_offload_hand")
+pub fn hand_offload_hand(reply: u64, raw: u64) -> u32 needs { Shim } {
+    let .Claimed((lease, o)) = move std.hot.try_box_lease<Offload>(raw, OFFLOAD) else { return 0 }
+    let given = match o.input {
+        .None => give_outcome(reply, core.offload.INVALID_INPUT, true),
+        .Some(input) if input.hand == o.own => give_outcome(reply, core.offload.OWN_HAND, true),
+        .Some(input) => give_outcome(reply, input.hand, false),
+    }
+    std.hot.box_restore(move lease, move o)
+    given
+}
+
+@export("zeptos_blood_hand_offload_start")
+pub fn hand_offload_start(reply: u64, raw: u64, found: u32, here: [u8], there: [u8], script: [u8]) -> u32 needs { Shim } {
+    if found == 0 { return give_outcome(reply, core.offload.UNKNOWN_HAND, true) }
+    let .Claimed((lease, o)) = move std.hot.try_box_lease<Offload>(raw, OFFLOAD) else { return 0 }
+    let step: Option<core.offload.Step> = match o.input {
+        .Some(input) if o.call is .None => {
+            let call = core.offload.Call.new(input, here, there, o.key)
+            let first = call.next(script, "", false)
+            o.call = .Some(move call)
+            move first
+        },
+        _ => .None,
+    }
+    std.hot.box_restore(move lease, move o)
+    give_step(reply, step)
+}
+
+@export("zeptos_blood_hand_offload_next")
+pub fn hand_offload_next(reply: u64, raw: u64, failed: u32, text: [u8], script: [u8]) -> u32 needs { Shim } {
+    let .Claimed((lease, o)) = move std.hot.try_box_lease<Offload>(raw, OFFLOAD) else { return 0 }
+    let step: Option<core.offload.Step> = .None
+    if std.mem.take(mut o.call) is .Some(held) {
+        let call = held
+        step = call.next(script, text, failed != 0)
+        o.call = .Some(move call)
+    }
+    std.hot.box_restore(move lease, move o)
+    give_step(reply, step)
+}
+
+fn give_step(reply: u64, step: Option<core.offload.Step>) -> u32 needs { Shim } {
+    match step {
+        .None => 0,
+        .Some(.Call { side, input }) => {
+            Shim.mark(reply, if side == .Here { 1 } else { 2 }, 0, 0, 0)
+            Shim.give(reply, input)
+        },
+        .Some(.Done { text, is_error }) => give_outcome(reply, text, is_error),
+    }
+}

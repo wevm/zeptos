@@ -1,0 +1,157 @@
+// The events of a Responses stream as their JSON.
+namespace core.protocol.responses
+
+@derive(Copy, Eq)
+enum EventType { ItemAdded, TextDelta, ArgumentsDelta, InputDelta, ItemDone, Completed, Incomplete, Failed }
+
+fn event_type(name: [u8]) -> Option<EventType> {
+    if name.eq("response.output_text.delta") { return .Some(.TextDelta) }
+    if name.eq("response.function_call_arguments.delta") { return .Some(.ArgumentsDelta) }
+    if name.eq("response.custom_tool_call_input.delta") { return .Some(.InputDelta) }
+    if name.eq("response.output_item.added") { return .Some(.ItemAdded) }
+    if name.eq("response.output_item.done") { return .Some(.ItemDone) }
+    if name.eq("response.completed") { return .Some(.Completed) }
+    if name.eq("response.incomplete") { return .Some(.Incomplete) }
+    if name.eq("response.failed") || name.eq("error") { .Some(.Failed) } else { .None }
+}
+
+/// The items that a reply reads. Codex CLI reads `compaction_summary` as a `compaction` item
+/// (`codex-rs/protocol/src/models.rs:1397`).
+@derive(Copy, Eq)
+enum ItemType { Message, FunctionCall, CustomToolCall, Reasoning, Compaction }
+
+fn item_type(name: [u8]) -> Option<ItemType> {
+    if name.eq("message") { return .Some(.Message) }
+    if name.eq("function_call") { return .Some(.FunctionCall) }
+    if name.eq("custom_tool_call") { return .Some(.CustomToolCall) }
+    if name.eq("reasoning") { return .Some(.Reasoning) }
+    if name.eq("compaction") || name.eq("compaction_summary") { .Some(.Compaction) } else { .None }
+}
+
+const EVENT: [str; 8] = ["type", "delta", "output_index", "item", "response", "code", "message", "error"]
+/// The texts of an item come first, then its lists.
+const ITEM: [str; 10] = ["type", "id", "call_id", "name", "namespace", "arguments", "input", "encrypted_content", "content", "summary"]
+const ERROR: [str; 3] = ["code", "type", "message"]
+const TOKENS: [str; 3] = ["input_tokens", "output_tokens", "input_tokens_details"]
+
+/// One part of an item's `content` or `summary`.
+@derive(Copy)
+struct Part {
+    kind: Option<core.text.Range>
+    text: Option<core.text.Range>
+}
+
+/// The texts of `ITEM` in its order.
+const TYPE: u64 = 0
+const ID: u64 = 1
+const CALL_ID: u64 = 2
+const NAME: u64 = 3
+const NAMESPACE: u64 = 4
+const ARGUMENTS: u64 = 5
+const INPUT: u64 = 6
+const ENCRYPTED: u64 = 7
+
+struct Event {
+    kind: core.text.Range = core.text.Range {}
+    index: u32 = 0
+    delta: Option<core.text.Range> = .None
+    item: Option<[Option<core.text.Range>; 8]> = .None
+    /// The event has a `response` object.
+    response: bool = false
+    /// Why the reply is incomplete.
+    reason: Option<core.text.Range> = .None
+    usage: core.protocol.Usage = core.protocol.Usage {}
+    code: Option<core.text.Range> = .None
+    /// The texts of `ERROR`, of the event and of its response.
+    error: Option<[Option<core.text.Range>; 3]> = .None
+    response_error: Option<[Option<core.text.Range>; 3]> = .None
+}
+
+fn Reducer.read_event(mut b: Reducer, data: [u8]) -> Event fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(data, 0)
+    let event = Event {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut b.texts, EVENT, mut seen)? is .Some(n) {
+        match n {
+            0 => { event.kind = r.text(mut b.texts)? },
+            1 => { event.delta = r.nullable_text(mut b.texts)? },
+            2 => { event.index = (r.nullable_uint(std.u32.MAX.to_u64())? ?? 0).to_u32() },
+            3 => { if !r.null()? { event.item = .Some(b.read_item(mut r)?) } },
+            4 => { if !r.null()? { read_response(mut b.texts, mut r, mut event)? } },
+            5 => { event.code = r.nullable_text(mut b.texts)? },
+            6 => { let _ = r.nullable_text(mut b.texts)? },
+            _ => { event.error = read_error(mut b.texts, mut r)? },
+        }
+    }
+    r.end()?
+    if seen & 1 == 0 { fail core.json.Unexpected {} }
+    event
+}
+
+fn Reducer.read_item(mut b: Reducer, mut r: core.json.Reader) -> [Option<core.text.Range>; 8] fails { core.json.Malformed, core.json.Unexpected } {
+    let item: [Option<core.text.Range>; 8] = [.None; 8]
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut b.texts, ITEM, mut seen)? is .Some(n) {
+        if n < item.len() {
+            item[n] = r.nullable_text(mut b.texts)?
+        } else if n == 8 {
+            read_parts(mut b.texts, mut r, mut b.content)?
+        } else {
+            read_parts(mut b.texts, mut r, mut b.summary)?
+        }
+    }
+    if item[TYPE].is_none() { fail core.json.Unexpected {} }
+    item
+}
+
+fn read_parts(mut texts: Vec<u8>, mut r: core.json.Reader, mut parts: Vec<Part>) fails { core.json.Malformed, core.json.Unexpected } {
+    if r.null()? { return }
+    r.array()?
+    while r.item()? {
+        let found: [Option<core.text.Range>; 2] = [.None; 2]
+        if !r.texts(mut texts, ["type", "text"], mut found)? { fail core.json.Unexpected {} }
+        parts.push(Part { kind: found[0], text: found[1] })
+    }
+}
+
+fn read_error(mut texts: Vec<u8>, mut r: core.json.Reader) -> Option<[Option<core.text.Range>; 3]> fails { core.json.Malformed, core.json.Unexpected } {
+    let found: [Option<core.text.Range>; 3] = [.None; 3]
+    if r.texts(mut texts, ERROR, mut found)? { .Some(found) } else { .None }
+}
+
+fn read_response(mut texts: Vec<u8>, mut r: core.json.Reader, mut event: Event) fails { core.json.Malformed, core.json.Unexpected } {
+    event.response = true
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, ["usage", "incomplete_details", "error"], mut seen)? is .Some(n) {
+        match n {
+            0 => { if !r.null()? { event.usage = read_usage(mut texts, mut r)? } },
+            1 => {
+                let found: [Option<core.text.Range>; 1] = [.None; 1]
+                let _ = r.texts(mut texts, ["reason"], mut found)?
+                event.reason = found[0]
+            },
+            _ => { event.response_error = read_error(mut texts, mut r)? },
+        }
+    }
+}
+
+fn read_usage(mut texts: Vec<u8>, mut r: core.json.Reader) -> core.protocol.Usage fails { core.json.Malformed, core.json.Unexpected } {
+    let usage = core.protocol.Usage {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, TOKENS, mut seen)? is .Some(n) {
+        match n {
+            0 => { usage.input_tokens = r.nullable_uint(std.u64.MAX)? ?? 0 },
+            1 => { usage.output_tokens = r.nullable_uint(std.u64.MAX)? ?? 0 },
+            _ => {
+                let cached: [Option<u64>; 1] = [.None; 1]
+                let _ = r.uints(mut texts, ["cached_tokens"], mut cached, std.u64.MAX)?
+                usage.cache_read_tokens = cached[0] ?? 0
+            },
+        }
+    }
+    usage
+}

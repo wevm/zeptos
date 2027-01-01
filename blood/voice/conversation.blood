@@ -234,12 +234,9 @@ fn recent_from(history: [u8]) -> u64 {
     let from = history.len() - (MAX_HISTORY - HISTORY_HEADER.len() - HISTORY_OMITTED.len())
     let block = std.bytes.find(history, from, history.len(), b"\n\n")
     if block < history.len() { return block }
-    while from < history.len() && is_continuation(history[from]) { from += 1 }
+    while from < history.len() && core.text.is_continuation(history[from]) { from += 1 }
     from
 }
-
-/// Whether `b` is a later byte of a UTF-8 character.
-fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
 
 /// Sends `text` as silent context. Gemini's `clientContent` without `turnComplete` adds context without
 /// starting a turn (ai.google.dev, Live API session management, mid-session updates).
@@ -296,7 +293,7 @@ fn chunk_len(rest: [u8]) -> u64
 {
     if rest.len() <= MAX_APPEND { return rest.len() }
     let end = MAX_APPEND
-    while end > 0 && is_continuation(rest[end]) { end -= 1 }
+    while end > 0 && core.text.is_continuation(rest[end]) { end -= 1 }
     if end == 0 { end = MAX_APPEND }
     let cut = end
     // A space at the start is no cut.

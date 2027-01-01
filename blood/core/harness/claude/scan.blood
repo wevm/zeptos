@@ -1,0 +1,178 @@
+// Edits of the JSON that a subscription request holds, in place. The bytes are the engine's own, so each
+// value is well formed.
+namespace core.harness.claude
+
+/// The end of the scalar at `at`: a string, or a run up to what ends a number or a word.
+fn scalar_end(text: [u8], at: u64) -> u64 {
+    if text[at] == '"' { return core.harness.string_end(text, at) ?? text.len() }
+    let i = at
+    while i < text.len() && !core.text.holds(b",}] \n\r\t", text[i]) { i += 1 }
+    i
+}
+
+/// The index after the value at `at`.
+fn value_end(text: [u8], at: u64) -> u64 {
+    let depth: u64 = 0
+    let i = at
+    while i < text.len() {
+        match text[i] {
+            '{' | '[' => {
+                depth += 1
+                i += 1
+            },
+            '}' | ']' => {
+                depth -= 1
+                i += 1
+            },
+            ',' | ':' | ' ' | '\n' | '\r' | '\t' => { i += 1 },
+            _ => { i = scalar_end(text, i) },
+        }
+        if depth == 0 { break }
+    }
+    i
+}
+
+/// Where a value lies.
+@derive(Copy)
+struct Span {
+    from: u64
+    to: u64
+}
+
+/// The next value of an array or an object at or after `at`, or of a list without its brackets. The
+/// values of an object are its keys and its members in turn.
+fn next_value(text: [u8], at: u64) -> Option<Span> {
+    let i = at
+    while i < text.len() && core.text.holds(b" \n\r\t,:", text[i]) { i += 1 }
+    if i >= text.len() || text[i] == ']' || text[i] == '}' { return .None }
+    .Some(Span { from: i, to: value_end(text, i) })
+}
+
+/// The member `name` of the object at `at`.
+fn member_of(text: [u8], at: u64, name: [u8]) -> Option<Span> {
+    let i = at + 1
+    while next_value(text, i) is .Some(key) {
+        let value = next_value(text, key.to)?
+        if text[key.from + 1..key.to - 1] == name { return .Some(value) }
+        i = value.to
+    }
+    .None
+}
+
+/// Whether the member `name` of the object at `at` is the JSON text `value`.
+fn member_is(text: [u8], at: u64, name: [u8], value: [u8]) -> bool {
+    let .Some(found) = member_of(text, at, name) else { return false }
+    text[found.from..found.to] == value
+}
+
+/// The first block of the content of the message at `at`, or none when its content is a string.
+fn first_block(text: [u8], at: u64) -> Option<Span> {
+    let content = member_of(text, at, "content")?
+    if text[content.from] != '[' { return .None }
+    next_value(text, content.from + 1)
+}
+
+/// A member that goes to the front of its object: the byte before it, which is a comma or the brace,
+/// and its end.
+@derive(Copy)
+struct Mover {
+    before: u64
+    to: u64
+}
+
+@derive(Copy, Eq)
+enum Name { Other, Kind, Text }
+
+/// An object or an array that is still open.
+struct Open {
+    at: u64
+    object: bool
+    /// The next string is a key.
+    key: bool
+    /// The last comma, or the brace.
+    before: u64
+    /// Which member the value belongs to.
+    name: Name = .Other
+    kind: Option<Mover> = .None
+    text: Option<Mover> = .None
+}
+
+/// Moves the member `type`, and `text` after it, to the front of each object at or after `start`, as a
+/// subscription body orders them. The other members keep their order, and no value changes its length.
+fn order_members(mut out: Vec<u8>, start: u64) {
+    let open: Vec<Open> = []
+    let i = start
+    while i < out.len() {
+        let c = out[i]
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == ':' {
+            i += 1
+            continue
+        }
+        if c == ',' {
+            if !open.is_empty() {
+                let last = open.len() - 1
+                open[last].before = i
+                open[last].key = open[last].object
+            }
+            i += 1
+            continue
+        }
+        if c == '{' || c == '[' {
+            open.push(Open { at: i, object: c == '{', key: c == '{', before: i })
+            i += 1
+            continue
+        }
+        if c == '}' || c == ']' {
+            if open.try_pop() is .Some(done) { move_members(mut out, done) }
+            i += 1
+        } else {
+            let from = i
+            i = scalar_end(out, from)
+            if !open.is_empty() && open[open.len() - 1].key {
+                let last = open.len() - 1
+                open[last].key = false
+                open[last].name = name_of(out[from..i])
+                continue
+            }
+        }
+        // A value ends here. Only the first member of a name moves.
+        if open.is_empty() { continue }
+        let last = open.len() - 1
+        let name = open[last].name
+        let mover: Option<Mover> = .Some(Mover { before: open[last].before, to: i })
+        if name == .Kind && open[last].kind.is_none() { open[last].kind = mover }
+        if name == .Text && open[last].text.is_none() { open[last].text = mover }
+        open[last].name = .Other
+    }
+}
+
+fn name_of(key: [u8]) -> Name {
+    if key == b"\"type\"" { .Kind } else if key == b"\"text\"" { .Text } else { .Other }
+}
+
+/// Moves `text`, then `type`, to the front of the object `o`.
+fn move_members(mut out: Vec<u8>, o: Open) {
+    let kind = o.kind
+    if o.text is .Some(text) {
+        if kind is .Some(k) {
+            // `type` and then `text` is the order already.
+            if k.before == o.at && text.before == k.to { return }
+            if k.to <= text.before && text.before > o.at {
+                let shift = text.to - text.before
+                kind = .Some(Mover { before: k.before + shift, to: k.to + shift })
+            }
+        }
+        move_first(mut out, o.at, text)
+    }
+    if kind is .Some(k) { move_first(mut out, o.at, k) }
+}
+
+/// Turns `{A,M` into `{M,A` for the member `M`, with the space before it.
+fn move_first(mut out: Vec<u8>, at: u64, m: Mover) {
+    if m.before == at { return }
+    let earlier = out[at + 1..m.before].to_vec()
+    let size = m.to - m.before - 1
+    out.copy_within(at + 1, m.before + 1, size)
+    out[at + 1 + size] = ','
+    out.copy_from_slice(at + 2 + size, earlier, 0, earlier.len())
+}

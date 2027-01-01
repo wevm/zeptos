@@ -1,0 +1,59 @@
+// What the probes of the harnesses share.
+namespace capi
+
+fn push_truth(mut out: Vec<u8>, value: bool) { out.push_bytes(if value { "true" } else { "false" }) }
+
+fn push_effect(mut out: Vec<u8>, effect: core.harness.Effect) {
+    out.push_bytes(match effect {
+        .External => "external",
+        .Idempotent => "idempotent",
+        .None => "none",
+    })
+}
+
+fn servers_in(d: core.json.Doc, o: u32) -> Vec<core.harness.McpServer> {
+    let servers: Vec<core.harness.McpServer> = []
+    for at in items_in(d, o, "mcp_servers") {
+        servers.push(core.harness.McpServer { name: text_in(d, at, "name").to_vec(), instructions: text_in(d, at, "instructions").to_vec() })
+    }
+    servers
+}
+
+fn offer_in(d: core.json.Doc, o: u32) -> core.harness.agents.Offer from { d } {
+    let fields = d.get(o, "agent_fields") ?? o
+    core.harness.agents.Offer {
+        relative: flag_in(d, o, "relative_addressing"),
+        provider: field_in(d, fields, "provider"),
+        label: field_in(d, fields, "label"),
+    }
+}
+
+fn field_in(d: core.json.Doc, fields: u32, key: [u8]) -> core.harness.agents.Field from { d } {
+    let .Some(at) = d.get(fields, key) else { return core.harness.agents.Field {} }
+    core.harness.agents.Field { schema: text_in(d, at, "schema"), types: text_in(d, at, "types") }
+}
+
+fn shape_in(d: core.json.Doc) -> core.harness.agents.Shape {
+    match std.bytes.to_str(text_in(d, 0, "shape")) ?? "" {
+        "responses" => .Responses,
+        "plain" => .Plain,
+        "loose" => .Loose,
+        "chat" => .Chat,
+        _ => .Messages,
+    }
+}
+
+fn files_in(d: core.json.Doc) -> Vec<core.attachments.Attachment> from { d } {
+    let files: Vec<core.attachments.Attachment> = []
+    for at in items_in(d, 0, "files") {
+        let kind: core.attachments.Kind = match std.bytes.to_str(text_in(d, at, "kind")) ?? "" {
+            "jpeg" => .Jpeg,
+            "gif" => .Gif,
+            "webp" => .Webp,
+            "pdf" => .Pdf,
+            _ => .Png,
+        }
+        files.push(core.attachments.Attachment { kind, data: text_in(d, at, "data"), name: text_in(d, at, "name"), sha256: [0; 32] })
+    }
+    files
+}

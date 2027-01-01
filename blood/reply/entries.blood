@@ -1,0 +1,218 @@
+// The readers of each protocol's history. Every message, block, item and part is a `Node`.
+namespace reply
+
+/// The members that a reader takes from any protocol's objects. The texts come first, and then the JSON.
+const NODE: [str; 12] = [
+    "type", "role", "text", "name", "content", "input", "arguments", "output", "result", "function", "tool_calls", "is_error",
+]
+
+@derive(Copy)
+enum Text { Type, Role, Text, Name }
+
+@derive(Copy)
+enum Value { Content, Input, Arguments, Output, Result, Function, ToolCalls }
+
+struct Node {
+    texts: [Option<core.text.Range>; 4] = [.None; 4]
+    values: [core.text.Range; 7] = [core.text.Range {}; 7]
+    is_error: bool = false
+}
+
+fn Node.value(n: Node, member: Value) -> core.text.Range {
+    n.values[match member {
+        .Content => 0,
+        .Input => 1,
+        .Arguments => 2,
+        .Output => 3,
+        .Result => 4,
+        .Function => 5,
+        .ToolCalls => 6,
+    }]
+}
+
+/// The text of a member, empty when it is absent or `null`.
+fn Node.text(n: Node, member: Text, texts: [u8]) -> [u8] from { texts } {
+    let at: u64 = match member {
+        .Type => 0,
+        .Role => 1,
+        .Text => 2,
+        .Name => 3,
+    }
+    (n.texts[at] ?? core.text.Range {}).of(texts)
+}
+
+fn read_node(mut texts: Vec<u8>, src: [u8], mut r: core.json.Reader) -> Node fails { core.json.Malformed, core.json.Unexpected } {
+    let node = Node {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, NODE, mut seen)? is .Some(n) {
+        if n < 4 {
+            node.texts[n] = r.nullable_text(mut texts)?
+        } else if n < 11 {
+            node.values[n - 4] = r.raw()?
+        } else {
+            let value = r.raw()?.of(src)
+            if value != b"true" && value != b"false" && value != b"null" { fail core.json.Unexpected {} }
+            node.is_error = value == b"true"
+        }
+    }
+    node
+}
+
+/// A reader of the list `value` in `src`, or none for `null` and an absent one.
+fn list_of(src: [u8], value: core.text.Range) -> Option<core.json.Reader> from { src } fails { core.json.Malformed, core.json.Unexpected } {
+    if value.is_empty() || value.of(src) == b"null" { return .None }
+    let r = core.json.Reader.at(src, value.start.to_u64())
+    r.array()?
+    .Some(r)
+}
+
+/// Appends a JSON string as its text, and any other value as its JSON.
+fn push_text(mut out: Vec<u8>, src: [u8], value: core.text.Range) fails { core.json.Malformed, core.json.Unexpected } {
+    let bytes = value.of(src)
+    if bytes.is_empty() || bytes == b"null" { return }
+    if bytes[0] != '"' {
+        out.push_bytes(bytes)
+        return
+    }
+    let r = core.json.Reader.at(src, value.start.to_u64())
+    let _ = r.text(mut out)?
+}
+
+/// Appends a content as text: a string, or the texts of a list of parts.
+fn push_content(mut out: Vec<u8>, src: [u8], value: core.text.Range) fails { core.json.Malformed, core.json.Unexpected } {
+    if value.is_empty() || src[value.start.to_u64()] != '[' { return push_text(mut out, src, value)? }
+    let .Some(r) = list_of(src, value)? else { return }
+    let texts: Vec<u8> = []
+    let start = out.len()
+    while r.item()? {
+        texts.clear()
+        let part = read_node(mut texts, src, mut r)?
+        let .Some(text) = part.texts[2] else { continue }
+        if out.len() > start { out.push('\n') }
+        out.push_bytes(text.of(texts))
+    }
+}
+
+/// Adds the entries of the JSON array `src`.
+fn Entries.read(mut e: Entries, protocol: core.protocol.Protocol, src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(src, 0)
+    let texts: Vec<u8> = []
+    let body: Vec<u8> = []
+    r.array()?
+    while r.item()? {
+        texts.clear()
+        body.clear()
+        let node = read_node(mut texts, src, mut r)?
+        match protocol {
+            .Messages => read_message(mut e, mut body, node, texts, src)?,
+            .Responses => read_item(mut e, mut body, node, texts, src)?,
+            .Chat => read_chat(mut e, mut body, node, texts, src)?,
+            .Interactions => read_step(mut e, mut body, node, texts, src)?,
+        }
+    }
+    r.end()?
+}
+
+fn read_message(mut e: Entries, mut body: Vec<u8>, message: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    let role = message.text(.Role, texts)
+    if role.eq("system") { return }
+    let label: str = if role.eq("user") { "User" } else { "Assistant" }
+    let content = message.value(.Content)
+    if !content.is_empty() && src[content.start.to_u64()] == '"' {
+        push_text(mut body, src, content)?
+        e.add(label, body)
+        return
+    }
+    let .Some(r) = list_of(src, content)? else { return }
+    let inner: Vec<u8> = []
+    while r.item()? {
+        inner.clear()
+        body.clear()
+        let block = read_node(mut inner, src, mut r)?
+        let kind = block.text(.Type, inner)
+        if kind.eq("text") {
+            let text = block.text(.Text, inner)
+            if !text.starts_with("<system-reminder>") { e.add(label, text) }
+        } else if kind.eq("tool_use") {
+            push_text(mut body, src, block.value(.Input))?
+            e.add_call(block.text(.Name, inner), body)
+        } else if kind.eq("tool_result") {
+            push_content(mut body, src, block.value(.Content))?
+            e.add_result(block.is_error, body)
+        } else if kind.eq("compaction") {
+            push_content(mut body, src, block.value(.Content))?
+            e.add("Summary", body)
+        }
+    }
+}
+
+fn read_item(mut e: Entries, mut body: Vec<u8>, item: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    let kind = item.text(.Type, texts)
+    if item.texts[0].is_none() || kind.eq("message") {
+        let role = item.text(.Role, texts)
+        if role.eq("developer") || role.eq("system") { return }
+        push_content(mut body, src, item.value(.Content))?
+        let user = role.eq("user")
+        // The next harness sends its own rules.
+        if user { for head in OWN_HEADS { if body[..].starts_with(head) { return } } }
+        e.add(if user { "User" } else { "Assistant" }, body)
+    } else if kind.eq("function_call") {
+        push_text(mut body, src, item.value(.Arguments))?
+        e.add_call(item.text(.Name, texts), body)
+    } else if kind.eq("custom_tool_call") {
+        push_text(mut body, src, item.value(.Input))?
+        e.add_call(item.text(.Name, texts), body)
+    } else if kind.eq("function_call_output") || kind.eq("custom_tool_call_output") {
+        push_content(mut body, src, item.value(.Output))?
+        e.add_result(false, body)
+    }
+}
+
+/// How the prompts start that the Responses harnesses wrote themselves.
+const OWN_HEADS: [str; 5] = [
+    "# AGENTS.md instructions", "<environment_context>", "<hook_prompt ", "<system-reminder>", "<permissions instructions>",
+]
+
+fn read_step(mut e: Entries, mut body: Vec<u8>, step: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    let kind = step.text(.Type, texts)
+    if kind.eq("user_input") {
+        push_content(mut body, src, step.value(.Content))?
+        if !body[..].starts_with("<system-reminder>") { e.add("User", body) }
+    } else if kind.eq("model_output") {
+        push_content(mut body, src, step.value(.Content))?
+        e.add("Assistant", body)
+    } else if kind.eq("function_call") {
+        push_text(mut body, src, step.value(.Arguments))?
+        e.add_call(step.text(.Name, texts), body)
+    } else if kind.eq("function_result") {
+        push_content(mut body, src, step.value(.Result))?
+        e.add_result(step.is_error, body)
+    }
+}
+
+fn read_chat(mut e: Entries, mut body: Vec<u8>, message: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    let role = message.text(.Role, texts)
+    if role.eq("system") { return }
+    push_content(mut body, src, message.value(.Content))?
+    let user = role.eq("user")
+    if user && body[..].starts_with("<system-reminder>") { return }
+    if role.eq("tool") {
+        e.add_result(false, body)
+        return
+    }
+    e.add(if user { "User" } else { "Assistant" }, body)
+    let .Some(r) = list_of(src, message.value(.ToolCalls))? else { return }
+    let inner: Vec<u8> = []
+    while r.item()? {
+        inner.clear()
+        body.clear()
+        let call = read_node(mut inner, src, mut r)?
+        let at = call.value(.Function)
+        if at.is_empty() { fail core.json.Malformed {} }
+        let held = core.json.Reader.at(src, at.start.to_u64())
+        let function = read_node(mut inner, src, mut held)?
+        push_text(mut body, src, function.value(.Arguments))?
+        e.add_call(function.text(.Name, inner), body)
+    }
+}

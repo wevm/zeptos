@@ -1,0 +1,57 @@
+// What a model's stream reduces to, whichever provider wrote it. A reducer takes one event of a stream and
+// leaves its outputs in `outputs`, whose texts are ranges of its `texts`. Both hold until the next event,
+// and neither borrows the event, so the engine may change anything between two outputs.
+//
+// `messages`, `chat` and `interactions` share the outputs here, so one reply reads all three. The
+// outputs of `responses` are its own, since its reply sends whole items back.
+namespace core.protocol
+
+/// A provider's API, and the shape of the history that its requests send.
+@derive(Copy, Eq)
+pub enum Protocol { Messages, Responses, Chat, Interactions }
+
+/// Why a reply ended.
+@derive(Copy, Eq)
+pub enum StopReason { Stop, ToolCalls, Length, ContentFilter, Pause, Other }
+
+@derive(Copy, Eq)
+pub struct Usage {
+    pub input_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub cache_read_tokens: u64 = 0
+    pub cache_write_tokens: u64 = 0
+}
+
+/// One thing that an event produced.
+@derive(Copy)
+pub enum Output {
+    Text(core.text.Range)
+    Thinking(core.text.Range)
+    Signature(core.text.Range)
+    /// The data of a thinking block that the provider hides.
+    RedactedThinking(core.text.Range)
+    ToolStart { id: core.text.Range, name: core.text.Range }
+    /// A piece of the open call's input, which is JSON.
+    ToolInput(core.text.Range)
+    /// A server summary, whole in its block's start: the reply to a request with `compaction`.
+    Compaction { content: core.text.Range, signature: core.text.Range }
+    BlockStop
+    /// The reply ended. `raw` is the reason as the server wrote it.
+    Finished { reason: StopReason, raw: core.text.Range, usage: Usage }
+    /// The server reported an error inside the stream. `raw` is its type or code as the server wrote it,
+    /// which the retry rules and the error text read.
+    Failed { raw: core.text.Range, message: core.text.Range }
+}
+
+/// The `type` of the object at `part` in `data`, whose other members may have any shape. An
+/// absent part is an empty range.
+pub fn read_type(mut texts: Vec<u8>, data: [u8], part: core.text.Range) -> core.text.Range fails { core.json.Malformed, core.json.Unexpected } {
+    if part.start == part.end { fail core.json.Unexpected {} }
+    let r = core.json.Reader.at(data, part.start.to_u64())
+    r.object()?
+    let kind: Option<core.text.Range> = .None
+    let seen: u32 = 0
+    while r.member(mut texts, ["type"], mut seen)?.is_some() { kind = .Some(r.text(mut texts)?) }
+    let .Some(found) = kind else { fail core.json.Unexpected {} }
+    found
+}

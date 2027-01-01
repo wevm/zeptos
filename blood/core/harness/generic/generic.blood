@@ -1,0 +1,142 @@
+// The `generic` harness: Codex CLI's prompt and tool for a model it does not know, as a Chat Completions
+// request, for any model without a harness of its own. Ports src/core/harness/generic.zig at 1ae7751b.
+//
+// Codex CLI no longer sends Chat Completions, so this shape is zeptos's own:
+// - The context goes in front of the history on every request, where Codex records it once. Not every
+//   server has a developer role, so the permissions, the rules and the skills go as system messages.
+// - The reasoning and the signatures of a reply go back only to the provider and model that wrote them.
+// - When the host asks before each call, the approval line is left out, since Codex's texts for that
+//   policy are not captured.
+// - No `tool_choice` and no `parallel_tool_calls` go out, so the server's defaults apply.
+namespace core.harness.generic
+
+pub struct Options {
+    pub model: [u8]
+    /// The tag of the provider and model that the request goes to, 16 bytes.
+    pub reader: [u8]
+    pub env: core.harness.codex.shared.Environment
+    /// The host asks before each call that changes something.
+    pub ask: bool = false
+    /// Tools the host defines, as comma-joined Chat Completions functions, which go after the catalog.
+    pub host_tools: [u8] = ""
+    /// The rules of the user and the repository, and the list of their skills, or empty.
+    pub instructions: [u8] = ""
+    pub skills: [u8] = ""
+    /// The host's system prompt in place of Codex's, or empty.
+    pub system: [u8] = ""
+    /// Codex's tool and the messages about it and the machine. Off for a host without a workspace.
+    pub tools: bool = true
+    /// The agent tree tools, when the session may have children.
+    pub agents: Option<core.harness.agents.Offer> = .None
+    /// The reasoning effort that the host set. Empty sends none.
+    pub effort: [u8] = ""
+}
+
+/// The text of a hook or of a prompt goes between these two, escaped.
+pub const TEXT_OPEN: str = "{\"role\":\"user\",\"content\":\""
+pub const TEXT_CLOSE: str = "\"}"
+
+/// The effect of the harness's tool `name`, or none for another name.
+pub fn effect(name: [u8]) -> Option<core.harness.Effect> {
+    if name == b"exec_command" || core.harness.agents.offers(name) { .Some(.External) } else { .None }
+}
+
+/// Appends the request line and the headers, up to the blank line.
+pub fn push_head(mut out: Vec<u8>) {
+    out.push_bytes("POST /chat/completions\ncontent-type: application/json\naccept: text/event-stream\n\n")
+}
+
+/// More than the fixed texts of a request hold, with the agent tools.
+const FIXED_BYTES: u64 = 48 * 1024
+
+/// Appends the body. The segments of `history` hold messages, comma-joined, and `last` is one more
+/// segment, such as the request for a summary, or empty. The history is copied once, into room that is
+/// reserved for the whole body.
+pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    let texts = o.system.len() + o.instructions.len() + o.skills.len()
+    out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + o.host_tools.len() + FIXED_BYTES)
+    core.protocol.chat.push_head(mut out, o.model)
+    out.push_bytes("{\"role\":\"system\",\"content\":\"")
+    if o.system.is_empty() {
+        core.harness.codex.shared.push(mut out, core.harness.codex.shared.BASE)
+    } else {
+        core.json.push_escaped(mut out, o.system)
+    }
+    out.push_bytes("\"}")
+    if o.tools {
+        out.push_bytes(",{\"role\":\"system\",\"content\":\"")
+        core.harness.codex.shared.push(mut out, if o.ask { core.harness.codex.shared.PERMISSIONS_ASK } else { core.harness.codex.shared.PERMISSIONS })
+        out.push_bytes("\"}")
+    }
+    push_system(mut out, o.instructions)
+    push_system(mut out, o.skills)
+    if o.tools {
+        out.push_bytes(",$TEXT_OPEN")
+        core.harness.codex.shared.push_environment(mut out, o.env)
+        out.push_bytes(TEXT_CLOSE)
+    }
+    for segment in history {
+        out.push(',')
+        core.protocol.chat.push_segment(mut out, segment, .Some(o.reader))
+    }
+    if !last.is_empty() {
+        out.push(',')
+        core.protocol.chat.push_segment(mut out, last, .Some(o.reader))
+    }
+    out.push(']')
+    if o.tools || !o.host_tools.is_empty() {
+        out.push_bytes(",\"tools\":[")
+        if o.tools {
+            core.harness.codex.shared.push(mut out, core.harness.codex.shared.EXEC_COMMAND_CHAT)
+            if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Chat) }
+            if !o.host_tools.is_empty() { out.push(',') }
+        }
+        out.push_bytes(o.host_tools)
+        out.push(']')
+    }
+    if !o.effort.is_empty() {
+        out.push_bytes(",\"reasoning_effort\":")
+        core.json.push_string(mut out, o.effort)
+    }
+    out.push('}')
+}
+
+fn push_system(mut out: Vec<u8>, text: [u8]) {
+    if text.is_empty() { return }
+    out.push(',')
+    core.protocol.chat.push_text_message(mut out, .System, text)
+}
+
+/// What a prompt holds beside its text and its files.
+@derive(Copy)
+pub struct Around {
+    /// The turn before the prompt was cancelled.
+    pub interrupted: bool = false
+    /// What the SessionStart hooks added, which goes before the prompt, and what the UserPromptSubmit
+    /// hooks added, which goes after it: escaped texts with a line feed between two.
+    pub session_context: [u8] = ""
+    pub prompt_context: [u8] = ""
+}
+
+/// Appends the messages of one user prompt, comma-joined, as one segment of the history.
+pub fn push_prompt(mut out: Vec<u8>, around: Around, text: [u8], files: [core.attachments.Attachment]) {
+    if around.interrupted {
+        core.protocol.chat.push_text_message(mut out, .User, core.harness.hooks.INTERRUPTED)
+        out.push(',')
+    }
+    if !around.session_context.is_empty() {
+        core.harness.hooks.push_messages(mut out, around.session_context, TEXT_OPEN, TEXT_CLOSE)
+        out.push(',')
+    }
+    if files.is_empty() {
+        core.protocol.chat.push_text_message(mut out, .User, text)
+    } else {
+        core.protocol.chat.push_user_head(mut out)
+        core.attachments.push_chat(mut out, files)
+        core.protocol.chat.push_user_tail(mut out, text)
+    }
+    if !around.prompt_context.is_empty() {
+        out.push(',')
+        core.harness.hooks.push_messages(mut out, around.prompt_context, TEXT_OPEN, TEXT_CLOSE)
+    }
+}
