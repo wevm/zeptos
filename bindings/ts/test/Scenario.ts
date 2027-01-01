@@ -362,9 +362,9 @@ export async function run(scenario: Scenario): Promise<unknown> {
         if (fails.torn && refused < (fails.times ?? Infinity) && rows.length > room) {
           appended = fails.after
           refused += 1
-          return memory
-            .append(scope, expected, rows.slice(0, room))
-            .then(() => Promise.reject(new Error('unavailable')))
+          return Promise.resolve(memory.append(scope, expected, rows.slice(0, room))).then(() =>
+            Promise.reject(new Error('unavailable')),
+          )
         }
         appended += fails.rows ? rows.length : 1
       }
