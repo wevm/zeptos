@@ -85,10 +85,8 @@ fn scalar_after(s: [u8], i: u64) -> After {
     if s[i..i + word.len()] == word { .At(i + word.len()) } else { .Wrong }
 }
 
-/// What completes an escape that the text cuts.
-const ESCAPE_ENDS: [str; 12] = [
-    "n", "0000", "000", "00", "0", "00\\udc00", "0\\udc00", "\\udc00", "udc00", "dc00", "c00", "0",
-]
+/// What completes an escape that the text cuts after a lone `\\` or after the first half of a pair.
+const ESCAPE_ENDS: [str; 7] = ["n", "\\udc00", "udc00", "dc00", "c00", "00", "0"]
 /// What completes a character that the text cuts.
 const SCALAR_ENDS: [[u8; 3]; 3] = [b"\x80\x80\x80", b"\xA0\x80\x80", b"\x90\x80\x80"]
 
@@ -113,6 +111,12 @@ fn string_after(s: [u8], from: u64) -> After {
         if (try escape_at(s, i)) is .Ok((_, next)) {
             run = next
             continue
+        }
+        // Zig refuses the second half of a pair without its first only at the fourth digit.
+        if s.len() - i < 6 && s[i..].starts_with(b"\\u") {
+            let digits = s[i + 2..].to_vec()
+            digits.push_bytes("0000")
+            if (try hex4(digits, 0)) is .Ok(_) { return .End }
         }
         for end in ESCAPE_ENDS {
             let whole = s[i..].to_vec()
