@@ -17,6 +17,8 @@ type Exports = {
   zeptos_command(engine: number, ptr: number, len: number): number
   zeptos_complete(engine: number, id: bigint, status: number, ptr: number, len: number): number
   zeptos_open(limits: number, host: number): number
+  /** Picks a bug of `engine-plants.ts`, in a module that holds them. */
+  zeptos_plant?(number: number): void
   zeptos_poll(engine: number): number
 }
 
@@ -77,6 +79,7 @@ function load(file: string): Machine {
       },
     },
   }).exports as unknown as Exports
+  exports.zeptos_plant?.(Number(process.env.ZEPTOS_PLANT ?? 0))
   const give = (text: Uint8Array) => {
     const at = exports.zeptos_allocate(engine, text.length)
     new Uint8Array(exports.memory.buffer).set(text, at)
@@ -352,8 +355,10 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
     for (let turn = 0; turn < 600; turn++) {
       const idle = open.length === 0
       if (idle && sent >= prompts && !r.chance(6)) break
-      if (idle || r.chance(25)) {
-        const kind = idle && sent < prompts ? 'send' : r.pick(['send', 'send', 'steer', 'cancel', 'replace', 'move', 'compact', 'notice', 'switch', 'yield', 'hooks', 'resume'])
+      // A cancel while hooks answer stops a wait that few other commands meet.
+      const asking = open.some((op) => kinds[op.kind] === 'hook') && r.chance(12)
+      if (idle || asking || r.chance(25)) {
+        const kind = asking ? 'cancel' : idle && sent < prompts ? 'send' : r.pick(['send', 'send', 'steer', 'cancel', 'replace', 'move', 'compact', 'notice', 'switch', 'yield', 'hooks', 'resume'])
         if (kind === 'send') {
           const again = r.chance(10)
           if (!again) sent++
@@ -386,7 +391,8 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
             command({ type: 'resume', crashes: r.below(9), entries: r.chance(30) ? entries.slice(0, -1) : entries, restore_queue: !r.chance(5), seq })
           }
           records = durable
-        } else command({ type: kind, request_id: pickId() })
+        } else if (kind === 'cancel' && r.chance(2)) command({ type: kind })
+        else command({ type: kind, request_id: pickId() })
         continue
       }
       // The host answers stores in their order, and the rest in any.
