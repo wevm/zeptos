@@ -26,8 +26,8 @@
   {
     "name": "cut-counts-as-crash",
     "file": "src/inbox/log.blood",
-    "find": "held.owner == l.me || held.cut && held.until != 0",
-    "replace": "held.owner == l.me"
+    "find": "core.text.same(held.owner, l.me) || held.cut && held.until != 0",
+    "replace": "core.text.same(held.owner, l.me)"
   },
   {
     "name": "wait-out-owner",

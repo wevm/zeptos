@@ -88,3 +88,12 @@ pub fn trim_left(text: [u8], drop: u8) -> [u8] from { text } {
 
 /// Whether `part` occurs in `text`.
 pub fn contains(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }
+
+/// Whether `a` and `b` hold the same bytes, for short texts where size matters more than speed: a Wasm module
+/// spends 900 bytes on std's `==`.
+@inline(never)
+pub fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}

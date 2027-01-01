@@ -30,7 +30,10 @@ const MEMBERS: [str; 12] = ["lease", "until", "host", "pid", "crashes", "cut", "
 
 /// Reads a row. A known field of the wrong kind refuses the whole row, also one that it does not use.
 priv fn read_row(bytes: [u8]) -> Row fails { core.json.Malformed } {
-    let d = core.json.parse(bytes)?
+    row_of(core.json.parse(bytes)?)?
+}
+
+fn row_of(d: core.json.Doc) -> Row fails { core.json.Malformed } {
     let at: [Option<u32>; 12] = [.None; 12]
     d.members(core.json.ROOT, MEMBERS, mut at)?
     let most = std.u32.MAX.to_u64()
@@ -66,9 +69,9 @@ priv fn read_row(bytes: [u8]) -> Row fails { core.json.Malformed } {
 
 /// The command of a message row, or empty for another row.
 priv fn read_command(bytes: [u8]) -> Vec<u8> {
-    // A row that does not read holds no command, whatever its `msg`.
-    if (try read_row(bytes)).is_err() { return [] }
     let .Ok(d) = try core.json.parse(bytes) else { return [] }
+    // A row that does not read holds no command, whatever its `msg`.
+    if (try row_of(d)).is_err() { return [] }
     let .Some(at) = d.get(core.json.ROOT, "msg") else { return [] }
     d.raw(at).to_vec()
 }

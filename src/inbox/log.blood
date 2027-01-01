@@ -183,9 +183,9 @@ fn Log.ingest_lease(mut l: Log, move held: Lease, open: Vec<u64>) {
         l.based = true
     }
     // X1: another process's lease row ends this process's hold, even one that already ended by the clock.
-    if held.owner != l.me && core.inbox.step(mut l.state, .Stopped) == .Stop { l.taken = true }
+    if !core.text.same(held.owner, l.me) && core.inbox.step(mut l.state, .Stopped) == .Stop { l.taken = true }
     let moved = match l.lease {
-        .Some(before) => before.owner != held.owner,
+        .Some(before) => !core.text.same(before.owner, held.owner),
         .None => false,
     }
     // X5: another process's lease row makes every later append of the last holder conflict, so a claimed
@@ -243,7 +243,7 @@ pub fn Log.cut_short(l: Log, now: u64) -> bool {
 
 pub fn Log.holder(l: Log, now: u64) -> Holder {
     match l.lease {
-        .Some(held) if held.until > now => if held.owner == l.me { .Mine } else { .Other },
+        .Some(held) if held.until > now => if core.text.same(held.owner, l.me) { .Mine } else { .Other },
         _ => .Free,
     }
 }
@@ -262,10 +262,8 @@ pub fn Log.role(l: Log) -> core.inbox.Role { l.state.role }
 /// The process id of the holder when another process on this machine holds the lease, so the host checks
 /// whether it still runs, or 0. A host that names no machine probes nothing.
 pub fn Log.probe(l: Log, now: u64) -> u32 {
-    match l.lease {
-        .Some(held) if l.holder(now) == .Other && !l.host.is_empty() && held.host == l.host => held.pid,
-        _ => 0,
-    }
+    let .Some(held) = l.lease else { return 0 }
+    if l.holder(now) == .Other && !l.host.is_empty() && core.text.same(held.host, l.host) { held.pid } else { 0 }
 }
 
 /// The messages that wait unclaimed.
@@ -277,18 +275,16 @@ pub fn Log.unclaimed(l: Log) -> u32 {
 
 /// How many holders stopped in the middle of the turn this process goes on with.
 pub fn Log.crashes(l: Log) -> u32 {
-    match l.lease {
-        .Some(held) if held.owner == l.me || held.cut && held.until != 0 => l.crashed,
-        .Some(held) if held.until != 0 => l.crashed.saturating_add(1),
-        _ => 0,
-    }
+    let .Some(held) = l.lease else { return 0 }
+    if core.text.same(held.owner, l.me) || held.cut && held.until != 0 { return l.crashed }
+    if held.until != 0 { l.crashed.saturating_add(1) } else { 0 }
 }
 
 /// This owner is about to store a journal record that starts with `head`. When it is the first one of a
 /// new turn, the holders that stopped before the turn no longer count. True when the lease row still
 /// counts them, so the owner writes it again before it stores the record.
 pub fn Log.storing(mut l: Log, head: [u8]) -> bool {
-    if head.len() < RECORD_HEAD || head[12] != INTENT || head[8..12] != b"\0\0\0\0" { return false }
+    if head.len() < RECORD_HEAD || head[12] != INTENT || !core.text.same(head[8..12], b"\0\0\0\0") { return false }
     if l.crashes() == 0 { return false }
     l.crashed = 0
     true
@@ -304,7 +300,7 @@ pub fn Log.lease_row(l: Log, until: u64) -> Vec<u8> {
         core.json.push_string(mut out, l.host)
     }
     if l.pid != 0 { push_number(mut out, ",\"pid\":", l.pid.to_u64()) }
-    if l.lease is .Some(held) && held.owner == l.me && until != 0 && until < held.until {
+    if l.lease is .Some(held) && core.text.same(held.owner, l.me) && until != 0 && until < held.until {
         out.push_bytes(",\"cut\":true")
     }
     let count = if until == 0 { 0 } else { l.crashes() }
@@ -338,7 +334,7 @@ pub fn Log.may_lease(l: Log, now: u64, dead: bool) -> bool {
 pub fn Log.owned(mut l: Log) -> bool {
     if l.taken { return false }
     let held = match l.lease {
-        .Some(held) => held.until != 0 && held.owner == l.me,
+        .Some(held) => held.until != 0 && core.text.same(held.owner, l.me),
         .None => false,
     }
     if held && l.state.role != .Owning {

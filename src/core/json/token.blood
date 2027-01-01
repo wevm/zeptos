@@ -16,7 +16,7 @@ pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
 fn read_word(s: [u8], at: u64, word: [u8]) -> u64 fails { Malformed } {
     let to = at + word.len()
-    if to > s.len() || s[at..to] != word { fail Malformed {} }
+    if to > s.len() || !core.text.same(s[at..to], word) { fail Malformed {} }
     to
 }
 

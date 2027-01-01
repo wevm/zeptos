@@ -20,10 +20,7 @@ fn with_log(raw: u64, f: (mut inbox.Log) -> u64) -> u64 {
 /// Fills the result behind `reply` with what `f` answers about the log behind `raw`.
 @inline(never)
 fn reply_log(reply: u64, raw: u64, f: (mut inbox.Log) -> Reply) -> u32 needs { Shim } {
-    let .Claimed((lease, logs)) = move std.hot.try_box_lease<Vec<inbox.Log>>(raw, LOG) else { return 0 }
-    let answer = f(mut logs[0])
-    std.hot.box_restore(move lease, move logs)
-    answer.fill(reply)
+    with_log(raw) { mut l => f(mut l).fill(reply).to_u64() }.to_u32()
 }
 
 @export("zeptos_blood_inbox_open")
