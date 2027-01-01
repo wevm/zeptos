@@ -1,0 +1,320 @@
+// The tree core against specs/010-tree/tla/Tree.tla. The lab walks `core.tree.State.step` along every edge of TLC's
+// state graphs and along seeded random walks.
+//
+// The lab is the host: it keeps the messages, the routes that it carries and the parents' journal keys, and changes
+// them only as the plans say. The model numbers nodes from 1 and the core from 0, and the model's host is N + 1. At
+// the end of each walk, `probe` also asks the core for what the model has no edge for.
+namespace tree_lab
+
+/// The constants of a config: `MaxDepth`, `Cap`, `Budget` and `Kin`. `Kin` is `max_up` of every rule.
+@derive(Copy)
+struct Config { depth: u8, cap: u32, budget: u64, kin: u8 }
+
+/// The names of both enums are those of the model.
+@derive(Copy, Eq)
+enum Letter { Unsent, Queued, Read, Refused, Dropped }
+
+@derive(Copy, Eq)
+enum Flight { None, Route, Delivered }
+
+/// What the host keeps of a node.
+@derive(Copy)
+struct Kept {
+    flight: Flight = .None
+    /// The revision whose key the parent's journal holds.
+    known: u32 = 0
+    /// How many completions the parent admitted.
+    admits: u32 = 0
+    last_read: u32 = 0
+    made: u32 = 0
+}
+
+/// A message, from its send on.
+@derive(Copy)
+struct Sent { state: Letter = .Unsent, to: u32 = 0 }
+
+struct World {
+    config: Config
+    tree: core.tree.State
+    nodes: Vec<Kept>
+    sent: Vec<Sent>
+    clock: u32 = 1
+    bad_auth: bool = false
+    bad_msg: bool = false
+    side_close: bool = false
+    spends: u32 = 0
+    crashes: u32 = 0
+}
+
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 4 { return .Err("usage: labs tree GRAPH MAX_DEPTH CAP BUDGET KIN") }
+    let config = Config {
+        depth: number(args[0]).to_u8(),
+        cap: number(args[1]),
+        budget: number(args[2]).to_u64(),
+        kin: number(args[3]).to_u8(),
+    }
+    g.conform(1000) { path => replay(g, path, config) }
+}
+
+fn number(text: str) -> u32 { graph.number_of(std.bytes.of_str(text)) }
+
+fn replay(g: graph.Graph, path: [u32], config: Config) -> Option<graph.Mismatch> {
+    let at = g.start_of(path)
+    let w = begin(g, at, config)
+    if differs(w, g, at) is .Some(field) { return .Some(mismatch(w, 0, field)) }
+    for i in 0..path.len() {
+        at = g.edges[path[i].to_u64()].to
+        if !apply(mut w, g.label(path[i])) { return .Some(mismatch(w, i + 1, "plan")) }
+        if differs(w, g, at) is .Some(field) { return .Some(mismatch(w, i + 1, field)) }
+    }
+    if probe(w, g, at) is .Some(event) { return .Some(mismatch(w, path.len(), event)) }
+    .None
+}
+
+fn mismatch(w: World, at: u64, field: str) -> graph.Mismatch {
+    let out: Vec<u8> = []
+    for i in 0..w.tree.nodes.len() { push_node(mut out, i, w.tree.nodes[i]) }
+    graph.Mismatch { at, field: field.clone(), core: std.text.from_utf8_lossy(out) }
+}
+
+fn begin(g: graph.Graph, start: u32, config: Config) -> World {
+    let nodes = graph.tuple_len(g.text(start, b"st"))
+    let rule = core.tree.Rule { max_up: config.kin }
+    let limits = core.tree.Limits { max_depth: config.depth, unread: config.cap }
+    let policy = core.tree.Policy { delegate: rule, interrupt: rule, close: rule, budget: rule }
+    let w = World {
+        config,
+        tree: core.tree.State.new(nodes.to_u32(), limits, policy, config.budget),
+        nodes: Vec.filled(nodes, Kept {}),
+        sent: Vec.filled(graph.tuple_len(g.text(start, b"msg")), Sent {}),
+    }
+    w.nodes[0].made = 1
+    w
+}
+
+fn step(mut s: core.tree.State, event: core.tree.Event) -> core.tree.Plan { core.tree.State.step(mut s, event) }
+
+/// Applies an action of the model. False when a plan contradicts it.
+fn apply(mut w: World, label: [u8]) -> bool {
+    let (name, rest) = core.text.cut(label, '(')
+    let text = if rest is .Some(args) { args[..args.len() - 1] } else { b"" }
+    let (first, second) = core.text.cut(text, ',')
+    // The model's numbers, and the ids of the core that they name when they name a node.
+    let p = if first.is_empty() { 0 } else { graph.number_of(first) }
+    let q = if second is .Some(number) { graph.number_of(number) } else { 0 }
+    let (a, b) = (id_of(w, p), id_of(w, q))
+    if name == b"Spawn" { return spawned(mut w, a, a, q) }
+    if name == b"HostSpawn" { return spawned(mut w, core.tree.HOST, a, q) }
+    if name == b"Start" { return step(mut w.tree, .Start { node: a }) == .Nothing }
+    if name == b"Send" { return send(mut w, a, b) }
+    if name == b"Read" { return read(mut w, a) }
+    if name == b"Finish" { return finish(mut w, a) }
+    if name == b"Deliver" { return deliver(mut w, a) }
+    if name == b"Confirm" { return confirm(mut w, a) }
+    if name == b"Recover" {
+        w.nodes[a.to_u64()].flight = .Route
+        return step(mut w.tree, .Recover { node: a }) == core.tree.Plan.Route(w.tree.node(a).revision)
+    }
+    if name == b"Close" { return close(mut w, a, b) }
+    if name == b"Stop" { return stop(mut w, a) }
+    if name == b"Spend" {
+        w.spends += 1
+        return step(mut w.tree, .Spend { node: a, units: 1 }) == .Nothing
+    }
+    assert name == b"Crash"
+    // The routes that the host carried are lost.
+    for i in 0..w.nodes.len() { w.nodes[i].flight = .None }
+    w.crashes += 1
+    true
+}
+
+fn id_of(w: World, number: u32) -> u32 {
+    if number == 0 { return core.tree.NONE }
+    if number.to_u64() > w.nodes.len() { core.tree.HOST } else { number - 1 }
+}
+
+fn spawned(mut w: World, caller: u32, parent: u32, grant: u32) -> bool {
+    let .Created(id) = step(mut w.tree, .Spawn { caller, parent, grant: grant.to_u64() }) else { return false }
+    w.nodes[id.to_u64()].made += 1
+    true
+}
+
+fn send(mut w: World, source: u32, target: u32) -> bool {
+    // The model also sends to nodes that do not exist yet.
+    let started = w.tree.has(target) && w.tree.node(target).status.is_started()
+    let state: Letter = match step(mut w.tree, .Message { source, target }) {
+        .Admit => .Queued,
+        .Refused(_) => .Refused,
+        _ => return false,
+    }
+    if state == .Queued && !started { w.bad_msg = true }
+    w.sent[w.clock.to_u64() - 1] = Sent { state, to: target }
+    w.clock += 1
+    true
+}
+
+fn read(mut w: World, node: u32) -> bool {
+    // The newest first, so a core that takes the first of the list reads the wrong one.
+    let pending: Vec<u64> = []
+    for i in 0..w.sent.len() { if is_queued(w.sent[i], node) { pending.push(i + 1) } }
+    pending.reverse()
+    let .Take(seq) = step(mut w.tree, .Read { node, pending }) else { return false }
+    if seq == 0 || seq > w.sent.len() { return false }
+    w.sent[seq - 1].state = .Read
+    w.nodes[node.to_u64()].last_read = seq.to_u32()
+    true
+}
+
+fn is_queued(m: Sent, node: u32) -> bool { m.state == .Queued && m.to == node }
+
+fn finish(mut w: World, node: u32) -> bool {
+    let plan = step(mut w.tree, .Finish { node, outcome: .Completed })
+    if plan != core.tree.Plan.Route(w.tree.node(node).revision) { return false }
+    let at = node.to_u64()
+    if w.nodes[at].flight != .Delivered { w.nodes[at].flight = .Route }
+    true
+}
+
+fn deliver(mut w: World, node: u32) -> bool {
+    let at = node.to_u64()
+    let revision = w.tree.node(node).revision
+    match step(mut w.tree, .Deliver { node, known: w.nodes[at].known == revision }) {
+        .Admit => { w.nodes[at].admits += 1 },
+        .Existing => {},
+        _ => return false,
+    }
+    w.nodes[at].known = revision
+    w.nodes[at].flight = .Delivered
+    true
+}
+
+fn confirm(mut w: World, node: u32) -> bool {
+    let at = node.to_u64()
+    let known = w.nodes[at].known
+    w.nodes[at].flight = if known < w.tree.node(node).revision { .Route } else { .None }
+    step(mut w.tree, .Routed { node, revision: known }) == .Nothing
+}
+
+fn close(mut w: World, caller: u32, node: u32) -> bool {
+    if caller != core.tree.HOST {
+        if !allowed(w, caller, node) { w.bad_auth = true }
+        if !above(w, caller, node) { w.side_close = true }
+    }
+    step(mut w.tree, .Close { caller, node }) == .Close
+}
+
+fn stop(mut w: World, node: u32) -> bool {
+    if step(mut w.tree, .StopNext) != core.tree.Plan.Stop(node) { return false }
+    let count: u32 = 0
+    for i in 0..w.sent.len() {
+        if !is_queued(w.sent[i], node) { continue }
+        w.sent[i].state = .Dropped
+        count += 1
+    }
+    step(mut w.tree, .Stopped { node }) == core.tree.Plan.Dropped(count)
+}
+
+/// Whether `a` is a strict ancestor of `b` in the core's table, by the lab's own walk.
+fn above(w: World, a: u32, b: u32) -> bool {
+    let at = w.tree.node(b).parent
+    while at != core.tree.NONE {
+        if at == a { return true }
+        at = w.tree.node(at).parent
+    }
+    false
+}
+
+/// The model's `Allowed`: at most `Kin` steps up from `caller` to the common ancestor, and one or more down.
+fn allowed(w: World, caller: u32, target: u32) -> bool {
+    if caller == target || above(w, target, caller) { return false }
+    let up: u32 = 0
+    let at = caller
+    while !above(w, at, target) {
+        at = w.tree.node(at).parent
+        up += 1
+    }
+    up <= w.config.kin.to_u32()
+}
+
+/// The first variable of the model that the core's table, or the world that its plans left, does not have.
+fn differs(w: World, g: graph.Graph, n: u32) -> Option<str> {
+    for i in 0..w.nodes.len() { if node_differs(w, i, g, n) is .Some(field) { return .Some(field) } }
+    for i in 0..w.sent.len() {
+        if item(g, n, b"msg", i) != letter_name(w.sent[i].state) { return .Some("msg") }
+        // A message that is not sent has no target, which the model writes as 0.
+        let to = if w.sent[i].state == .Unsent { 0 } else { w.sent[i].to + 1 }
+        if count(g, n, b"to", i) != to { return .Some("to") }
+    }
+    if g.number(n, b"next") != w.tree.count() + 1 { return .Some("next") }
+    if g.number(n, b"clock") != w.clock { return .Some("clock") }
+    if g.flag(n, b"badAuth") != w.bad_auth { return .Some("badAuth") }
+    if g.flag(n, b"badMsg") != w.bad_msg { return .Some("badMsg") }
+    if g.flag(n, b"sideClose") != w.side_close { return .Some("sideClose") }
+    if g.number(n, b"spends") != w.spends { return .Some("spends") }
+    if g.number(n, b"crashes") != w.crashes { return .Some("crashes") }
+    .None
+}
+
+fn node_differs(w: World, i: u64, g: graph.Graph, n: u32) -> Option<str> {
+    let id = i.to_u32()
+    let made = w.tree.has(id)
+    let node = if made { w.tree.node(id) } else { core.tree.Node {} }
+    if item(g, n, b"st", i) != (if made { status_name(node.status) } else { b"absent" }) { return .Some("st") }
+    if made {
+        let parent = if node.parent == core.tree.NONE { 0 } else { node.parent + 1 }
+        if count(g, n, b"parent", i) != parent { return .Some("parent") }
+        if count(g, n, b"depth", i) != node.depth.to_u32() { return .Some("depth") }
+    }
+    if count(g, n, b"grant", i).to_u64() != node.grant { return .Some("grant") }
+    if count(g, n, b"spent", i).to_u64() != node.spent { return .Some("spent") }
+    if count(g, n, b"held", i).to_u64() != node.held { return .Some("held") }
+    if count(g, n, b"rev", i) != node.revision { return .Some("rev") }
+    if count(g, n, b"routed", i) != node.routed { return .Some("routed") }
+    let queued: u32 = 0
+    for m in w.sent { if is_queued(m, id) { queued += 1 } }
+    if node.unread != queued { return .Some("unread") }
+    let kept = w.nodes[i]
+    if item(g, n, b"flight", i) != flight_name(kept.flight) { return .Some("flight") }
+    if count(g, n, b"known", i) != kept.known { return .Some("known") }
+    if count(g, n, b"admits", i) != kept.admits { return .Some("admits") }
+    if count(g, n, b"lastRead", i) != kept.last_read { return .Some("lastRead") }
+    if count(g, n, b"made", i) != kept.made { return .Some("made") }
+    .None
+}
+
+/// Item `i` of a variable that is a tuple.
+fn item(g: graph.Graph, n: u32, name: [u8], i: u64) -> [u8] from { g } { graph.element(g.text(n, name), i) }
+
+fn count(g: graph.Graph, n: u32, name: [u8], i: u64) -> u32 { graph.number_of(item(g, n, name, i)) }
+
+/// The model ends each turn as completed, so it has no name for the other two ends.
+fn status_name(s: core.tree.Status) -> [u8] {
+    match s {
+        .Pending => b"pending",
+        .Running => b"running",
+        .Completed => b"completed",
+        .Interrupted => b"interrupted",
+        .Failed => b"failed",
+        .Closing => b"closing",
+        .Closed => b"closed",
+    }
+}
+
+fn letter_name(l: Letter) -> [u8] {
+    match l {
+        .Unsent => b"unsent",
+        .Queued => b"queued",
+        .Read => b"read",
+        .Refused => b"refused",
+        .Dropped => b"dropped",
+    }
+}
+
+fn flight_name(f: Flight) -> [u8] {
+    match f {
+        .None => b"none",
+        .Route => b"route",
+        .Delivered => b"delivered",
+    }
+}

@@ -51,7 +51,7 @@ the call goes out (J3, J10). The call then runs in the local workspace, or trave
 
 ### The core
 
-The [core](../../src/core/delegate.zig) holds the phase of one call, what the cell read and what the
+The [core](../../src/core/delegate/delegate.blood) holds the phase of one call, what the cell read and what the
 journal stores.
 
 ```mermaid
@@ -220,7 +220,7 @@ later call may store a newer checkpoint.
 Six planted faults in the model each violate their law. Three witnesses reach a conflict, a saved
 result that lands again and an unknown outcome for a command that ran.
 
-The [lab](../../tests/labs/delegate_lab.zig) walks the core along every edge of both graphs and 1,000
+The [lab](../../tests/labs/delegate/walk.blood) walks the core along every edge of both graphs and 1,000
 random walks of each. It compares the phase, the outcome and the journal's record.
 
 Two Lean files prove the laws without those bounds:
@@ -228,12 +228,12 @@ Two Lean files prove the laws without those bounds:
 - [Delegate.lean](lean/Delegate.lean) takes any files, any edits of the cell, any number of checkpoints and any number of crashes. `runs_once`, `saved_first`, `whole` and `newer_edit_stays` are G1 to G4. For G5, `owed_progresses` and `rank_falls` give the call at most five steps after the last crash. `merge_again` shows that a landing may repeat.
 - [Record.lean](lean/Record.lean) takes any base and any tree. `untouched`, `removed`, `written` and `replaced` are G6 at every path. The merge that reads the record is Zembed's, transcribed from its source.
 
-Each file holds an executable copy of the Zig code. One [lab](../../tests/labs/delegate_model_lab.zig)
+Each file holds an executable copy of the code. One [lab](../../tests/labs/delegate/model.blood)
 runs every sequence of four events and 2,000 longer runs through `step`. The
-[other](../../tests/labs/record_model_lab.zig) compares the record of 4,000 random trees over 14 paths.
-Seventeen planted faults in the copies each break a proof, and 19 in the Zig code each fail a lab.
+[other](../../tests/labs/delegate/record.blood) compares the record of 4,000 random trees over 14 paths.
+Seventeen planted faults in the copies each break a proof, and 19 in the code each fail a lab.
 
-The [simulation](../../src/sim/delegate.zig) runs the real engine, journal, sandbox and hand server, and
+The [simulation](../../bindings/zig/sim/delegate.zig) runs the real engine, journal, sandbox and hand server, and
 the commands are real Perl processes. A seed picks one of 8 crash settings, one of 4 cells and whether
 the checkpoint still loads. The first $8 \cdot 4 \cdot 2 = 64$ seeds cover each combination once.
 
@@ -277,11 +277,11 @@ zig build sim -Dsim=delegate -Dseed=14
 
 ## References
 
-- [Core](../../src/core/delegate.zig): `State`, `Event`, `Plan`, `Restart`, `landing`, `step`
-- [Scratch tree](../../src/workspace/delegate.zig): `prepare`, `finish`
-- [Record](../../src/workspace/record.zig): `of`
-- Sandbox in [Zig](../../src/sdk/sandbox.zig) (`writeBase`, `land`), [TypeScript](../../bindings/ts/src/internal/Cell.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Cell.swift)
-- [Engine](../../src/engine.zig): `saveReceipt`, `storedNest`, `withoutBase`
+- [Core](../../src/core/delegate/delegate.blood): `State`, `Event`, `Plan`, `LANDING`, `step`
+- [Scratch tree](../../src/workspace/delegate/delegate.blood): `prepare`, `finish`
+- [Record](../../src/workspace/delegate/record.blood): `record`
+- Sandbox in [Zig](../../bindings/zig/sdk/sandbox.zig) (`writeBase`, `land`), [TypeScript](../../bindings/ts/src/internal/Cell.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Cell.swift)
+- Engine, in [nested calls](../../src/engine/nest.blood) and [restarts](../../src/engine/thaw.blood): `without_base`, `stored_nest`
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the code](tla/mutations.json) and [in the proofs](lean/mutations.json)
 

@@ -5,9 +5,11 @@ Package {
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
         Dep { name: "cells_lab" },
+        Dep { name: "delegate_lab" },
         Dep { name: "graph" },
         Dep { name: "hands_lab" },
         Dep { name: "lean" },
+        Dep { name: "tree_lab" },
         Dep { name: "turn_lab" },
     ]
 }

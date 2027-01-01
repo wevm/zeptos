@@ -21,7 +21,7 @@ other children, and two agents that wait on each other never end.
 
 A **node** is one agent. Node 0 is the **root**, the session that the host opened. Every other node
 has a parent that never changes. IDs come from one counter, so no ID returns after a close or a
-restart. The [core](../../src/core/tree.zig) holds the table of nodes.
+restart. The [core](../../src/core/tree/tree.blood) holds the table of nodes.
 
 ```mermaid
 stateDiagram-v2
@@ -356,9 +356,9 @@ Thirteen planted faults in the model each violate their law. Four witnesses reac
 a route repeated after a crash, a finish that overtakes a delivery and a close outside the caller's
 descendants.
 
-The [lab](../../tests/labs/tree_lab.zig) walks the core along every edge of the six graphs. After
-each walk it also tries each close, message, spawn and spend. The core must accept exactly what the
-model enables.
+The [lab](../../tests/labs/tree/walk.blood) walks the core along every edge of the six graphs. After
+each walk it also [tries](../../tests/labs/tree/probe.blood) each close, message, spawn and spend.
+The core must accept exactly what the model enables.
 
 [Tree.lean](lean/Tree.lean) proves the laws for every shape, depth, cap, budget and policy, and for
 any run. `tree_keeps_laws` holds E1, E2's cap, E5 and E6 after each event. `completions_arrive_once`
@@ -370,7 +370,7 @@ closing subtree always has a next leaf to stop (`closing_moves`), and each stop 
 fewer (`stop_ends_one`), so a close ends.
 
 The proof speaks about a Lean copy of `step`. The
-[differential lab](../../tests/labs/tree_model_lab.zig) gives 2,000 random runs to the copy and to
+[differential lab](../../tests/labs/tree/model.blood) gives 2,000 random runs to the copy and to
 the core, and requires equal plans and states. Fifteen planted faults in the copy each break a proof.
 
 Eleven planted bugs in the core fail both labs, and seven of them also fail a check through a host. No
@@ -378,7 +378,7 @@ host reaches the other four. Hosts pass one message per read (`newest_first`), r
 routes (`recover_always`), confirm a route in the step that delivers it (`confirm_latest`) and never
 meter (`overspend`).
 
-The [simulation](../../src/sim/tree.zig) runs the real [mail and tool code](../../src/tree/tree.zig)
+The [simulation](../../bindings/zig/sim/tree.zig) runs the real [mail and tool code](../../src/tree/table.blood)
 on trees of up to 24 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
 takes 2,000 seeds and the gate 300.
 
@@ -412,9 +412,9 @@ zig build mutate -Dpackets=sim-tree
 
 ## References
 
-- [Core](../../src/core/tree.zig): `Node`, `Policy`, `State`, `relation`, `allows`, `step`
-- [Mail, tools and restore](../../src/tree/tree.zig): `Table`, `Hooks`, `serve`, `closeSubtree`
-- [Native host](../../src/host/tree.zig) and [SDK snapshot](../../src/sdk/tree.zig)
+- [Core](../../src/core/tree/tree.blood): `Node`, `Policy`, `State`, `relation`, `allows`, `step`
+- [Table](../../src/tree/table.blood), [mail](../../src/tree/mail.blood), [turns](../../src/tree/turns.blood), [tools](../../src/tree/tools.blood), [spawns](../../src/tree/spawn.blood), [closes](../../src/tree/close.blood) and [restore](../../src/tree/rows.blood): `Table`, `Hooks`, `serve`, `begin_close`
+- [Native host](../../bindings/zig/host/tree.zig) and [SDK snapshot](../../bindings/zig/sdk/tree.zig)
 - [Journal](../006-journal/README.md), [prompt queue](../004-queue/README.md), [session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json), [in the proof](lean/mutations.json) and [in the mail code](dst/tree.mutations.json)
 
