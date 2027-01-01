@@ -4,6 +4,7 @@
  * reach the rare states. `words` counts the plans and failures that the walks reached.
  * @module
  */
+import * as Attachments from './internal/cores/Attachments.ts'
 import * as Cells from './internal/cores/Cells.ts'
 import * as Classify from './internal/cores/Classify.ts'
 import * as Compaction from './internal/cores/Compaction.ts'
@@ -22,6 +23,7 @@ export const prefix = 'probe'
 export const words = /\b(?:Plan|Refusal|Answer|Timer|Kind|Reason)\.[A-Za-z]+/g
 
 const scripts = {
+  attachments: Attachments.script,
   cells: Cells.script,
   classify: Classify.script,
   compaction: Compaction.script,

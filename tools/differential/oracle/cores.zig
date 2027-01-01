@@ -19,6 +19,7 @@ comptime {
     _ = @import("cores_journal.zig");
     _ = @import("cores_compaction.zig");
     _ = @import("cores_cells.zig");
+    _ = @import("cores_attachments.zig");
 }
 
 const Result = struct { text: []u8 };
