@@ -22,7 +22,7 @@ export const protocols = {
   plain: 'anthropic-messages',
 } as const satisfies Record<Provider.Harness, Provider.Protocol>
 
-/** The ids that `models` holds, sorted, as `Definition.list` in `src/core/catalog.zig` returns them. */
+/** The ids that `models` holds, sorted, as `Definition.list` in `bindings/zig/core/catalog.zig` returns them. */
 export function list(models: Provider.define.Options['models']): readonly string[] {
   if (typeof models !== 'string') return Object.keys(models ?? {}).sort()
   return models
@@ -32,7 +32,7 @@ export function list(models: Provider.define.Options['models']): readonly string
     .sort()
 }
 
-/** What `models` knows of the model `id`, as `readModel` in `src/core/catalog.zig` reads a line. */
+/** What `models` knows of the model `id`, as `readModel` in `bindings/zig/core/catalog.zig` reads a line. */
 export function find(
   models: Provider.define.Options['models'],
   id: string,

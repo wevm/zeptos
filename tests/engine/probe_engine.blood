@@ -1,4 +1,4 @@
-// The Blood half of tests/engine/probe_engine.c, which tests/engine/library.sh adds to `blood/capi` in a copy of the tree.
+// The Blood half of tests/engine/probe_engine.c, which tests/engine/library.sh adds to `src/capi` in a copy of the tree.
 namespace capi
 
 @export("zeptos_blood_engine_internals")

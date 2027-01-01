@@ -1,49 +1,49 @@
 [
   {
     "name": "retry-hint-below-backoff",
-    "file": "blood/core/retry/retry.blood",
+    "file": "src/core/retry/retry.blood",
     "find": "delay = std.num.max(hinted(after, jitter, patient), delay)",
     "replace": "delay = hinted(after, jitter, patient)"
   },
   {
     "name": "classify-quota-anywhere",
-    "file": "blood/core/retry/classify.blood",
+    "file": "src/core/retry/classify.blood",
     "find": "http.status == 429 && !is_quota(http.body) ||",
     "replace": "http.status == 429 ||"
   },
   {
     "name": "journal-next-in-late-batch",
-    "file": "blood/core/journal/journal.blood",
+    "file": "src/core/journal/journal.blood",
     "find": "if s.cancelling && (intent.is_none() || kind.is_call()) {",
     "replace": "if s.cancelling && intent.is_none() {"
   },
   {
     "name": "compaction-due-above",
-    "file": "blood/core/compaction/compaction.blood",
+    "file": "src/core/compaction/compaction.blood",
     "find": "s.estimate.saturating_add(tokens) >= most",
     "replace": "s.estimate.saturating_add(tokens) > most"
   },
   {
     "name": "cells-settle-while-busy",
-    "file": "blood/core/cells/cells.blood",
+    "file": "src/core/cells/cells.blood",
     "find": "if cell.busy { cell.settled += 1 }\n            cell.busy = true",
     "replace": "cell.busy = true"
   },
   {
     "name": "hooks-last-input",
-    "file": "blood/core/hooks/hooks.blood",
+    "file": "src/core/hooks/hooks.blood",
     "find": "if can.input && merged.updated_input.is_none() &&",
     "replace": "if can.input &&"
   },
   {
     "name": "price-tier-at-bound",
-    "file": "blood/core/price/price.blood",
+    "file": "src/core/price/price.blood",
     "find": "if context > tier.above {",
     "replace": "if context >= tier.above {"
   },
   {
     "name": "catalog-models-after-an-empty-provider",
-    "file": "blood/core/catalog/list.blood",
+    "file": "src/core/catalog/list.blood",
     "find": "if count > 0 { c.models += count + 1 }",
     "replace": "c.models += count + 1"
   }

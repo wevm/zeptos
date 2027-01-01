@@ -2,7 +2,7 @@
 //! `tests/openai_chat.zig` compares the Zig one. A library of `tests/engine/library.sh` serves the reducer.
 //!
 //! Every stream in `tests/fixtures/openai-chat` goes through `core.sse` and `core.protocol.chat` whole, a byte at a time, and split at
-//! every byte. The comparison applies the mapping that `tests/openai_chat.zig` states. `blood/reply/chat_tests.blood` compares the
+//! every byte. The comparison applies the mapping that `tests/openai_chat.zig` states. `src/reply/chat_tests.blood` compares the
 //! messages of a request with the bodies in `tests/oracle/openai-chat/writer`.
 const std = @import("std");
 const testing = std.testing;

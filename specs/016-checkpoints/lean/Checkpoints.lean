@@ -4,7 +4,7 @@ them, and a damaged append is refused instead of dropped. `Checkpoints.tla` mode
 and renames around the file. This file proves what its bytes decide, for every file and any checksum,
 in core Lean with no library. It also bounds what checkpoints cost.
 
-`frame` and `parse` are `writeFrame` and `parse` of `src/host/journal.zig` for version 1, without
+`frame` and `parse` are `writeFrame` and `parse` of `bindings/zig/host/journal.zig` for version 1, without
 the header. `tests/labs/checkpoints_model_lab.zig` compares both with the Zig code.
 -/
 

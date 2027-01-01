@@ -8,7 +8,7 @@ import * as Path from 'node:path'
 import type * as Random from '../Random.ts'
 import * as Script from './Script.ts'
 
-const list = Fs.readFileSync(Path.join(import.meta.dirname, '../../../../blood/core/catalog/providers.inc'), 'utf8')
+const list = Fs.readFileSync(Path.join(import.meta.dirname, '../../../../src/core/catalog/providers.inc'), 'utf8')
 const providers = list.slice(0, list.indexOf('\n\n')).split('\n').map((line) => line.split('\t'))
 const lines = list.slice(list.indexOf('\n\n') + 2).split('\n')
 

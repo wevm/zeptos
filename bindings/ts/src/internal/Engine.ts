@@ -5,7 +5,7 @@
  * requires (`src/abi.zig`). The layout constants mirror `src/abi.golden`.
  *
  * Background notices reach the engine as `notice` commands at two merge points, as
- * `src/host/drive.zig` places them: before each tool answer, and at a hold,
+ * `bindings/zig/host/drive.zig` places them: before each tool answer, and at a hold,
  * which waits until a notice was pushed or nothing of the session is busy. When a run ends,
  * completed, failed, or cancelled, and when the engine closes, the host reaps its background work.
  *
@@ -14,20 +14,20 @@
  * answer. Each answer carries the host's monotonic clock in milliseconds, and a 0 ms one is
  * answered before the operations queued after it run, so it stamps the start of a cell call. A
  * failed response reports its retry headers with its status, and a read that times out reports
- * status 2, so the engine classifies the failure (`src/core/retry.zig`). A request that failed for
+ * status 2, so the engine classifies the failure (`src/core/retry`). A request that failed for
  * want of a network (`Network.ts`) reports status 3. An HTTP-date `retry-after` reaches the engine
  * as `retry-after-ms`, since the engine reads no clock. Each attempt of a model call ends by
  * `deadlines.attemptMs`, however often its stream sends bytes (`specs/003-retry` R10). A throttled
  * answer with a Retry-After holds the provider's later requests in `limiter`, which the sessions of
  * one provider share.
  *
- * At most `maxRunning` tool calls run at once, as `max_running` in `src/host/drive.zig`, and a
+ * At most `maxRunning` tool calls run at once, as `max_running` in `bindings/zig/host/drive.zig`, and a
  * batch's later calls start as earlier ones end. A tool call past `deadlines.toolMs` is aborted
  * and answered as an error, and a permit past `deadlines.permitMs` is denied, so a hung tool or
  * permit cannot hold a turn open.
  *
  * A `store` goes to the host's `store` with every other `store` queued at that moment, and each
- * is answered in order once it settles, as `src/host/drive.zig` batches them for one sync.
+ * is answered in order once it settles, as `bindings/zig/host/drive.zig` batches them for one sync.
  *
  * A `cell` goes to the host's `cells`, which runs it at once (`Cell.ts`), and a `cancel` of it
  * drops the cell. Each report gets `now`, the clock `wait` answers carry (`specs/007-cells`). A
@@ -62,7 +62,7 @@ export type Engine = {
   command(command: Command): Status
 }
 
-/** A JSON command, as `src/engine.zig` reads it, in its wire field order. */
+/** A JSON command, as `src/engine` reads it, in its wire field order. */
 export type Command = Readonly<Record<string, unknown>> & {
   type:
     | 'cancel'
@@ -195,7 +195,7 @@ const limits = {
   tool_calls: [20, 64],
 } as const
 
-/** The most tool calls an engine runs at once, `max_running` in `src/host/drive.zig`. */
+/** The most tool calls an engine runs at once, `max_running` in `bindings/zig/host/drive.zig`. */
 const maxRunning = 16
 
 /** `OpHeader` from `src/abi.golden`. */
@@ -249,7 +249,7 @@ type Op = {
 
 /**
  * The flags of a `tool` operation the session's hand runs as a cell (`cell_flag` in
- * `src/engine.zig`).
+ * `src/engine`).
  */
 const cellFlag = 2
 
@@ -417,7 +417,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
     let pushed = 0
     for (const text of host.notices?.() ?? []) {
       const bytes = encoder.encode(JSON.stringify({ type: 'notice', text }))
-      // A full queue, or a harness without notices, loses the notice, as in src/host/drive.zig.
+      // A full queue, or a harness without notices, loses the notice, as in bindings/zig/host/drive.zig.
       if (exports.zeptos_command(handle, write(bytes), bytes.length) === 0) pushed++
     }
     return pushed
@@ -614,7 +614,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
           return complete(op.id, 2, encoder.encode(attemptText()))
         if (next === undefined) {
           // The engine closes the stream, which cancels the abandoned read.
-          // The text words the failure as `src/host/net.zig` does.
+          // The text words the failure as `bindings/zig/host/net.zig` does.
           return complete(
             op.id,
             2,
@@ -626,7 +626,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
         }
         // A transport's timeout is a stalled stream, which the engine counts apart.
         // A body the server cut off mid-chunk is `terminated` in undici, and is worded with the
-        // error `src/host/net.zig` reports for it, so the failure reads the same in both hosts.
+        // error `bindings/zig/host/net.zig` reports for it, so the failure reads the same in both hosts.
         if (next instanceof Error)
           return complete(
             op.id,
@@ -758,7 +758,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
 
     const payload = decoder.decode(op.payload)
     // The engine writes the input last, after two escaped strings, so the first `","input":`
-    // starts it, as src/host/drive.zig reads it.
+    // starts it, as bindings/zig/host/drive.zig reads it.
     const key = '","input":'
     const call: Call = {
       ...(JSON.parse(payload) as Omit<Call, 'cell' | 'raw'>),
@@ -814,7 +814,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
     complete(op.id, result.error ? 1 : 0, encoder.encode(result.text))
   }
 
-  /** The text of a missed attempt deadline, as `src/host/net.zig` words it. */
+  /** The text of a missed attempt deadline, as `bindings/zig/host/net.zig` words it. */
   function attemptText(): string {
     return `the attempt passed its deadline of ${Math.floor(host.deadlines.attemptMs / 1000)} s`
   }

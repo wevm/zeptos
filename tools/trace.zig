@@ -22,7 +22,7 @@
 //!
 //! The test is an integration test (`AGENTS.md`, Testing): `scenario:NAME` in
 //! `tests/scenarios/scenarios.json`, `replay:TEXT` printed by `tests/replay/replay.zig` or a case
-//! in `tests/replay/cases.json`, or `sim:NAME` in `src/sim`. Each mutation names the test in
+//! in `tests/replay/cases.json`, or `sim:NAME` in `bindings/zig/sim`. Each mutation names the test in
 //! its `check`, so `zig build mutants` can run it against the planted bug. A law whose bug
 //! no host can reach names `lab:NAME`, and its mutation states why in `unreachable`. A packet
 //! that has not moved off unit tests yet names `zig:path#test name`.
@@ -174,7 +174,7 @@ fn checkHost(
     if (!breaks) problems += say(law, "code mutation {s} does not break it", bug);
     const key = " Test `sim:";
     const sim = token(line, key) orelse return problems + say(law, "names no simulation", "");
-    const path = try arena.print("src/sim/{s}.zig", .{sim});
+    const path = try arena.print("bindings/zig/sim/{s}.zig", .{sim});
     std.Io.Dir.cwd().access(io, path, .{}) catch {
         problems += say(law, "simulation {s} does not exist", path);
     };
@@ -244,7 +244,7 @@ fn checkTest(arena: std.mem.Allocator, io: std.Io, citation: Citation) error{Out
             .{ .file = "tests/replay/replay.zig", .holds = name, .runs = "replay" }
         else if (std.mem.eql(u8, kind, "sim"))
             .{
-                .file = try arena.print("src/sim/{s}.zig", .{name}),
+                .file = try arena.print("bindings/zig/sim/{s}.zig", .{name}),
                 .holds = "",
                 .runs = try arena.print("-Dsim={s}", .{name}),
             }

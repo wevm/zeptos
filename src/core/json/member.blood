@@ -1,0 +1,70 @@
+// The members of an object whose names a reader knows, with the rules of `parse` in bindings/zig/core/json.zig at
+// 1ae7751b: a known name that repeats fails, `null` counts as absent, and any other wrong kind fails. A
+// name the reader does not know is skipped, also when it repeats.
+namespace core.json
+
+/// The member `key` of the object `holder`, or none when it is absent.
+pub fn Doc.member(d: Doc, holder: u32, key: [u8]) -> Option<u32> fails { Malformed } {
+    if d.kind(holder) != .Object { fail Malformed {} }
+    let found: Option<u32> = .None
+    let m = d.first(holder)
+    while m is .Some(at) {
+        if d.key(at) == key {
+            if found is .Some(_) { fail Malformed {} }
+            found = .Some(at)
+        }
+        m = d.next(holder, at)
+    }
+    found
+}
+
+/// Puts the places of the members `keys` of the object `holder` into `found`, in the order of `keys`. It
+/// reads the object once, where `member` reads it for each key.
+pub fn Doc.members(d: Doc, holder: u32, keys: [str], mut found: [Option<u32>]) fails { Malformed } {
+    if d.kind(holder) != .Object { fail Malformed {} }
+    let m = d.first(holder)
+    while m is .Some(at) {
+        m = d.next(holder, at)
+        let .Some(i) = index_of(keys, d.key(at)) else { continue }
+        if found[i] is .Some(_) { fail Malformed {} }
+        found[i] = .Some(at)
+    }
+}
+
+/// The same as `member`, with none for a member that is `null`.
+pub fn Doc.present(d: Doc, holder: u32, key: [u8]) -> Option<u32> fails { Malformed } {
+    match d.member(holder, key)? {
+        .Some(at) if d.kind(at) != .Null => .Some(at),
+        _ => .None,
+    }
+}
+
+/// The string `key`, or none.
+pub fn Doc.string(d: Doc, holder: u32, key: [u8]) -> Option<[u8]> from { d } fails { Malformed } {
+    let .Some(at) = d.present(holder, key)? else { return .None }
+    if d.kind(at) != .String { fail Malformed {} }
+    .Some(d.text(at))
+}
+
+/// The number `key`, in plain digits and at most `most`, or none.
+pub fn Doc.uint(d: Doc, holder: u32, key: [u8], most: u64) -> Option<u64> fails { Malformed } {
+    let .Some(at) = d.present(holder, key)? else { return .None }
+    .Some(d.uint_at(at, most)?)
+}
+
+/// The value `at` as a number in plain digits, at most `most`.
+pub fn Doc.uint_at(d: Doc, at: u32, most: u64) -> u64 fails { Malformed } {
+    if d.kind(at) != .Number { fail Malformed {} }
+    let .Some(v) = plain_uint(d.text(at), most) else { fail Malformed {} }
+    v
+}
+
+/// The flag `key`, which is false when it is absent and may not be `null`.
+pub fn Doc.flag(d: Doc, holder: u32, key: [u8]) -> bool fails { Malformed } {
+    let .Some(at) = d.member(holder, key)? else { return false }
+    match d.kind(at) {
+        .True => true,
+        .False => false,
+        _ => fail Malformed {},
+    }
+}

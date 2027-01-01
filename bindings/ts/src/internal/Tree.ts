@@ -6,7 +6,7 @@
  * sends the module each agent tool call and each run event of every node, runs the commands it
  * returns on the node's engine, and blocks an `interrupt_agent` call until the tree changes. A
  * model assignment reports to the parent. Explicit recipients take reports as private turns.
- * `src/tree/wasm.zig` documents the ABI.
+ * `src/tree` documents the ABI.
  *
  * The module's imports only queue work: a node with mail is served on the next microtask, after
  * the export that posted it returns. A stop closes the node's engine at once, which aborts its
@@ -20,7 +20,7 @@
  * A close cancels a running child's turn and stops its engine once the turn ends, so its
  * journal records how the turn ended, as the native host's drive does.
  *
- * Differences from the native host (`src/host/tree.zig`), each where it is made: children run on
+ * Differences from the native host (`bindings/zig/host/tree.zig`), each where it is made: children run on
  * the event loop, so a drive is a slot rather than a thread. At settle, idle host children
  * release their engines until the next mail.
  * @module
@@ -43,7 +43,7 @@ export const names: ReadonlySet<string> = new Set([
   'submit_result',
 ])
 
-/** The harnesses, `Harness` of `src/tree/tree.zig`, in order. */
+/** The harnesses, `Harness` of `src/tree`, in order. */
 export const harnesses = ['claude', 'codex', 'grok', 'generic', 'gemini', 'plain'] as const
 
 /** `core.tree.Status`, in order. */
@@ -114,7 +114,7 @@ export type Child = {
   session: string
 }
 
-/** What an agent takes from the provider it runs on, `Profile` of `src/host/tree.zig`. */
+/** What an agent takes from the provider it runs on, `Profile` of `bindings/zig/host/tree.zig`. */
 export type Profile = {
   /** The effort an agent inherits when the session sets none. */
   effort: string
@@ -343,7 +343,7 @@ export declare namespace open {
     open(child: Child): Engine.Engine
     /**
      * Places the child of a `spawn_agent` call with input `raw`, of an agent on provider `own`:
-     * the JSON that `placeOf` of `src/tree/wasm.zig` reads, or empty for the parent's provider. A
+     * the JSON that `placeOf` of `src/tree` reads, or empty for the parent's provider. A
      * promise first readies the profile of a provider that no agent used yet.
      */
     place(call: { own: string; raw: string }): Promise<string> | string

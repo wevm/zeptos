@@ -245,7 +245,7 @@ fn tree(
             else => return err,
         };
     }
-    // `zig build test` expects a git repository at the root (`src/host/environment.zig`), so the
+    // `zig build test` expects a git repository at the root (`bindings/zig/host/environment.zig`), so the
     // copy is one, or no mutation could name that check.
     const init_git = try std.process.run(
         arena,

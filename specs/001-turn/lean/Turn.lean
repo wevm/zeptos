@@ -3,7 +3,7 @@ A turn ends, for every cap and every number of tool calls. `Turn.tla` model-chec
 at most 8 model calls and 64 tool calls in a reply. This file proves them with no bound, in core
 Lean with no library.
 
-`step` is `step` of `src/core/turn.zig`, rule for rule. `rank` bounds the events that a turn can
+`step` is `step` of `src/core/turn`, rule for rule. `rank` bounds the events that a turn can
 still accept. Every event that changes the state lowers it (`step_lowers_rank`), so a run accepts
 at most `1 + M * (T + 3) + 2` events (`accepted_bounded`), where `M` is the cap on model calls and
 `T` the most tool calls in a reply. `tests/labs/turn_model_lab.zig` compares `step` here with the

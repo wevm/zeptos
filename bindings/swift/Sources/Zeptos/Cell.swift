@@ -3,11 +3,11 @@ import Foundation
 import Zembed
 
 /// Code Mode cells in a Zembed sandbox, as `internal/Cell.ts` runs them on `zembed`. Each
-/// operation (`OpKind.cell` in `src/engine.zig`) starts a cell or settles a call, runs the cell
+/// operation (`OpKind.cell` in `src/engine`) starts a cell or settles a call, runs the cell
 /// until it waits or ends, and returns its status and report. The engine times the cell with the
 /// host's clock (`specs/007-cells`). A start or resolve with `"snapshot":true` adds a waiting
 /// cell's snapshot after its report and a newline, as base64, and `{"id":...,"thaw":"<base64>"}`
-/// opens a cell from one. `src/sdk/sandbox.zig` and `Cell.ts` write the same reports, byte for
+/// opens a cell from one. `bindings/zig/sdk/sandbox.zig` and `Cell.ts` write the same reports, byte for
 /// byte.
 enum CellModule {
   /// The sandbox's files, image, and the limits of each cell, from the `sandbox()` plugin.
@@ -96,7 +96,7 @@ enum CellModule {
   /// `empty_context` in zembed's `src/cell/cell.zig`, for a start that carries no context.
   static let emptyContext = #"{"stored":[],"room":1048576}"#
 
-  /// The Zig host's text for a replay that diverged (`reason` in `src/sdk/sandbox.zig`).
+  /// The Zig host's text for a replay that diverged (`reason` in `bindings/zig/sdk/sandbox.zig`).
   static let diverged = "the cell did not replay: it made other calls than the journal holds"
 
   /// The cells of one engine, in a sandbox with JavaScript whose cells erase no types, files, the
@@ -119,7 +119,7 @@ enum CellModule {
     })
   }
 
-  /// The read-only mount whose edits a delegated command starts from (`src/sdk/sandbox.zig`).
+  /// The read-only mount whose edits a delegated command starts from (`bindings/zig/sdk/sandbox.zig`).
   static let mount = "/workspace"
 
   /// The seeded files by path below `mount`, and each directory's entries, or the first path
@@ -159,7 +159,7 @@ enum CellModule {
   /// A read-only backend under `mount` that serves the seeded files, so every edit lives in the
   /// overlay, which a checkpoint keeps, and a delegated command receives only the edits. Its
   /// revision is "0" without files, else the SHA-256 of each path, its length, and its bytes in
-  /// path order, as `src/sdk/sandbox.zig` computes it. Each mtime is 0 so a replay lists the same.
+  /// path order, as `bindings/zig/sdk/sandbox.zig` computes it. Each mtime is 0 so a replay lists the same.
   struct SeededBackend: Backend {
     let bytes: [String: [UInt8]]
     let children: [String: [String: BackendEntry.Kind]]
@@ -247,7 +247,7 @@ enum CellModule {
 
   /// The TypeScript declaration of the sandbox `cells` runs in: `tools.js`, `tools.py`,
   /// `tools.sh`, and `tools.fs`, from Zembed's shared renderer, as `Cell.ts` and
-  /// `src/sdk/sandbox.zig` send it as `sandbox_tools`.
+  /// `bindings/zig/sdk/sandbox.zig` send it as `sandbox_tools`.
   @ZeptosActor static func declarations(_ cells: Engine.Cells) async throws -> String {
     guard let cells = cells as? Cells else { preconditionFailure("cells come from open") }
     return try await cells.opening.value.declarations()
@@ -314,7 +314,7 @@ enum CellModule {
     }
 
     /// The mount's edits as the wire writes them, byte for byte as `writeBase` in
-    /// `src/sdk/sandbox.zig` does.
+    /// `bindings/zig/sdk/sandbox.zig` does.
     private func writeBase() async throws -> String {
       let changes = try await opening.value.fs.changes(CellModule.mount)
       let files = changes.files.keys.sorted().map { path in
@@ -339,7 +339,7 @@ enum CellModule {
     }
 
     /// Applies a delegated command's changes against the base it started from, all or none, and
-    /// returns the cell's answer, as `land` in `src/sdk/sandbox.zig` does. A path the command
+    /// returns the cell's answer, as `land` in `bindings/zig/sdk/sandbox.zig` does. A path the command
     /// left as the base keeps a newer edit of the cell (Zembed D4).
     private func land(_ value: Zembed.Json) async throws -> Landed {
       // The engine passes a text that is not JSON as a string.
@@ -528,7 +528,7 @@ enum CellModule {
   }
 
   /// The answers a cell settled since its last snapshot pass, and its seed and start time on its
-  /// first, as `src/sdk/sandbox.zig` writes them, byte for byte.
+  /// first, as `bindings/zig/sdk/sandbox.zig` writes them, byte for byte.
   @ZeptosActor private static func answers(_ entry: Running) throws -> String {
     let started = entry.started
     entry.started = nil
@@ -617,7 +617,7 @@ extension CellModule {
   }
 }
 
-/// Whether the sandbox delegates the call to a workspace (`src/workspace/delegate.zig`). Zembed
+/// Whether the sandbox delegates the call to a workspace (`src/workspace/delegate`). Zembed
 /// yields `py.command` only for a script `py.spawn` starts, so a cell sends only `sh.command`.
 private func delegated(_ call: Call) -> Bool {
   if case .tool(_, "sh.command", _, _, _) = call { return true }
@@ -630,7 +630,7 @@ private enum Landed {
   case reject(String)
 }
 
-/// Zembed's changes from their wire form (`WireChanges` in `src/sdk/sandbox.zig`).
+/// Zembed's changes from their wire form (`WireChanges` in `bindings/zig/sdk/sandbox.zig`).
 private func readWire(_ wire: JSON?) throws -> Changes {
   let items = { (key: String) in wire?[key]?.array ?? [] }
   var files: [String: [UInt8]] = [:]

@@ -1,49 +1,49 @@
 [
   {
     "name": "one-key",
-    "file": "blood/tree/turns.blood",
+    "file": "src/tree/turns.blood",
     "find": "if i == entry.len() || entry[i] != '+' { break }",
     "replace": "break"
   },
   {
     "name": "lost-steer",
-    "file": "blood/tree/turns.blood",
+    "file": "src/tree/turns.blood",
     "find": "    t.retries += 1\n",
     "replace": ""
   },
   {
     "name": "follow-up",
-    "file": "blood/tree/turns.blood",
+    "file": "src/tree/turns.blood",
     "find": "let kept = t.agents[at].follow_up && t.agents[at].output.is_none()",
     "replace": "let kept = false"
   },
   {
     "name": "mixed-chat",
-    "file": "blood/tree/mail.blood",
+    "file": "src/tree/mail.blood",
     "find": "if !idle && t.agents[at].chat != to_chat {",
     "replace": "if !idle && !t.agents[at].chat && to_chat {"
   },
   {
     "name": "kept-child",
-    "file": "blood/tree/close.blood",
+    "file": "src/tree/close.blood",
     "find": "if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { fail core.tree.Refusal.Unauthorized }",
     "replace": "if i == id.to_u64() { fail core.tree.Refusal.Unauthorized }"
   },
   {
     "name": "deferred-report",
-    "file": "blood/tree/close.blood",
+    "file": "src/tree/close.blood",
     "find": "    t.resume_reports()\n    .None\n",
     "replace": "    .None\n"
   },
   {
     "name": "whole-float",
-    "file": "blood/tree/contract.blood",
+    "file": "src/tree/contract.blood",
     "find": "    v == v.floor()\n",
     "replace": "    v.is_nan()\n"
   },
   {
     "name": "closing-log",
-    "file": "blood/tree/rows.blood",
+    "file": "src/tree/rows.blood",
     "find": "        if t.state.nodes[i].status == .Closing { t.state.nodes[i].status = .Closed }\n",
     "replace": ""
   }

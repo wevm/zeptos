@@ -20,7 +20,7 @@ const root = Path.resolve(import.meta.dirname, '../../..')
 const manifests = [
   ['bindings/ts/package.json', /^( {2}"version": ")[^"]+"/m],
   ['build.zig.zon', /^( {4}\.version = ")[^"]+"/m],
-  ['src/cli/main.zig', /^(pub const version = ")[^"]+"/m],
+  ['bindings/zig/cli/main.zig', /^(pub const version = ")[^"]+"/m],
 ] as const
 
 /** The commit types that change nothing a user installs, so they start no release. */

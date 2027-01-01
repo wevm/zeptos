@@ -1,79 +1,79 @@
 [
   {
     "name": "codex-updates-every-prompt",
-    "file": "blood/core/harness/codex/prompt.blood",
+    "file": "src/core/harness/codex/prompt.blood",
     "find": "if first && known(o.model) is .Some(k) && k.updates {",
     "replace": "if known(o.model) is .Some(k) && k.updates {"
   },
   {
     "name": "codex-alias-in-body",
-    "file": "blood/core/harness/codex/body.blood",
+    "file": "src/core/harness/codex/body.blood",
     "find": "if lite && model is .Some(k) { name = std.bytes.of_str(k.name) }",
     "replace": ""
   },
   {
     "name": "codex-context-after-last",
-    "file": "blood/core/harness/codex/body.blood",
+    "file": "src/core/harness/codex/body.blood",
     "find": "        if i + 1 == kept.len() { push_context(mut out, o, mut ids) }\n        out.push_bytes(kept[i])\n        out.push(',')\n",
     "replace": "        out.push_bytes(kept[i])\n        out.push(',')\n        if i + 1 == kept.len() { push_context(mut out, o, mut ids) }\n"
   },
   {
     "name": "codex-one-full-stop",
-    "file": "blood/core/harness/codex/hooks.blood",
+    "file": "src/core/harness/codex/hooks.blood",
     "find": "while to > 0 && reason[to - 1] == '.' { to -= 1 }",
     "replace": "if to > 0 && reason[to - 1] == '.' { to -= 1 }"
   },
   {
     "name": "codex-stop-id",
-    "file": "blood/core/harness/codex/hooks.blood",
+    "file": "src/core/harness/codex/hooks.blood",
     "find": "let ids = Ids { segment, next: first }",
     "replace": "let ids = Ids { segment }"
   },
   {
     "name": "kept-skips-long",
-    "file": "blood/core/harness/items.blood",
+    "file": "src/core/harness/items.blood",
     "find": "                full = true\n                break\n",
     "replace": "                continue\n"
   },
   {
     "name": "units-of-emoji",
-    "file": "blood/core/harness/items.blood",
+    "file": "src/core/harness/items.blood",
     "find": "if b >= 0xF0 { units += 1 }",
     "replace": ""
   },
   {
     "name": "generic-instructions-order",
-    "file": "blood/core/harness/generic/generic.blood",
+    "file": "src/core/harness/generic/generic.blood",
     "find": "    push_system(mut out, o.instructions)\n    push_system(mut out, o.skills)\n",
     "replace": "    push_system(mut out, o.skills)\n    push_system(mut out, o.instructions)\n"
   },
   {
     "name": "generic-reader-of-last",
-    "file": "blood/core/harness/generic/generic.blood",
+    "file": "src/core/harness/generic/generic.blood",
     "find": "core.protocol.chat.push_segment(mut out, segment, .Some(o.reader))",
     "replace": "out.push_bytes(segment)"
   },
   {
     "name": "grok-empty-shell-line",
-    "file": "blood/core/harness/grok/grok.blood",
+    "file": "src/core/harness/grok/grok.blood",
     "find": "    if value.is_empty() { return }\n    out.push_bytes(label)",
     "replace": "    out.push_bytes(label)"
   },
   {
     "name": "grok-schema-in-summary",
-    "file": "blood/core/harness/grok/grok.blood",
+    "file": "src/core/harness/grok/grok.blood",
     "find": "if !o.output_schema.is_empty() && !o.summary {",
     "replace": "if !o.output_schema.is_empty() {"
   },
   {
     "name": "gemini-lone-comma",
-    "file": "blood/core/harness/gemini/gemini.blood",
+    "file": "src/core/harness/gemini/gemini.blood",
     "find": "    if out.len() == start { out.truncate(comma) }\n",
     "replace": ""
   },
   {
     "name": "gemini-keeps-notice",
-    "file": "blood/core/harness/gemini/gemini.blood",
+    "file": "src/core/harness/gemini/gemini.blood",
     "find": "!text.starts_with(\"<system-reminder>\") && !text.starts_with(SUMMARY_HEAD)",
     "replace": "!text.starts_with(SUMMARY_HEAD)"
   }

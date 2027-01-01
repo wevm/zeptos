@@ -9,7 +9,7 @@ import { http } from '../transports/http.js'
 
 /**
  * Returns a provider that sends the generic harness's Chat Completions requests to an Ollama
- * server, as the `ollama` entry of the engine's provider catalog (`src/core/catalog.zig`) does. It
+ * server, as the `ollama` entry of the engine's provider catalog (`bindings/zig/core/catalog.zig`) does. It
  * sends no credentials. The engine names the path `/chat/completions`, so `baseUrl` includes the
  * API version.
  *

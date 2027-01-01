@@ -1,7 +1,7 @@
 ------------------------------- MODULE Break -------------------------------
 (***************************************************************************)
 (* The lock file of a shared login at the grain of its file calls          *)
-(* (`takeLock`, `breakStale`, `owns` and `unlock` in `src/host/login.zig`, *)
+(* (`takeLock`, `breakStale`, `owns` and `unlock` in `bindings/zig/host/login.zig`, *)
 (* and the same steps in TypeScript and Swift). Login.tla breaks a stale   *)
 (* lock and takes it in one step. Here a waiter reads the lock's age,      *)
 (* renames the file aside, reads the age of what it moved, and links a     *)

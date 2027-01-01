@@ -1,4 +1,4 @@
-// The traced engine's half of blood/engine/trace.blood: each step of the turn core and of the compaction core as one JSON line.
+// The traced engine's half of src/engine/trace.blood: each step of the turn core and of the compaction core as one JSON line.
 // specs/001-turn/tla/TraceTurn.tla and specs/005-compaction/tla/TraceCompaction.tla read the records, which are those of the
 // traced src/engine.zig at 1ae7751b.
 namespace engine

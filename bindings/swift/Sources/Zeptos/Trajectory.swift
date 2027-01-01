@@ -3,7 +3,7 @@ import Foundation
 /// Trajectories: a session's events folded into one Harbor ATIF-v1.8 trajectory
 /// (harbor-framework/harbor `rfcs/0001-trajectory-format.md`, Harbor 0.27.0), the document
 /// `zeptos exec --trajectory` writes, as `Trajectory` and `internal/Trajectory.ts` in TypeScript. The
-/// steps follow `src/host/trajectory.zig`: a prompt is a user step, a steered prompt one with
+/// steps follow `bindings/zig/host/trajectory.zig`: a prompt is a user step, a steered prompt one with
 /// `extra.steering`, each assistant message opens an agent step that its model call's tool calls
 /// join, a result goes to the step that holds its call, and a compaction is a system step. Each
 /// agent of the tree is embedded as `agent-N`, which the result of the `spawn_agent` call that
@@ -68,7 +68,7 @@ public enum Trajectory {
     }
   }
 
-  /// Folds `events` into steps, as `Trajectory.add` in `src/host/trajectory.zig` does.
+  /// Folds `events` into steps, as `Trajectory.add` in `bindings/zig/host/trajectory.zig` does.
   static func fold(_ events: [Event]) -> Fold {
     var state = Fold()
     for event in events {

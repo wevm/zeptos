@@ -1,4 +1,4 @@
-//! The provider catalog of `src/core/catalog.zig`: its definitions, routes and models.
+//! The provider catalog of `bindings/zig/core/catalog.zig`: its definitions, routes and models.
 const std = @import("std");
 const catalog = @import("core").catalog;
 const cores = @import("probe_cores.zig");

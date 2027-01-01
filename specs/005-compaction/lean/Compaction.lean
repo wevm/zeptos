@@ -3,7 +3,7 @@ Context compaction, for histories, settings and runs of any length. `Compaction.
 the laws for at most seven messages of one token each. This file proves them for all, in core Lean
 with no library.
 
-`step` is `step` of `src/core/compaction.zig`, rule for rule, in `Nat`, and `Option.none` stands
+`step` is `step` of `src/core/compaction`, rule for rule, in `Nat`, and `Option.none` stands
 where the Zig code asserts what its caller owes. `World` adds the history that the engine keeps
 beside the core and changes as the plans say. `scan` reads a history as a provider does and refuses
 a result without its call, or a call without its results. `Good` holds in every reachable world, and

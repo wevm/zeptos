@@ -3,7 +3,7 @@
 // provider listed on another protocol that also serves Chat Completions, the base URL is that one's,
 // which each `.chat` row's server answered on 2026-12-25 with a request for a key.
 // `responses_url` adds the Responses API of a provider whose models stay on Chat Completions, for a
-// session that names the `codex` harness. `src/core/harness/codex.zig` knows its models.
+// session that names the `codex` harness. `src/core/harness/codex` knows its models.
 // `.grok` marks a provider whose models run over Responses on the grok harness, not Codex CLI's.
 // `skip` names each provider that a base URL and a key do not reach, and what it needs.
 .{

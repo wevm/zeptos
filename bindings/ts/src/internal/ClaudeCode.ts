@@ -1,8 +1,8 @@
 /**
  * The `claude` processes of the `claudeCode()` provider, as the Zig SDK carries them
- * (`src/sdk/claude_code.zig`), and `zeptos-claude-code.wasm`, which decides every line written to
- * `claude` and every byte of each response with the Zig SDK's code (`src/sdk/claude_code/bridge.zig`).
- * The ABI is documented at the top of `src/sdk/claude_code/wasm.zig`.
+ * (`bindings/zig/sdk/claude_code.zig`), and `zeptos-claude-code.wasm`, which decides every line written to
+ * `claude` and every byte of each response with the Zig SDK's code (`bindings/zig/sdk/claude_code/bridge.zig`).
+ * The ABI is documented at the top of `bindings/zig/sdk/claude_code/wasm.zig`.
  *
  * One process serves one session, started on its first request and kept while the session sends
  * requests that extend what it holds. Each tool call Claude Code asks for is held until the
@@ -15,7 +15,7 @@ import type * as ChildProcessModule from 'node:child_process'
 import type * as FsPromises from 'node:fs/promises'
 import type * as Stream from 'node:stream'
 
-/** The longest line a process may write, `max_line_bytes` in `src/sdk/claude_code.zig`. */
+/** The longest line a process may write, `max_line_bytes` in `bindings/zig/sdk/claude_code.zig`. */
 const maxLineBytes = 8 << 20
 /** How long a probe waits for `initialize` to be answered, `probe_ms`. */
 const probeMs = 30_000

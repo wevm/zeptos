@@ -5,7 +5,7 @@
     {
       "id": "key_of_another",
       "breaks": "V1",
-      "file": "src/cli/providers.zig",
+      "file": "bindings/zig/cli/providers.zig",
       "find": "&.{ home orelse return \"\", \"keys\", definition.id }",
       "replace": "&.{ home orelse return \"\", \"keys\", \"groq\" }",
       "check": [

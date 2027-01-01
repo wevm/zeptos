@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in src/core/hands.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
-  "file": "src/core/hands.zig",
+  "about": "Planted bugs in src/core/hands. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/core/hands",
   "code": [
     {
       "id": "resend_unknown",

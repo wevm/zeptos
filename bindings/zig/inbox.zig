@@ -1,5 +1,5 @@
 //! A session's inbox and lease rows behind the C library's `zi_*`, with the names the SDK uses.
-//! blood/capi/inbox.c describes each call.
+//! src/capi/inbox.c describes each call.
 const std = @import("std");
 
 const assert = std.debug.assert;

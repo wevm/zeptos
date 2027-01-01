@@ -1,7 +1,7 @@
 /**
  * Subscription logins for Node: signs in to a Claude or ChatGPT subscription, saves the login
  * where native `zeptos` keeps it, and returns its credentials for each request through `plan`. The
- * flows are native `zeptos`'s (`src/host/login.zig`), for the Claude and ChatGPT sign-ins. The file
+ * flows are native `zeptos`'s (`bindings/zig/host/login.zig`), for the Claude and ChatGPT sign-ins. The file
  * is one login record, so `zeptos` and this module read the same `claude.json` and `chatgpt.json`.
  *
  * Refresh follows `specs/013-login` (G1 to G6), with two differences that the platform forces. A
@@ -798,7 +798,7 @@ async function refresh(login: Internal, held: string): Promise<Record> {
 
 /**
  * Redeems the refresh token of `saved`. A 400 or 401 refuses Claude's request. ChatGPT's request
- * reads the answer as `redeemChatGpt` in `src/host/login.zig` states.
+ * reads the answer as `redeemChatGpt` in `bindings/zig/host/login.zig` states.
  */
 async function redeem(
   login: Internal,

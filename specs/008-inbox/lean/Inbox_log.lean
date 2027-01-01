@@ -1,8 +1,8 @@
 /-
 The rows of an inbox in a store, for every log, every number of writers and every clock.
-`src/sim/inbox_log.zig` samples such logs, and `Inbox.tla` has no rows.
+`bindings/zig/sim/inbox_log.zig` samples such logs, and `Inbox.tla` has no rows.
 
-`ingest` is `Log.ingest` of `src/inbox/log.zig`, and `tests/labs/inbox_log_model_lab.zig` compares
+`ingest` is `Log.ingest` of `src/inbox/log.blood`, and `tests/labs/inbox_log_model_lab.zig` compares
 the two. `Written` holds the logs that the protocol can write. The store accepts an append only at
 the length that its writer read, so each writer decided on the whole log before its row, whatever
 its clock said. A writer's clock decides only when it writes a lease row or a withdraw, and

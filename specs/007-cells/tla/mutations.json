@@ -17,7 +17,7 @@
       "breaks": "C2",
       "find": "            if (slot.busy) {\n                slot.settled += 1;\n            } else {",
       "replace": "            if (false) {\n                slot.settled += 1;\n            } else {",
-      "unreachable": "both hosts answer a cell operation in one synchronous call (src/host/cell.zig, bindings/ts/src/internal/Cell.ts), so a nested call never settles while one is in flight, and a cell that spins 1.5 s after its first answer still ends the same"
+      "unreachable": "both hosts answer a cell operation in one synchronous call (bindings/zig/host/cell.zig, bindings/ts/src/internal/Cell.ts), so a nested call never settles while one is in flight, and a cell that spins 1.5 s after its first answer still ends the same"
     },
     {
       "id": "take_twice",

@@ -9,9 +9,10 @@
 # Run it from anywhere, on Linux or a Mac. It needs the pinned `blood` (tools/toolchain.sh), `zig`, whose C
 # headers stand in for Apple's SDK, and LLVM 22's tools in ZEPTOS_LLVM_BIN (/usr/lib/llvm-22/bin).
 # ZEPTOS_SYMBOLS=1 keeps the line tables of a Linux library. ZEPTOS_ALLOCATOR=PREFIX makes the library call
-# PREFIX_malloc and the like, whose weak defaults a test replaces, in place of malloc.
+# PREFIX_malloc and the like, whose weak defaults a test replaces, in place of malloc. ZEPTOS_FAMILIES names
+# the protocol families of a library that has fewer than all: anthropic, openai, chat and gemini.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,14s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=${tools%/tools}
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
@@ -34,6 +35,23 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-library.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 mkdir "$work/objects" "$work/c"
+if [ -n "${ZEPTOS_FAMILIES:-}" ]; then
+  # The path stays the same between runs, so Blood's cache holds.
+  tree=${TMPDIR:-/tmp}/zeptos-families-$(echo "$root $1 $ZEPTOS_FAMILIES" | cksum | cut -d' ' -f1)
+  rm -rf "$tree"
+  mkdir "$tree"
+  trap 'rm -rf "$work" "$tree"' EXIT
+  cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$tree"
+  root=$tree
+  constants=$tree/src/core/families/families.blood
+  for family in anthropic openai chat gemini; do
+    case " $ZEPTOS_FAMILIES " in *" $family "*) continue ;; esac
+    line="pub const $(echo "$family" | tr '[:lower:]' '[:upper:]'): bool ="
+    grep -q "^$line true\$" "$constants" || { echo "library: no family $family" >&2; exit 1; }
+    sed "s/^$line true\$/$line false/" "$constants" >"$work/families"
+    mv "$work/families" "$constants"
+  done
+fi
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 # A library runs on every processor of its architecture.
 export BLOOD_CPU=generic
@@ -60,7 +78,7 @@ if [ $format = elf ]; then
   fi
   lines=--strip-blame
   [ -z "${ZEPTOS_SYMBOLS:-}" ] || lines=--symbols
-  (cd "$root" && blood build blood/capi --release $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a")
+  (cd "$root" && blood build src/capi --release $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a")
   compile() { zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@"; }
 else
   # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for supplies no file. Each
@@ -73,14 +91,14 @@ else
   # Blood refuses a static library for an Intel Mac and a shared one for iOS.
   case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
   echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-  (cd "$root" && blood build blood/capi --release --strip-blame --lto off --emit $emit --rt-prefix zeptos --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
+  (cd "$root" && blood build src/capi --release --strip-blame --lto off --emit $emit --rt-prefix zeptos --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
     grep -Eq 'native link failed|codesign' "$work/log" || { cat "$work/log" >&2; exit 1; }
   "$ZEPTOS_AR" rcsD "$work/blood.a" "$work"/apple/*
   # Blood renames its runtime for `--rt-prefix` in the link that the archive replaces.
   set -- "$@" -Dzeptos_last_trap_code=blood_last_trap_code -Dzeptos_last_trap_msg=blood_last_trap_msg -isystem "$headers/any-darwin-any"
   compile() { "$ZEPTOS_CLANG" --target="$triple" "$@"; }
 fi
-for file in "$root"/blood/capi/*.c; do
+for file in "$root"/src/capi/*.c; do
   name=${file##*/}
   compile "$@" -c "$file" -o "$work/c/c_${name%.c}.o"
 done

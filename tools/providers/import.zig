@@ -1,4 +1,4 @@
-//! Writes `src/core/providers.zig` from the provider list pinned as `models` in `oracle.lock`:
+//! Writes `bindings/zig/core/providers.zig` from the provider list pinned as `models` in `oracle.lock`:
 //! `import LIST.json FIXTURES OUT.zig`.
 //!
 //! `tools/providers/list.ts` writes LIST.json from a checkout of the list. `vendors.zon`
@@ -295,7 +295,7 @@ fn baseUrl(protocol: catalog.Protocol, url: []const u8) []const u8 {
     return if (std.mem.endsWith(u8, trimmed, "/v1")) trimmed[0 .. trimmed.len - 3] else trimmed;
 }
 
-/// A price as `src/core/price.zig` reads it, or empty for a model that costs nothing for each token,
+/// A price as `bindings/zig/core/price.zig` reads it, or empty for a model that costs nothing for each token,
 /// as one of a subscription does.
 fn priceOf(arena: std.mem.Allocator, cost: Cost) ![]const u8 {
     if (cost.input == 0 and cost.output == 0) return "";

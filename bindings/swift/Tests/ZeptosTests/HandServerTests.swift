@@ -7,7 +7,7 @@ import Testing
 /// `bindings/ts/src/hand/HandServer.test.ts` checks TypeScript's: native `zeptos exec` drives it as
 /// it drives `zeptos hand` and must send the model the same requests, and the probes of
 /// `tests/golden/hand-*` must get the replies the golden holds, after naming the workspace,
-/// tasks, and machine facts, as the native test in `src/host/hand_server.zig` names them.
+/// tasks, and machine facts, as the native test in `bindings/zig/host/hand_server.zig` names them.
 @Suite(.serialized) struct HandServers {
   static let repository = resolved(Scenario.root.path)
 
@@ -32,7 +32,7 @@ import Testing
   }
 
   /// Sends a probe's steps to a Swift hand server in `workspace` and compares each reply,
-  /// charge included, with the one the golden holds, as `probe` in `src/host/hand_server.zig`.
+  /// charge included, with the one the golden holds, as `probe` in `bindings/zig/host/hand_server.zig`.
   @ZeptosActor static func probe(
     _ dir: String, _ name: String, workspace: String, pricing: String? = nil
   ) async throws {

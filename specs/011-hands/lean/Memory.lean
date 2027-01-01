@@ -3,7 +3,7 @@ What a hand remembers of the requests it answered, for any bounds, any replies a
 requests, ends, acks and reconnects. `Hands.tla` lets the hand keep every reply, so this file is the
 proof of the bounds: H2, H3 and H5 on the hand's side.
 
-`Memory` is `src/hand/memory.zig`, rule for rule, with the length of a reply in place of its text.
+`Memory` is `src/hand/memory.blood`, rule for rule, with the length of a reply in place of its text.
 `World` adds the calls that run and what a brain may still ask about. `runs_once` shows that a
 resumable request runs at most once until its ack, although the hand forgets replies, ids and exact
 ranges. `resume_is_honest` shows that the hand never reports a call that ran as not received.

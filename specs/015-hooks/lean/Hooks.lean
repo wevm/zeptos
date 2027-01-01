@@ -1,7 +1,7 @@
 /-!
 # How the answers of several hooks become one outcome
 
-An executable copy of `merge` in `src/core/hooks.zig`, and proofs for every number of answers in
+An executable copy of `merge` in `src/core/hooks`, and proofs for every number of answers in
 every order. `tests/labs/hooks_model_lab.zig` compares the copy with the core.
 
 A text is a number here, since the merge never reads one. The empty text is 0.

@@ -1,49 +1,49 @@
 [
   {
     "name": "text-end",
-    "file": "blood/claude_code/bridge.blood",
+    "file": "src/claude_code/bridge.blood",
     "find": "if r.text { r.hash.update(b\"\\0\") }",
     "replace": "if false { r.hash.update(b\"\\0\") }"
   },
   {
     "name": "call-answered-twice",
-    "file": "blood/claude_code/bridge.blood",
+    "file": "src/claude_code/bridge.blood",
     "find": "b.held[at].rpc_id, result)\n            let _ = b.held.try_remove(at)\n",
     "replace": "b.held[at].rpc_id, result)\n"
   },
   {
     "name": "drained-turn",
-    "file": "blood/claude_code/bridge.blood",
+    "file": "src/claude_code/bridge.blood",
     "find": "if drained { b.phase = if b.response.open { .Turn } else { .Idle } }",
     "replace": "if drained { b.phase = .Idle }"
   },
   {
     "name": "late-result",
-    "file": "blood/claude_code/bridge.blood",
+    "file": "src/claude_code/bridge.blood",
     "find": "b.message[..],\n        .None => true,",
     "replace": "b.message[..],\n        .None => false,"
   },
   {
     "name": "failure-wait",
-    "file": "blood/claude_code/bridge.blood",
+    "file": "src/claude_code/bridge.blood",
     "find": "b.failure.message = message.to_vec()",
     "replace": "b.failure.message = message.to_vec()\n    b.failure.resets_at = .None"
   },
   {
     "name": "result-tag-bound",
-    "file": "blood/claude_code/lines.blood",
+    "file": "src/claude_code/lines.blood",
     "find": "if tag.len() > MAX_RESULT_TAG",
     "replace": "if tag.len() >= MAX_RESULT_TAG"
   },
   {
     "name": "told-call-escape",
-    "file": "blood/claude_code/lines.blood",
+    "file": "src/claude_code/lines.blood",
     "find": "if text[i] != 8 && text[i] != 12 { continue }",
     "replace": "if text[i] != 8 { continue }"
   },
   {
     "name": "float-near",
-    "file": "blood/core/value/float.blood",
+    "file": "src/core/value/float.blood",
     "find": "if mantissa == 1 << 52 && exponent > 1 { 1 } else { 0 }",
     "replace": "0"
   }

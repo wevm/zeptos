@@ -29,7 +29,7 @@ public enum Workspace {
   }
 
   /// The facts the harness tells the model about `root`, an absolute, resolved directory, as
-  /// `Environment.gather` in TypeScript and `src/host/environment.zig` gather them.
+  /// `Environment.gather` in TypeScript and `bindings/zig/host/environment.zig` gather them.
   static func environment(_ root: String) -> Plugin.Workspace.Environment {
     var names = utsname()
     uname(&names)

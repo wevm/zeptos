@@ -4,7 +4,7 @@ This repository holds data and code from the projects below, under their license
 
 ## models.dev
 
-The provider definitions in `src/core/providers.zig`, and the provider index each binding generates from them, come from [anomalyco/models.dev](https://github.com/anomalyco/models.dev).
+The provider definitions in `bindings/zig/core/providers.zig`, and the provider index each binding generates from them, come from [anomalyco/models.dev](https://github.com/anomalyco/models.dev).
 
 ```text
 MIT License
@@ -62,9 +62,9 @@ SOFTWARE.
 
 The files below derive from [vercel-labs/fx](https://github.com/vercel-labs/fx) at `1ed36dddc3dd25ccc94058116834dd34a07baee6`, Copyright 2025 Vercel, Inc., under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). zeptos changed them as each file's comments state.
 
-- `src/core/protocol/openai_chat.zig`: the Chat Completions stream reducer and request writer.
+- `src/core/protocol`: the Chat Completions stream reducer and request writer.
 - `src/summary.zig`: the generic harness's compaction request and summary message.
-- `src/workspace/rules.zig`: the generic harness's rules files and their size limit.
+- `src/workspace/rules`: the generic harness's rules files and their size limit.
 - `specs/013-login/tla/Login.tla`: the login refresh model.
 - `tests/oracle/openai-chat`: reducer and writer outputs recorded from that revision.
 - `tests/fixtures/openai-chat`: the streams those outputs come from.

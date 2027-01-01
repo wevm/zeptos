@@ -1,12 +1,12 @@
 #!/bin/sh
-# The check a planted bug in src/core/inbox.zig must fail: the lab. The integration check each bug
+# The check a planted bug in bindings/zig/core/inbox.zig must fail: the lab. The integration check each bug
 # must also fail is its `check` in specs/008-inbox/tla/mutations.json.
 # tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy. Without it the real file is checked.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig>, then <graph.dot> <Cap> for each of
 # the two lab configs in build.zig.
 set -eu
 zig=$1
-file=${ZEPTOS_MUTANT:-src/core/inbox.zig}
+file=${ZEPTOS_MUTANT:-bindings/zig/core/inbox.zig}
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 "$zig" build-exe -O ReleaseSafe --dep inbox --dep graph -Mroot=tests/labs/inbox_lab.zig -Minbox="$file" -Mgraph=tools/graph.zig -femit-bin="$out/lab" >/dev/null 2>&1

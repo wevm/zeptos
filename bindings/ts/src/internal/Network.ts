@@ -1,6 +1,6 @@
 /**
  * Whether a request failed because the machine has no network, so the engine waits for one and
- * counts no attempt (`specs/003-retry` R13). `src/host/dialer.zig` decides it for the Zig host.
+ * counts no attempt (`specs/003-retry` R13). `bindings/zig/host/dialer.zig` decides it for the Zig host.
  * @module
  */
 import type * as os from 'node:os'

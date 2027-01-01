@@ -1,5 +1,5 @@
 //! A shared session's device, the files its prompts name and the store server's rules, behind the C
-//! library's `zr_*`, with the names the SDK uses. blood/capi/remote.c describes each call.
+//! library's `zr_*`, with the names the SDK uses. src/capi/remote.c describes each call.
 const std = @import("std");
 const inbox = @import("inbox");
 

@@ -1,6 +1,6 @@
-//! The workspace tools behind the C library's `zw_*`, with the names `src/host`, `src/sdk` and `src/cli`
-//! use of `src/workspace`. The comment of `src/workspace/wasm.zig` states the contract of each symbol, and
-//! `blood/capi/workspace.h` that of `zw_open_on`, `zw_set_context` and the host's functions.
+//! The workspace tools behind the C library's `zw_*`, with the names `bindings/zig/host`, `bindings/zig/sdk` and `bindings/zig/cli`
+//! use of `src/workspace`. The comment of `src/workspace` states the contract of each symbol, and
+//! `src/capi/workspace.h` that of `zw_open_on`, `zw_set_context` and the host's functions.
 //!
 //! Each call passes the library a `Host` on its own stack, which holds the `Fs` of that call. So the
 //! workspaces of several sessions share nothing, and one thread at a time uses each.

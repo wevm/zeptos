@@ -1,7 +1,7 @@
 ---- MODULE Mcp ----
 (***************************************************************************)
 (* One MCP server on a pipe pair and the calls of the sessions that share  *)
-(* it, as src/host/mcp.zig drives them. The client opens the server in the *)
+(* it, as bindings/zig/host/mcp.zig drives them. The client opens the server in the *)
 (* modern era or, after a refusal, an exit or silence, in the 2025 era. It *)
 (* then takes one call at a time: it writes one line and reads lines until *)
 (* the answer. A cancel or a deadline ends a call at any point, also       *)

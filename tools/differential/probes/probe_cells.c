@@ -1,4 +1,4 @@
-// The calls of blood/cells for the differential calls (tools/differential/probe_cells.ts).
+// The calls of src/cells for the differential calls (tools/differential/probe_cells.ts).
 #include "probe.h"
 
 uint32_t zeptos_blood_probe_cells(uint64_t reply, uint32_t kind, const uint8_t *at, size_t len);

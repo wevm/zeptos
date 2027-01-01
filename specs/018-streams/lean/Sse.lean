@@ -1,9 +1,9 @@
 /-
 Framing a server-sent event stream does not depend on how the network cuts it. The fuzz test of
-`src/core/sse.zig` compares three chunks with a whole input. This file proves the claim for every
+`src/core/sse` compares three chunks with a whole input. This file proves the claim for every
 input and every division into chunks, in core Lean with no library.
 
-`push` and `drain` are `Framer.push` and the host's loop over `Framer.next` in `src/core/sse.zig`.
+`push` and `drain` are `Framer.push` and the host's loop over `Framer.next` in `src/core/sse`.
 `emit` is the WHATWG rule applied one byte at a time, which cannot see a chunk boundary.
 `framer_reads_bytes` proves that the framer emits what `emit` emits. `split_free`,
 `cut_emits_prefix` and `ends_with_blank` follow. `tests/labs/sse_model_lab.zig` compares the

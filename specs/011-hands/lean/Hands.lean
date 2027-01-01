@@ -2,7 +2,7 @@
 The laws of remote hands for any number of calls, drops, restarts and deadlines, and for frames
 read in any order. `Hands.tla` model-checks them with 2 calls and 2 faults.
 
-`step` and `act` are those of `src/core/hands.zig`, rule for rule. `World` joins that ledger to a
+`step` and `act` are those of `src/core/hands`, rule for rule. `World` joins that ledger to a
 hand and the frames between them. A drop loses every frame in flight, and a restart loses what the
 hand held. The hand here answers a call it ran with something other than `NOT_RECEIVED` until the
 ack, which `Memory.lean` proves of the real one for any bounds. `hands_are_honest` joins the laws:

@@ -220,7 +220,7 @@ import Network
 }
 
 /// A WebSocket to a hand that listens, as `dial` in `internal/Hand.ts` and `Hand.dial` in
-/// `src/host/hand.zig`: the bearer in the upgrade, masked frames out, and pings and closes
+/// `bindings/zig/host/hand.zig`: the bearer in the upgrade, masked frames out, and pings and closes
 /// answered. It runs on Network.framework, since URLSession's WebSocket never reported a link
 /// cut halfway through a frame, and waited until the attach deadline instead of redialing.
 @ZeptosActor final class HandSocket {

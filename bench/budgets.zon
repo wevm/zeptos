@@ -8,7 +8,7 @@
     // 1,738,832 bytes with the connect, head, and stall timer tasks (2026-11-19).
     // 1,756,368 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
     // 1,867,344 bytes with the agent tree (2026-11-19, agent tree in zeptos): 47.7 KB
-    // of `src/host/tree.zig`, 13.8 KB of agent tool text, and the rest std.json's
+    // of `bindings/zig/host/tree.zig`, 13.8 KB of agent tool text, and the rest std.json's
     // dynamic `Value`, `Stringify` instances, and child threads.
     // 1,896,016 bytes with the saved agent tree (2026-11-19, saved agent tree):
     // `Tree.restore` is 10.0 KB of ReleaseSafe code, the rest the log rows and child journals.
@@ -49,11 +49,11 @@
     // 2,148,048 bytes with the frame limit and the `exec_command` output cut
     // (2026-11-20, exec_command cut): +4,992.
     // 2,191,568 bytes with `zeptos hand --pricing` (2026-11-20, hand pricing): +41,344
-    // over 2,150,224, 18.6 KB of it `src/host/pricing.zig` and the rest std.json's parse
+    // over 2,150,224, 18.6 KB of it `bindings/zig/host/pricing.zig` and the rest std.json's parse
     // instances for the rules file and the screened frames.
     // 2,198,864 bytes once a host messages one agent and `zeptos exec --json` prints agent lines
     // (2026-11-21, host messages to agents): the inlined mail writer, the inbox's agent branch, and the tree's step.
-    // 2,207,952 bytes once `zeptos hand`'s decisions move into `src/hand/server.zig`, which the Node
+    // 2,207,952 bytes once `zeptos hand`'s decisions move into `src/hand/server.blood`, which the Node
     // hand server shares (2026-11-21, zeptos hand budget): +3,622 bytes of code.
     // 2,224,592 bytes with `zeptos exec --trajectory` (2026-11-21, ATIF trajectory): the
     // event fold, about 6 KB inlined into the event renderer, and the 4.7 KB writer.
@@ -77,9 +77,9 @@
     // prompts are 121,360 bytes against the 53,590 bytes they replace.
     // 2,473,296 bytes, +14,464, with the cell helpers, timers, steer preemption, and `--hand` Code Mode (2026-11-22, `--hand` Code Mode).
     // 2,522,064 bytes, +44,288 against `a7d276c`, with cells on the hand (2026-11-22, cells on the hand): `zeptos hand`
-    // links the hand's cell sessions (`src/hand/cells.zig`), its cell tasks, and `handCell`. The cell loop itself was linked before.
+    // links the hand's cell sessions (`src/hand/cells.blood`), its cell tasks, and `handCell`. The cell loop itself was linked before.
     // 2,579,536 bytes, +27,776 against 3f30723, with the host's tools nested in Code Mode (2026-11-23, host tools in Code Mode): the JSON
-    // Schema renderer in `src/core/declaration.zig`, about 16 KB of ReleaseSafe code, and 7.4 KB more
+    // Schema renderer in `src/core/declaration`, about 16 KB of ReleaseSafe code, and 7.4 KB more
     // of `setHostTools`, which renders each tool's `exec` entry.
     // 2,588,752 bytes, +9,216 against a6050d7, with host tools called back from cells on the hand (2026-11-23, host tools from cells on the hand):
     // `Hand.request`'s callback answer, 2,553 bytes, the hand's callback frames, 1,796, the hand loop's
@@ -170,7 +170,7 @@
     // A steer that ends a hold adds 128 bytes (2026-12-16, a steer ends a hold).
     // Moving a queued request adds 1,792 bytes (2026-12-16, move a queued request).
     // Code Mode in a host's Zembed sandbox (2026-12-16): +3,072 bytes, the
-    // declarations in `exec` and the cell runtime seam in `src/host/cell.zig`. The budget is
+    // declarations in `exec` and the cell runtime seam in `bindings/zig/host/cell.zig`. The budget is
     // the measured size.
     // Code Mode cells in process in a Zembed sandbox (2026-12-16, cells in zeptos):
     // 5,532,368 bytes, +2,469,248, nearly all Zembed's uncompressed realm image and SDK, which
@@ -225,7 +225,7 @@
     // Each member of a reasoning detail kept once, and the fixes of `main` at fc1d6a4: 2,304 bytes
     // over the budget. CI measured 15,913,936 at d6bd49b, plus 1 KiB (2026-12-25).
     // The provider index, 319 definitions with their models' windows, adds 373,760 bytes, most of
-    // them the text of `src/core/providers.zig`: 16,287,696 bytes in CI at 1f42e7b (2026-12-25).
+    // them the text of `bindings/zig/core/providers.zig`: 16,287,696 bytes in CI at 1f42e7b (2026-12-25).
     // Delegated commands over a sandbox's seeded files: 15,906,384 bytes on an orb, +15,232 for the
     // maps of a base's and a tree's paths, plus 1 KiB (2026-12-25, seeded files).
     // With the fixes of `main` at 35e15e4: 15,929,936 bytes on an orb, plus 1 KiB (2026-12-25).
@@ -242,13 +242,13 @@
     // lease's margin: +5,376 bytes on an orb (2026-12-25, silent store).
     // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
     // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
-    // Rules and skills (`src/workspace/rules.zig`): 16,410,752 bytes on an orb, plus 1 KiB
+    // Rules and skills (`src/workspace/rules`): 16,410,752 bytes on an orb, plus 1 KiB
     // (2026-12-25, rules and skills).
     // `--permission-mode ask` on a terminal: about 8 KB (2026-12-25, ask on the terminal).
     // Whether a lost end was a failure, and the model that ran it: 16,423,760 bytes on an orb, plus
     // 1 KiB (2026-12-25, stored end).
     // Servers that break small MCP rules add at most 14,800 bytes (2026-12-25, MCP servers).
-    // Reads of images, PDFs and notebooks (`src/workspace/media.zig`): +38,528 bytes on an orb
+    // Reads of images, PDFs and notebooks (`src/workspace/media`): +38,528 bytes on an orb
     // (2026-12-25, media reads).
     // Prices of 8,615 models and their sum: 16,629,712 bytes on an orb, plus 1024
     // (2026-12-25, costs).
@@ -800,7 +800,7 @@
     // (2026-11-20, hand pricing).
     // 1,670,480 bytes once a host messages one agent and `zeptos exec --json` prints agent lines
     // (2026-11-21, host messages to agents): the inlined mail writer, the inbox's agent branch, and the tree's step.
-    // 1,678,416 bytes once `zeptos hand`'s decisions move into `src/hand/server.zig`
+    // 1,678,416 bytes once `zeptos hand`'s decisions move into `src/hand/server.blood`
     // (2026-11-21, zeptos hand budget).
     // 1,695,056 bytes with `zeptos exec --trajectory` (2026-11-21, ATIF trajectory): the
     // event fold, about 6 KB inlined into the event renderer, and the 4.7 KB writer.
@@ -889,7 +889,7 @@
     // Hosted trees, as zeptos_bytes above.
     // Per-request completion and recovery, as zeptos_bytes above.
     // The codex-only build now links the agent tree, which the claude family linked alone:
-    // +177,664 bytes against main on the same orb, mostly `src/host/tree.zig`, `src/tree`, and the
+    // +177,664 bytes against main on the same orb, mostly `bindings/zig/host/tree.zig`, `src/tree`, and the
     // agent tool text (2026-12-15, codex agent tools).
     // The harness switch adds 1,024 bytes, as `zeptos_anthropic_bytes`.
     // A provider's transport in place of `std.http` (2026-12-15, transports) adds

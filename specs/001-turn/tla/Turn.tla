@@ -1,6 +1,6 @@
 -------------------------------- MODULE Turn --------------------------------
 (***************************************************************************)
-(* One request's agent loop (src/core/turn.zig) and the world around it.  *)
+(* One request's agent loop (src/core/turn) and the world around it.  *)
 (* The module is a pure state machine: the engine reports an event, step  *)
 (* answers with a plan, and the engine acts. Each reaction is folded into *)
 (* the world action that triggers it, because step does no I/O.           *)

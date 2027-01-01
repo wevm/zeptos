@@ -2,7 +2,7 @@
 The laws of the agent tree, for every shape, policy, limit and run. `Tree.tla` model-checks them
 with at most 4 nodes. This file proves them with no bound, in core Lean with no library.
 
-`step` is `step` of `src/core/tree.zig`, rule for rule. The table is a function from ids, of which
+`step` is `step` of `src/core/tree`, rule for rule. The table is a function from ids, of which
 the first `count` exist. `Good` holds what every reachable table keeps: E1, E2, E5 and E6. Two
 results speak about more than one step. `close_spares_line` shows that no policy lets an agent
 close itself or an ancestor, and `subtree_within_grant` derives the bound of a whole subtree from

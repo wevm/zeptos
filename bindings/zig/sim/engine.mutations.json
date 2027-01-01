@@ -1,0 +1,222 @@
+{
+  "about": "Planted bugs in src/engine.zig that bindings/zig/sim/engine.zig must catch. restored_mark_stale is the bug the sim found. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/engine_check.sh to fail.",
+  "file": "src/engine.zig",
+  "code": [
+    {
+      "id": "restored_mark_stale",
+      "breaks": "contract: the tool results go into history once",
+      "find": "        // The intent holds these segments, so a later record must not store them again.\n        self.mark = @intCast(self.history.items.len);\n",
+      "replace": ""
+    },
+    {
+      "id": "rewrite_borrowed_request",
+      "breaks": "borrow: a fetch's request stays unchanged until its close (engine.Sink)",
+      "find": "        self.sink.op(self.sink.ctx, &header, self.request.items);\n    }\n",
+      "replace": "        self.sink.op(self.sink.ctx, &header, self.request.items);\n        self.request.items[self.request.items.len - 1] = ' ';\n    }\n"
+    },
+    {
+      "id": "end_before_finished",
+      "breaks": "one end per request across crashes (J7)",
+      "find": "if (!journaled or (unrecorded and !waited)) {",
+      "replace": "if (true) {"
+    },
+    {
+      "id": "refuse_late_fetch",
+      "breaks": "late answers are dropped without an error",
+      "find": "            .fetching => {\n                if (id != self.waiting) return;",
+      "replace": "            .fetching => {\n                if (id != self.waiting) return error.Busy;"
+    },
+    {
+      "id": "steer_without_result",
+      "breaks": "every request ends",
+      "find": "        self.emitFor(request.id, .{ .result = .{ .steered = request.state == .steered } });",
+      "replace": ""
+    },
+    {
+      "id": "cancel_drops_results",
+      "breaks": "contract: every tool use has a result",
+      "find": "if (self.phase == .tools and !self.tool_reply.finished) self.carryOut(tools.step(&self.tool_reply, .cancel));",
+      "replace": ""
+    },
+    {
+      "id": "steer_unrecorded",
+      "breaks": "a steered request has a record before a crash forgets it",
+      "find": "        self.storeRequest(known);\n        self.preemptCells();\n",
+      "replace": "        self.reportEnd(known);\n        self.preemptCells();\n"
+    },
+    {
+      "id": "restore_forgets_ended",
+      "breaks": "one end per request: a restored request that a turn or an earlier record names is not queued again",
+      "find": "            if (self.findRequest(request.id)) |known| {\n                const held",
+      "replace": "            if (@as(?queue.Id, null)) |known| {\n                const held"
+    },
+    {
+      "id": "store_failure_ends_run",
+      "breaks": "one end per request: a stopped engine publishes no end",
+      "find": "        self.ending = null;\n        self.cancel_mark = null;\n        self.stopped = true;\n",
+      "replace": "        self.cancel_mark = null;\n        self.stopped = self.phase == .idle;\n        if (self.ending) |ending| {\n            self.ending = null;\n            if (!self.manual) self.emit(ending.payload);\n            return self.release(ending.outcome, true);\n        }\n        if (self.phase != .idle) self.failWith(self.broken.?);\n"
+    },
+    {
+      "id": "resume_after_cancel",
+      "breaks": "a stored cancel holds (J12)",
+      "find": "            .cancel => self.cancel(),\n            .end, .yielded => unreachable,",
+      "replace": "            .cancel => self.firstAttempt(),\n            .end, .yielded => unreachable,"
+    },
+    {
+      "id": "retrying_stale_wait",
+      "breaks": "a retry waits for its own timer, and a cancelled wait fires nothing (R5, R8)",
+      "find": "            .retrying => {\n                if (id != self.waiting) return;\n",
+      "replace": "            .retrying => {\n"
+    },
+    {
+      "id": "begin_keeps_state",
+      "breaks": "each turn starts from a new turn state, so a finished turn stays finished (L1)",
+      "find": "        self.state = .{ .max_calls = self.limits.model_calls };\n",
+      "replace": "        self.state.max_calls = self.limits.model_calls;\n"
+    },
+    {
+      "id": "cancel_leaves_tool",
+      "breaks": "cancel stops waiting for a hung tool call (F10)",
+      "find": "                if (self.reply.calls.items[i].op != 0) self.cancelTool(index);\n",
+      "replace": ""
+    },
+    {
+      "id": "cancel_leaves_hold",
+      "breaks": "cancel stops waiting for a hung hold (F10)",
+      "find": "if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or",
+      "replace": "if (self.phase == .retrying or self.phase == .hooking or"
+    },
+    {
+      "id": "failed_batch_without_results",
+      "breaks": "contract: a run that fails during a batch still answers its calls",
+      "find": "        if (self.phase == .tools and !self.tool_reply.finished) {\n            _ = self.tstep(.cancel);",
+      "replace": "        if (false) {\n            _ = self.tstep(.cancel);"
+    },
+    {
+      "id": "unrun_calls_unanswered",
+      "breaks": "contract: the calls of a reply cut off by the output limit have results",
+      "find": "        if (calls > 0 and reason != .tool_calls) self.answerUnrun()",
+      "replace": "        if (false) self.answerUnrun()"
+    },
+    {
+      "id": "ended_summary_falls_back",
+      "breaks": "a run that ends during the provider's summary leaves the compaction core idle (C4)",
+      "find": "if (self.cstate.phase == .compacting) _ = self.cstep(.cancelled);",
+      "replace": "if (self.cstate.phase == .compacting) _ = self.cstep(.failed);"
+    },
+    {
+      "id": "resume_asks_verdict_again",
+      "breaks": "asked once: a call that ran meets no hook and no permit again (K4)",
+      "find": "        if (try self.intentOf(index)) |at| return .{ .ran = at };\n",
+      "replace": ""
+    },
+    {
+      "id": "resume_forgets_denial",
+      "breaks": "asked once: a denied call stays denied across a crash (K4)",
+      "find": "        if (self.laterCall()) return .{ .denied = no_intent };\n",
+      "replace": ""
+    },
+    {
+      "id": "replaced_input_unrecorded",
+      "breaks": "a resumed turn makes the steps its log holds, with the input a hook replaced (J6)",
+      "find": "        if (hook.input == null and hook.parts.items.len == 0 and !denials) return;",
+      "replace": "        if (!denials) return;"
+    },
+    {
+      "id": "resume_weighs_again",
+      "breaks": "a resumed turn repeats its log's choice between a model call and a summary (J6)",
+      "find": ".logged = logged,",
+      "replace": ".logged = .none,"
+    },
+    {
+      "id": "failed_replay_keeps_step",
+      "breaks": "J7: the finished record of a turn that failed in its last replayed batch follows the log's steps",
+      "find": "        const plan = journal.step(&self.jstate, .skip);\n        std.debug.assert(plan == .none);\n",
+      "replace": ""
+    },
+    {
+      "id": "overflow_stored_twice",
+      "breaks": "a crash after a refused model call's record resumes from it",
+      "find": "        if (self.journal_on and from == .provider) {",
+      "replace": "        if (self.journal_on and (from == .provider or !self.replaying())) {"
+    },
+    {
+      "id": "session_hook_lost",
+      "breaks": "SessionStart runs again after a cancel ended the run before it answered (K1)",
+      "find": "        if (!self.session_started and self.hooked(.session_start))\n            return",
+      "replace": "        defer self.session_started = true;\n        if (!self.session_started and self.hooked(.session_start))\n            return"
+    },
+    {
+      "id": "output_ignores_cancel",
+      "breaks": "J12: a turn cancelled while it takes its structured output from its log ends cancelled",
+      "find": "        if (!self.replaying() and self.journaling() and self.jstate.cancelling) return self.cancel();\n",
+      "replace": ""
+    },
+    {
+      "id": "shortened_result_fails",
+      "breaks": "J6: a resumed turn goes on past a result that its hook shortened and whose full text passes the limit",
+      "find": "            if (!self.dropResult(index, err)) return;\n            break :blk",
+      "replace": "            if (true) return self.resultFailed(err);\n            break :blk"
+    },
+    {
+      "id": "denial_past_limit_fails",
+      "breaks": "J6: a resumed turn goes on past a denial that finds no room after a result that its hook shortened",
+      "find": "self.reply.setResult(index, denial.text) catch |err|\n                    if (!self.dropResult(index, err)) return;",
+      "replace": "self.reply.setResult(index, denial.text) catch |err| return self.resultFailed(err);"
+    },
+    {
+      "id": "yield_drops_send",
+      "breaks": "a request sent while a yield waits for its stores survives the restart",
+      "find": " and !self.yield_asked) {\n                    // A hand",
+      "replace": ") {\n                    // A hand"
+    },
+    {
+      "id": "queued_cancel_hangs",
+      "breaks": "liveness: a run cancelled before the poll that begins it ends",
+      "find": "            (self.jstate.phase != .running or self.phase == .queued);",
+      "replace": "            (self.jstate.phase != .running);"
+    },
+    {
+      "id": "resumed_cancel_hangs",
+      "breaks": "a resumed turn whose log ends with a cancel ends cancelled (J12)",
+      "find": "if (self.phase != .selecting and self.logGoesOn(.step)) return",
+      "replace": "if (self.phase != .selecting and self.replaying()) return"
+    },
+    {
+      "id": "denial_taken_too_late",
+      "breaks": "a denied call reads its own reason after a cancel and a crash (specs/015-hooks K11)",
+      "find": "            if (verdict == .denied) return @intCast(i);\n",
+      "replace": "            _ = verdict;\n"
+    },
+    {
+      "id": "summary_starts_with_system",
+      "breaks": "a summary request that drops old messages starts with no system message, which the Messages API refuses",
+      "find": "        while (from < s.cut and std.mem.startsWith(u8, self.history.items[from], system)) from += 1;",
+      "replace": "        std.debug.assert(system.len > 0);"
+    },
+    {
+      "id": "steer_hook_skipped",
+      "breaks": "UserPromptSubmit hooks answer for a prompt sent during a turn before a model reads it (specs/015-hooks K2)",
+      "find": "        if (steers.len == 0 or !self.hooked(.user_prompt_submit)) return self.tookSteers(then, steers);",
+      "replace": "        if (steers.len < 99) return self.tookSteers(then, steers);"
+    },
+    {
+      "id": "blocked_steer_sent",
+      "breaks": "a prompt sent during a turn that a hook blocked reaches no model (specs/015-hooks K2)",
+      "find": "            self.asked_len -= 1;\n            const rest = self.asked[self.asked_at..self.asked_len];\n            @memmove(rest, self.asked[self.asked_at + 1 ..][0..rest.len]);\n",
+      "replace": "            self.asked_at += 1;\n"
+    },
+    {
+      "id": "steer_before_session_hook",
+      "breaks": "a turn that a new process resumed asks its SessionStart hooks before a steer's (specs/015-hooks K1)",
+      "find": "        if (!self.session_started and self.hooked(.session_start)) {\n            _ = self.sendTurnHook(.session_start);\n            return;\n        }\n",
+      "replace": ""
+    },
+    {
+      "id": "replay_cancel_leaves_permit",
+      "breaks": "a cancel during a replay withdraws the permits the host still asks for",
+      "find": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .permitting or self.reply.calls.items[i].op == 0) continue;",
+      "replace": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .waiting or self.reply.calls.items[i].op == 0) continue;"
+    }
+  ]
+}

@@ -38,7 +38,7 @@ pub const Seq = u64;
 /// `limits.unread` when the host sets none (`specs/010-tree/README.md`, Decisions).
 pub const default_unread = 64;
 /// `limits.max_concurrent` when the host sets none: zeptos's own, the 16 calls a native host runs
-/// at once (`max_running` in `src/host/drive.zig`), so one depth holds no more open agents than a
+/// at once (`max_running` in `bindings/zig/host/drive.zig`), so one depth holds no more open agents than a
 /// turn runs calls.
 pub const default_max_concurrent = 16;
 

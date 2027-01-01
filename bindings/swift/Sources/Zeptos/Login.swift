@@ -4,7 +4,7 @@ import Network
 
 /// Subscription logins: signs in to a Claude or ChatGPT subscription, saves the login where
 /// native `zeptos` keeps it, and returns its credentials for each request, as `Login` in
-/// `zeptos/login`. The flows are native `zeptos`'s (`src/host/login.zig`), and the file is one login
+/// `zeptos/login`. The flows are native `zeptos`'s (`bindings/zig/host/login.zig`), and the file is one login
 /// record, so `zeptos`, TypeScript, and Swift read the same `claude.json` and `chatgpt.json`.
 ///
 /// Refresh follows `specs/013-login` (G1 to G6) as TypeScript does: `plan` refreshes a login past

@@ -3,8 +3,8 @@ import Foundation
 
 /// A realtime voice in front of a session, as `Voice` in TypeScript: the user talks to the voice,
 /// the voice hands each request to the session's agent, and it speaks the gist of the agent's
-/// answer. Every decision comes from the static library's voice exports (`src/voice/wasm.zig`),
-/// the Zig code the Zig SDK's `Voice` runs (`src/voice/conversation.zig`).
+/// answer. Every decision comes from the static library's voice exports (`src/voice`),
+/// the Zig code the Zig SDK's `Voice` runs (`src/voice/conversation.blood`).
 ///
 /// The app owns the audio and the connection to the voice model. `connect` opens the session with
 /// the voice's provider, from `gptLive` or `gemini`, or the client's provider of the vendor. The

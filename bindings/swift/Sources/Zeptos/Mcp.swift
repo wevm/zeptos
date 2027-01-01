@@ -3,8 +3,8 @@ import Foundation
 
 /// Types of `mcp`, and the MCP servers of one session, as `internal/Mcp.ts` carries them: the
 /// processes and connections live here, and the static library's MCP exports
-/// (`src/mcp/wasm.zig`) render every message and header and read every answer with the code
-/// `zeptos --mcp-config` runs (`src/mcp/client.zig`).
+/// (`src/mcp`) render every message and header and read every answer with the code
+/// `zeptos --mcp-config` runs (`src/mcp`).
 ///
 /// `connect` opens each server in the 2026-07-28 era and falls back to the 2025 era when the
 /// server refuses `server/discover`. It then lists the server's tools, page by page. A stdio
@@ -21,7 +21,7 @@ import Foundation
 /// `deadlines.toolMs` ends a call through its signal. iOS lets an app start no process, so there a
 /// stdio server fails with `connect-failed`.
 public enum Mcp {
-  /// The most bytes one message holds, `max_message_bytes` in `src/host/mcp.zig`.
+  /// The most bytes one message holds, `max_message_bytes` in `bindings/zig/host/mcp.zig`.
   static let maxMessageBytes = 8 << 20
   /// The most pages of `tools/list` one server sends, `max_pages`.
   static let maxPages = 64

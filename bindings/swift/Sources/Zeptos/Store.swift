@@ -234,7 +234,7 @@ public struct Store: Sendable {
 
   /// A store in a SQLite database the caller opened with the system's SQLite, as `Store.sqlite`
   /// takes a `node:sqlite` database. It sets a 5,000 ms busy timeout and WAL mode, as the Zig
-  /// SDK's store does (`src/sdk/sqlite3.zig`), and creates the `zeptos_rows` table.
+  /// SDK's store does (`bindings/zig/sdk/sqlite3.zig`), and creates the `zeptos_rows` table.
   @ZeptosActor public static func sqlite(_ database: OpaquePointer) throws -> Store {
     let db = SQLiteDatabase(handle: database)
     try db.exec("PRAGMA busy_timeout = 5000")

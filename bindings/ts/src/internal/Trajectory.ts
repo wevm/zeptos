@@ -1,6 +1,6 @@
 /**
  * The fold behind the `trajectory()` plugin: a session's events into one ATIF trajectory, with the
- * step rules of `src/host/trajectory.zig` that `src/Trajectory.ts` names.
+ * step rules of `bindings/zig/host/trajectory.zig` that `src/Trajectory.ts` names.
  * @module
  */
 import type * as Event from '../Event.js'
@@ -61,7 +61,7 @@ export declare namespace from {
   }
 }
 
-/** Folds `events` into steps, as `Trajectory.add` in `src/host/trajectory.zig` does. */
+/** Folds `events` into steps, as `Trajectory.add` in `bindings/zig/host/trajectory.zig` does. */
 function fold(events: readonly Event.Event[]): Fold {
   const state: Fold = { completion: 0, model: undefined, open: undefined, prompt: 0, steps: [] }
   const step = (

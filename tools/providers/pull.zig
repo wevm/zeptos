@@ -7,7 +7,7 @@
 //! REVISION comes from a job that ran the list's own scripts, so only 40 hexadecimal digits pass.
 const std = @import("std");
 
-const definitions = "src/core/providers.zig";
+const definitions = "bindings/zig/core/providers.zig";
 const lock = "oracle.lock";
 
 const intro =

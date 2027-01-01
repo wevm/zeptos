@@ -2,7 +2,7 @@ import CZeptos
 import Foundation
 
 /// A session's inbox and lease over the client's store, through the inbox exports of the static
-/// library (`src/inbox/wasm.zig`), as `internal/Inbox.ts` runs them through `zeptos-inbox.wasm`.
+/// library (`src/inbox`), as `internal/Inbox.ts` runs them through `zeptos-inbox.wasm`.
 /// The module decides every row, and this file reads and appends them. A sender appends its
 /// message and waits for the owner's answer row (`send`). An owner holds the lease, renews it,
 /// claims each message, and appends its answer (`acquire`). Each rule here carries its law from

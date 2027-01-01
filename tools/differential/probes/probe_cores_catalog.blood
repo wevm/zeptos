@@ -1,7 +1,7 @@
 // The provider catalog: its definitions, routes and models.
 namespace capi
 
-/// The list of blood/core/catalog/providers.inc, which probe_cores.c links.
+/// The list of src/core/catalog/providers.inc, which probe_cores.c links.
 extern service List {
     fn size() -> u64 = "zeptos_blood_probe_providers_len"
     fn read(mut out: [u8]) = "zeptos_blood_probe_providers"

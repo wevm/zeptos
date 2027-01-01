@@ -26,7 +26,7 @@ export type Space = {
   end(): Promise<void>
   /** Keeps the space until the returned function runs. */
   hold(): () => void
-  /** Whether an append may land, by `src/remote/rules.zig`. */
+  /** Whether an append may land, by `src/remote/rules.blood`. */
   mayAppend(append: {
     expected: number
     fence: string

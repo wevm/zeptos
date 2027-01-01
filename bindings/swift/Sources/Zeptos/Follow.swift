@@ -5,7 +5,7 @@
 ///   pending list, `pending/<id>`, from the device's own store, and reports what they hold.
 /// - The sync runs in the one process that holds the device's own lease, `inbox/pending/<id>`. It
 ///   copies the remote log, sends the pending inputs, and runs the session's brain when the device
-///   may and nobody else does. `src/remote/device.zig` decides each step.
+///   may and nobody else does. `src/remote/device.blood` decides each step.
 @ZeptosActor final class Follow {
   /// The brain on this device: a session on the remote store.
   struct Brain {

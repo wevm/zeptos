@@ -5,7 +5,7 @@
  * piece that follows what it has. After a gap it waits for the whole message.
  *
  * A message is the same in every language: each `event` is in the engine's wire format, and `at`
- * counts UTF-16 code units (`src/sdk/live.zig`).
+ * counts UTF-16 code units (`bindings/zig/sdk/live.zig`).
  * @module
  */
 import type * as Channel from '../Channel.js'

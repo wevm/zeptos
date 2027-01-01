@@ -1,6 +1,6 @@
 /**
  * Builds each WebAssembly module that the package ships with `tools/wasm/build.sh`, and writes it to
- * `src/internal/`. `blood/capi` holds the sources. It builds `ZEPTOS_JOBS` modules at once, or 2.
+ * `src/internal/`. `src/capi` holds the sources. It builds `ZEPTOS_JOBS` modules at once, or 2.
  * @module
  */
 import * as ChildProcess from 'node:child_process'
@@ -9,7 +9,7 @@ import * as Path from 'node:path'
 const root = Path.resolve(import.meta.dirname, '..')
 const script = Path.resolve(root, '../../tools/wasm/build.sh')
 
-// Each module of `blood/capi` and the file it becomes, the largest first.
+// Each module of `src/capi` and the file it becomes, the largest first.
 const modules = [
   ['engine', 'zeptos.wasm'],
   ['workspace', 'zeptos-workspace.wasm'],

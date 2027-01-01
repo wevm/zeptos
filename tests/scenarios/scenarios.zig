@@ -1792,7 +1792,7 @@ fn eventRow(arena: std.mem.Allocator, io: std.Io, row: []const u8) !std.json.Val
 }
 
 /// A journal row, base64 of a 16-byte record and its payload (`encodeRecord` in
-/// `src/engine.zig`), as the transcript holds it: the record after its input digest in hex, and
+/// `src/engine`), as the transcript holds it: the record after its input digest in hex, and
 /// the payload's text fields. The digest hashes the step's input, which holds the date and the
 /// root, so it is left out. A text field is a little-endian u32 length and that many bytes of
 /// UTF-8 with no zero byte, as `reply.Reader.field` reads one. The payload is read from its start,
@@ -1832,7 +1832,7 @@ fn journalRow(arena: std.mem.Allocator, row: []const u8) !std.json.Value {
 }
 
 /// `field` with each writer's tag as `<tag>`: the 16 hex digits after `only_begin`, byte 3
-/// (`src/core/protocol/openai_chat.zig`). They hash the provider's base URL, which holds the
+/// (`src/core/protocol`). They hash the provider's base URL, which holds the
 /// mock's port.
 fn untagged(arena: std.mem.Allocator, field: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;

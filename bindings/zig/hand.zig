@@ -1,6 +1,6 @@
 //! Both sides of a hand behind the C library, with the names the host, the SDK, the CLI and the
-//! simulations use. `zs_*` decides for the hand (blood/capi/hand_server.c), and `zh_*` for the
-//! brain (blood/capi/hand.c and blood/capi/hand_native.c). The host owns each connection, its tasks
+//! simulations use. `zs_*` decides for the hand (src/capi/hand_server.c), and `zh_*` for the
+//! brain (src/capi/hand.c and src/capi/hand_native.c). The host owns each connection, its tasks
 //! and the workspace.
 //!
 //! What crosses as JSON is read and written with `core.json`, which passes bytes that are no UTF-8
@@ -302,7 +302,7 @@ fn writeText(w: *Writer, text: []const u8) Writer.Error!void {
     return std.json.Stringify.encodeJsonString(text, .{}, w);
 }
 
-/// The JSON of an action (blood/hand/action.blood), whose ids are decimal strings.
+/// The JSON of an action (src/hand/action.blood), whose ids are decimal strings.
 const Wire = struct {
     send: []const json.String,
     start: ?WireCall,

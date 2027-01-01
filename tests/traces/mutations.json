@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in blood/engine that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, a tool report the turn core never asked for, and a summary asked another way than the core decided. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the traced library holds no engine assertion, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
-  "file": "blood/engine/compact.blood",
+  "about": "Planted bugs in src/engine that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, a tool report the turn core never asked for, and a summary asked another way than the core decided. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the traced library holds no engine assertion, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
+  "file": "src/engine/compact.blood",
   "code": [
     {
       "id": "round_notice_uncounted",
@@ -21,7 +21,7 @@
         "traces",
         "-Dpackets=compaction"
       ],
-      "file": "blood/engine/hooks.blood"
+      "file": "src/engine/hooks.blood"
     },
     {
       "id": "batch_reported_twice",
@@ -32,7 +32,7 @@
         "traces",
         "-Dpackets=turn"
       ],
-      "file": "blood/engine/calls.blood"
+      "file": "src/engine/calls.blood"
     },
     {
       "id": "asks_without_event",

@@ -113,7 +113,7 @@ Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history n
 
 ## Testing
 
-- Write no unit tests. Test through a host: a scenario, a replay case, a simulation, or `src/sdk/test.zig` (AGENTS.md, Testing).
+- Write no unit tests. Test through a host: a scenario, a replay case, a simulation, or `bindings/zig/sdk/test.zig` (AGENTS.md, Testing).
 - Land each user-facing feature in TypeScript and Zig together, with an example in `examples` and in `bindings/ts/examples` (AGENTS.md, Mirrored APIs).
 - Test with real implementations. Do not use `vi.mock`, `vi.fn`, fake timers, stubbed globals, or mocking packages (oxlint restricted-method and restricted-import rules).
 - Keep snapshots inline. Do not commit snapshot files.

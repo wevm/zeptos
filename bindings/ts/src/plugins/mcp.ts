@@ -1,6 +1,6 @@
 /**
  * MCP servers: the tools of each server a session opens, offered to the model after the
- * harness's own, as `zeptos exec --mcp-config` offers them (`src/host/mcp.zig`).
+ * harness's own, as `zeptos exec --mcp-config` offers them (`bindings/zig/host/mcp.zig`).
  * @module
  */
 import * as Mcp from '../internal/Mcp.js'

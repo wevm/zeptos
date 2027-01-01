@@ -1,8 +1,8 @@
 /**
  * Asks a client's listeners for each hook operation of its engines. The engine writes Claude Code's
- * hook input and merges the answers of `src/core/hooks.zig`, so this module turns both into the
+ * hook input and merges the answers of `src/core/hooks`, so this module turns both into the
  * events of `Hook.ts` and back. It asks one listener at a time and stops at the first that ends the
- * round. `src/sdk/hooks.zig` does the same for the Zig SDK.
+ * round. `bindings/zig/sdk/hooks.zig` does the same for the Zig SDK.
  * @module
  */
 import type * as Hook from '../Hook.js'

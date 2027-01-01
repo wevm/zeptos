@@ -2,7 +2,7 @@
  * `Inbox.send` and sessions created with `inbox`: a prompt sent from another client reaches the
  * session that holds the lease and is answered `queued`, a resend `existing`, a free lease
  * `unowned`, and a second owner is refused. Across processes on one SQLite file, a sender's
- * message to an owner that died holding its lease is `withdrawn`, as `src/sdk/test.zig` checks
+ * message to an owner that died holding its lease is `withdrawn`, as `bindings/zig/sdk/test.zig` checks
  * the Zig SDK with an owner that stops renewing.
  * @module
  */

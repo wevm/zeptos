@@ -1,49 +1,49 @@
 [
   {
     "name": "split-character",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "while end > 0 && is_continuation(rest[end]) { end -= 1 }\n",
     "replace": ""
   },
   {
     "name": "offset-line",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "c.lines.retain { line => line.start_ms >= offset_ms }",
     "replace": "c.lines.retain { line => line.start_ms > offset_ms }"
   },
   {
     "name": "cancelled-route",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "if c.pending[at].waiting is .Sending { c.pending[at].cancelled = true } else { let _ = c.pending.try_remove(at) }",
     "replace": "let _ = c.pending.try_remove(at)"
   },
   {
     "name": "steer-target",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "for p in mut c.pending { if p.waits_on(from) { p.waiting = .Request(request_id.clone()) } }",
     "replace": "for p in mut c.pending { if p.waits_on(request_id) { p.waiting = .Request(from.clone()) } }"
   },
   {
     "name": "next-end",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "for p in c.pending { if p.waiting is .Next || p.waits_on(request_id) { ids.push",
     "replace": "for p in c.pending { if p.waits_on(request_id) { ids.push"
   },
   {
     "name": "history-block",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "if block < history.len() { return block }\n",
     "replace": ""
   },
   {
     "name": "repeated-member",
-    "file": "blood/core/record/record.blood",
+    "file": "src/core/record/record.blood",
     "find": "if found.is_some() { fail core.json.Malformed {} }\n",
     "replace": ""
   },
   {
     "name": "silent-call",
-    "file": "blood/voice/conversation.blood",
+    "file": "src/voice/conversation.blood",
     "find": "if i + 1 == ids.len() { \"WHEN_IDLE\" }",
     "replace": "if i == 0 { \"WHEN_IDLE\" }"
   }

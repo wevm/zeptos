@@ -1,9 +1,9 @@
 /**
  * The bridge to `zeptos-inbox.wasm`, which reads and writes a session's inbox and lease rows
- * and makes every decision (`src/inbox/log.zig`), and the store operations around it, as the Zig
- * SDK carries them out (`src/sdk/inbox.zig`): the sender's loop for {@link send}, and the owner's
+ * and makes every decision (`src/inbox/log.blood`), and the store operations around it, as the Zig
+ * SDK carries them out (`bindings/zig/sdk/inbox.zig`): the sender's loop for {@link send}, and the owner's
  * lease, claims, and answers for a session opened with `inbox`. The ABI is documented at the top
- * of `src/inbox/wasm.zig`.
+ * of `src/inbox`.
  * @module
  */
 import type * as FsPromises from 'node:fs/promises'

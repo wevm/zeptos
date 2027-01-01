@@ -1,7 +1,7 @@
 //! A plugin of the host's own: a `zeptos.Plugin` value with an `id`, a tool, and a `run`
 //! whose `ctx` points at the host's state, as the `plugins` factories build one. TypeScript's
 //! `plugin.ts` adds namespaces of actions to the client and the session, which Zig has no type to
-//! merge into (`src/sdk/plugin.zig`), so this plugin keeps its state behind `ctx` and the host
+//! merge into (`bindings/zig/sdk/plugin.zig`), so this plugin keeps its state behind `ctx` and the host
 //! reads it there. Prints each tool result, the calls the plugin counted, and the answer.
 //!
 //! plugin

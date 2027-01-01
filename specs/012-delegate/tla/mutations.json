@@ -58,7 +58,7 @@
     {
       "id": "skip_land",
       "breaks": "G3",
-      "file": "src/sdk/sandbox.zig",
+      "file": "bindings/zig/sdk/sandbox.zig",
       "find": "    if (!request.failed and delegatedCall(running, call)) switch",
       "replace": "    if (false and delegatedCall(running, call)) switch",
       "check": [
@@ -69,7 +69,7 @@
     {
       "id": "rebase_at_land",
       "breaks": "G4",
-      "file": "src/sdk/sandbox.zig",
+      "file": "bindings/zig/sdk/sandbox.zig",
       "find": "        .base = try decodeChanges(arena, reply.base),",
       "replace": "        .base = try state.sandbox.fs.changes(arena, mount),",
       "check": [

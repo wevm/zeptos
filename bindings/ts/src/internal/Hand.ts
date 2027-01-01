@@ -1,11 +1,11 @@
 /**
  * The brain's connection to one hand, as `zeptos exec --runner-connect` and `--hand` hold it
- * (`src/host/hand.zig`): a WebSocket to a hand that listens, with the bearer in the upgrade, or
+ * (`bindings/zig/host/hand.zig`): a WebSocket to a hand that listens, with the bearer in the upgrade, or
  * one JSON frame a line over the stdin and stdout of a hand this process starts. The brain opens
  * with an `ack` of no ids and reads the catalog, all within one 40 s deadline. Calls go out side
  * by side, and a cell or the end of a turn waits for them. The frames are written and read by
- * `zeptos-hand.wasm` from the same Zig code `zeptos` runs (`src/core/remote.zig`,
- * `src/core/hands.zig`). A third way takes a WebSocket the host opens, which runs in any runtime.
+ * `zeptos-hand.wasm` from the same Zig code `zeptos` runs (`src/core/remote`,
+ * `src/core/hands`). A third way takes a WebSocket the host opens, which runs in any runtime.
  * The other two need Node, for its sockets and processes.
  *
  * Design choices, the same as `zeptos`'s: a hand's message may be 1 MiB, where a longer one drops the
@@ -17,7 +17,7 @@
  * went out is never sent again. The brain refuses a catalog without `runtime_id`.
  *
  * The brain runs cells in its own sandbox, or with `cells: 'hand'` drives each one in the hand's
- * through {@link Hand.step} (`src/host/cell_steps.zig`). It acks a nested reply after the journal append and a direct
+ * through {@link Hand.step} (`bindings/zig/host/cell_steps.zig`). It acks a nested reply after the journal append and a direct
  * reply on receipt. A crash with only an intent leaves the outcome unknown (`specs/011-hands`, H5,
  * and `specs/006-journal`, J4). A stdio hand ends with its pipes, so a drop leaves the call
  * unknown.
@@ -34,11 +34,11 @@ const maxMessageBytes = 1 << 20
 
 /**
  * The bytes of a cell operation's payload in one frame, `piece_bytes` in
- * `src/host/cell_steps.zig`.
+ * `bindings/zig/host/cell_steps.zig`.
  */
 const pieceBytes = 512 << 10
 
-/** The longest report of a cell operation, `max_transfer_bytes` in `src/host/cell_steps.zig`. */
+/** The longest report of a cell operation, `max_transfer_bytes` in `bindings/zig/host/cell_steps.zig`. */
 const maxReportBytes = 64 << 20
 
 /** The times one piece goes out again after a drop that kept it from the hand. */
@@ -126,7 +126,7 @@ export type Codec = {
   /** The `request` frame of a `CancelTurn`. */
   cancelTurn(options: { id: bigint; resumable: boolean; sessionId: string }): string
   /**
-   * The `run_on_hand` tool (`src/core/offload.zig`), which runs a command on another hand with the
+   * The `run_on_hand` tool (`src/core/offload`), which runs a command on another hand with the
    * files of the turn's workspace. `hands` holds what the model reads about each hand.
    */
   offloadTool(hands: readonly { description: string; id: string }[]): {
@@ -157,7 +157,7 @@ export type Codec = {
   value(text: string, id: bigint): { error: boolean; text: string } | undefined
 }
 
-/** The exports of `zeptos-hand.wasm` (`src/hand/wasm.zig`). */
+/** The exports of `zeptos-hand.wasm` (`src/hand`). */
 type Exports = {
   memory: WebAssembly.Memory
   zh_allocate(len: number): number
@@ -851,7 +851,7 @@ function open(
   let closing = false
   // The runtime of the hand last reached, which a restart changes.
   let runtime = catalog.runtime
-  // A random first id below 2^52, as `firstId` in `src/host/hand.zig` draws it. A hand keeps an
+  // A random first id below 2^52, as `firstId` in `bindings/zig/host/hand.zig` draws it. A hand keeps an
   // unacked reply by its id for its whole life, so a brain that restarted, or a second brain,
   // would read that reply for a new call that reused its id. Ids read as JSON numbers stay exact.
   let nextId = (crypto.getRandomValues(new BigUint64Array(1))[0]! >> 12n) + 1n
@@ -885,7 +885,7 @@ function open(
   /**
    * Dials the hand again until it answers or `reconnectMs` passes. Returns whether the hand kept
    * its runtime, and leaves `wire` undefined when it could not be reached, as `Hand.request` in
-   * `src/host/hand.zig` decides with `core.hands`.
+   * `bindings/zig/host/hand.zig` decides with `core.hands`.
    */
   async function redialed(): Promise<boolean> {
     if (!redial || !catalog.resumable || closing) return false
@@ -1214,7 +1214,7 @@ function open(
   }
 }
 
-/** Opens a WebSocket to `target.url`, as `Hand.dial` in `src/host/hand.zig`. */
+/** Opens a WebSocket to `target.url`, as `Hand.dial` in `bindings/zig/host/hand.zig`. */
 async function dial(
   target: Extract<Target, { url: string }>,
   options: { held: { abort(): void } },

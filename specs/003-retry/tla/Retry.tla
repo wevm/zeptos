@@ -16,7 +16,7 @@
 (* however often the stream sent bytes. Bug selects one planted defect,   *)
 (* and check.tsv names the law that must catch it.                        *)
 (*                                                                         *)
-(* Failure kinds, as classify in src/core/retry.zig names them:           *)
+(* Failure kinds, as classify in src/core/retry names them:           *)
 (*   rejected          not transient: 400, 401, 403, 404, x-should-retry  *)
 (*                     false, an unreadable body. Fails at once.          *)
 (*   server            transient: 408, 409, 500, 501, 505..599, a         *)
@@ -52,7 +52,7 @@ Bugs == {"none", "off_by_one_attempts", "retry_rejected", "ignore_retry_after",
          "retry_after_success", "lost_timer", "deadline_resets", "chat_reads_header",
          "retry_quota", "late_body_stalls", "offline_counts", "offline_forever"}
 
-\* The engine's constants, as src/core/retry.zig holds them.
+\* The engine's constants, as src/core/retry holds them.
 BaseMs            == 500
 CapMs             == 32000
 JitterPercent     == 25

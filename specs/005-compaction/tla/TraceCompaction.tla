@@ -5,7 +5,7 @@
 (* Distributed Programs Against TLA+ Specifications" (2024). A trace build *)
 (* of the engine records each event it feeds the core, the core's plan,   *)
 (* and the length of the engine's history once it carried the plan out    *)
-(* (`traceCompaction` in src/engine.zig). tools/tracecheck.zig writes the  *)
+(* (`traceCompaction` in src/engine). tools/tracecheck.zig writes the  *)
 (* records of many sessions into TraceData.tla, and TLC walks Compaction's *)
 (* actions along each trace. A trace is accepted when every record matches *)
 (* a step of the model, so the events the engine feeds the core are a      *)

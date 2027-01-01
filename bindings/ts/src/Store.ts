@@ -775,7 +775,7 @@ async function pause(attempt: number) {
  */
 export function sqlite(database: sqlite.Database): Store {
   // A writer in another process holds the file's lock during its transaction, so `BEGIN IMMEDIATE`
-  // waits up to 5,000 ms for it, as the Zig SDK's store does (`src/sdk/sqlite3.zig`), instead of
+  // waits up to 5,000 ms for it, as the Zig SDK's store does (`bindings/zig/sdk/sqlite3.zig`), instead of
   // failing at once with SQLITE_BUSY.
   database.exec('PRAGMA busy_timeout = 5000')
   // In rollback-journal mode a process that commits in a loop starved another's open and appends

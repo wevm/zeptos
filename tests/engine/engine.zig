@@ -3,7 +3,7 @@
 //! library of `tests/engine/library.sh` serves. `Engine` here has the fields that the tests read under the names they have in Zig.
 //!
 //! Three of the Zig tests live elsewhere, since each looks inside one engine: what a streamed token allocates, for Messages and for
-//! Responses, in `blood/engine/stream_tests.blood`, and the text of a transcript in `blood/reply/transcript_tests.blood`.
+//! Responses, in `src/engine/stream_tests.blood`, and the text of a transcript in `src/reply/transcript_tests.blood`.
 const std = @import("std");
 const core = @import("core");
 const engine_mod = @import("engine");
@@ -2575,7 +2575,7 @@ test "a journaled batch begins every intent at once and runs each call once its 
 }
 
 test "a resumed model call that is cancelled keeps the tool results in history once" {
-    // Found by `src/sim/engine.zig` (seed 63): the finished record stored the segments the model
+    // Found by `bindings/zig/sim/engine.zig` (seed 63): the finished record stored the segments the model
     // step's intent already held, so the next resume sent the tool results twice.
     var crashed = try crashAt(5, echoTool);
     defer crashed.deinit();
@@ -3747,7 +3747,7 @@ test "with hand_cells an exec call goes to the hand whole after its permit, and 
 /// command, then ends without printing once both settle.
 fn claudeCellScript(header: OpHeader, payload: []const u8) ?TestHost.ToolAnswer {
     return switch (header.kind) {
-        // The direct catalog's answers, as `src/workspace/workspace.zig` writes them.
+        // The direct catalog's answers, as `src/workspace/workspace.blood` writes them.
         .tool => if (std.mem.indexOf(u8, payload, "\"name\":\"Read\"") != null)
             .{
                 .status = 1,

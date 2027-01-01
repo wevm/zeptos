@@ -2,7 +2,7 @@ import CZeptos
 import Foundation
 
 /// The hand server's decisions, from the static library's `zs_*` exports
-/// (`src/hand/server_wasm.zig`), as `internal/HandServer.ts` calls `zeptos-hand-server.wasm`.
+/// (`src/hand`), as `internal/HandServer.ts` calls `zeptos-hand-server.wasm`.
 /// Each call copies its strings in and its result out.
 @ZeptosActor final class HandServerCore {
   /// What to do with a frame from the brain or a cell operation's answer.

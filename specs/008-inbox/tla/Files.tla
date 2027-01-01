@@ -1,6 +1,6 @@
 ------------------------------- MODULE Files -------------------------------
 (***************************************************************************)
-(* The inbox on files (`src/host/inbox.zig`), at the grain of its file     *)
+(* The inbox on files (`bindings/zig/host/inbox.zig`), at the grain of its file     *)
 (* calls. Inbox.tla releases the lease in the same step in which it counts *)
 (* the waiting messages, and claims from a list that is never old. Here a  *)
 (* listing, each rename, each answer and the unlock are steps of their     *)
