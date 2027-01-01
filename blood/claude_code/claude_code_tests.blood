@@ -1,0 +1,121 @@
+namespace claude_code
+
+const SESSION: str = "00000000-0000-0000-0000-00000000000a"
+const MESSAGE: str = "00000000-0000-0000-0000-00000000000b"
+
+/// What a process can write, whole.
+const LINES: [str; 20] = [
+    r#"{"type":"control_response","response":{"subtype":"success","request_id":"zc-1","response":{"claude_code_version":"2.1.337"}}}"#,
+    r#"{"type":"control_response","response":{"subtype":"success","request_id":"zc-1","response":{"claude_code_version":"2.1.301"}}}"#,
+    r#"{"type":"control_response","response":{"subtype":"error","request_id":"zc-1"}}"#,
+    r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+    r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"mcp__zeptos__Bash"}}}"#,
+    r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text","text":"a"}}}"#,
+    r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"b"}}}"#,
+    r#"{"type":"stream_event","event":{"type":"content_block_stop"}}"#,
+    r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#,
+    r#"{"type":"stream_event","event":{"type":"message_stop"}}"#,
+    r#"{"type":"control_request","request_id":"q1","request":{"subtype":"mcp_message","message":{"method":"tools/call","id":4,"params":{"_meta":{"claudecode/toolUseId":"t1"}}}}}"#,
+    r#"{"type":"control_request","request_id":"q2","request":{"subtype":"mcp_message","message":{"method":"initialize","id":1.5e0}}}"#,
+    r#"{"type":"control_request","request_id":"q3","request":{"subtype":"can_use_tool","tool_name":"mcp__zeptos__Bash","input":{"a":[1.0,{}]}}}"#,
+    r#"{"type":"control_request","request_id":"q4","request":{"subtype":"hook_callback"}}"#,
+    r#"{"type":"control_cancel_request","request_id":"q1"}"#,
+    r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1799999999}}"#,
+    r#"{"type":"assistant","is_api_error_message":true,"api_error_status":529,"message":{"content":[{"type":"text","text":"busy"}]}}"#,
+    r#"{"type":"result","is_error":true,"result":"no"}"#,
+    r#"{"type":"result","user_message_uuid":"other"}"#,
+    r#"{"type":"result","user_message_uuids":[7]}"#,
+]
+
+const BODIES: [str; 6] = [
+    r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#,
+    r#"{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"},{"type":"text","text":"and"}]}]}"#,
+    r#"{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ab"},{"role":"user","content":[{"type":"tool_result","content":[{"type":"image"}]}]}]}"#,
+    r#"{"model":"m","output_config":{"effort":"low"},"system":[{"text":"s"}],"tools":[{"name":"Bash","input_schema":{}}],"messages":[{"role":"user","content":[]}]}"#,
+    r#"{"model":"m","messages":[{"role":"assistant","content":""}]}"#,
+    r#"{"model":"m","messages":7}"#,
+]
+
+fn is_start(plan: Plan) -> bool { plan.start is .Some(_) }
+
+test "a reply the engine sends back continues the process, and an edited one starts another" {
+    let b = Bridge.new()
+    assert is_start(b.request(BODIES[0], SESSION, MESSAGE)?)
+    for i in [3u64, 5, 6, 7, 9] { b.line(LINES[i]) }
+    assert b.close().is_empty()
+    let next = b.request(BODIES[2], SESSION, MESSAGE)?
+    assert !is_start(next) && !next.stop
+
+    let other = Bridge.new()
+    other.request(BODIES[0], SESSION, MESSAGE)?
+    for i in [3u64, 5, 7, 9] { other.line(LINES[i]) }
+    other.close()
+    // The process wrote "a", and the engine claims "ab".
+    let edited = other.request(BODIES[2], SESSION, MESSAGE)?
+    assert is_start(edited) && edited.stop
+}
+
+/// One line with up to two bytes changed or cut, or the line as it is.
+fn damaged(mut t: std.Tape, line: str) -> Vec<u8> {
+    let bytes: Vec<u8> = std.bytes.of_str(line)
+    for _ in 0..t.pick(3) {
+        let at = t.pick(bytes.len())
+        if t.bool() { bytes[at] = t.draw<u8>() } else { let _ = bytes.try_remove(at) }
+    }
+    bytes
+}
+
+test "fuzz: any order of damaged lines and requests leaves whole lines, and ends a response once" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let b = Bridge.new()
+        let sound = true
+        for _ in 0..t.pick(40) {
+            let stdin: Vec<u8> = []
+            match t.pick(8) {
+                0 => {
+                    if b.is_open() { stdin = b.close() }
+                    let body = damaged(mut t, BODIES[t.pick(6)])
+                    if (try b.request(body, SESSION, MESSAGE)) is .Ok(plan) { stdin.push_bytes(plan.stdin) }
+                },
+                1 => { stdin = b.close() },
+                2 => {
+                    let open = b.is_open() && !b.response.ended
+                    let step = b.exited()
+                    if open == (step.event == .None) { sound = false }
+                },
+                _ => {
+                    let ended = b.response.ended || !b.is_open()
+                    let step = b.line(damaged(mut t, LINES[t.pick(20)]))
+                    // Nothing follows the end of a response.
+                    if ended && (step.event != .None || !step.sse.is_empty()) { sound = false }
+                    if !step.sse.is_empty() && !step.sse.view_of().ends_with("\n\n") { sound = false }
+                    stdin = step.stdin.clone()
+                },
+            }
+            let from: u64 = 0
+            while from < stdin.len() {
+                let to = std.bytes.find_byte(stdin, from, stdin.len(), '\n')
+                if to == stdin.len() || !core.json.valid(stdin[from..to]) { sound = false }
+                from = to + 1
+            }
+        }
+        sound
+    }
+}
+
+test "fuzz: a probe reads any line" (seed: u64) {
+    let answer = r#"{"type":"control_response","response":{"request_id":"zc-probe","response":{"claude_code_version":"2.1.337","account":{"email":"a@b","tokenSource":"x"}}}}"#
+    let status = read_probe(answer) ?? Status {}
+    assert status.signed_in && (status.email ?? b"") == b"a@b"
+    verify.property(seed: seed, trials: 300) { mut t =>
+        // A line that is no JSON has no status.
+        let line = damaged(mut t, answer)
+        core.json.valid(line) || read_probe(line) is .None
+    }
+}
+
+test "a version reads as Zig's parseInt does" {
+    assert read_version("2.1.337 (Claude Code)") is .Some(_) && read_version(" 2-1+3_0") is .Some(_)
+    for s in ["2.1", "2.1.x", "2.1._3", "2.1.4294967296", ""] { assert read_version(s) is .None }
+    assert is_supported([2, 1, 302]) && is_supported([3, 0, 0]) && !is_supported([2, 1, 301]) && !is_supported([2, 0, 999])
+}

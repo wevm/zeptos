@@ -295,8 +295,9 @@ pub fn build(b: *std.Build) void {
     const cells = cellsModule(b, core, target, optimize);
 
     // The engine composes the cores behind the boundary. The C ABI wraps it.
-    // Blood's C library (tools/library.sh) serves the engine when `-Dlibrary` names one.
-    const library = b.option([]const u8, "library", "The C library that tools/library.sh built, which serves the engine in place of src/engine.zig");
+    // Blood's C library (tools/library.sh) serves the engine, the voice and the Claude Code bridge when
+    // `-Dlibrary` names one.
+    const library = b.option([]const u8, "library", "The C library that tools/library.sh built, which serves the modules of bindings/zig in place of src");
     const engine = b.addModule("zeptos-engine", .{
         .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"),
         .target = target,
@@ -362,11 +363,10 @@ pub fn build(b: *std.Build) void {
 
     // A GPT-Live voice in front of a session, shared by the Zig SDK and zeptos-voice.wasm
     // (src/voice/conversation.zig).
-    const voice = b.createModule(.{
-        .root_source_file = b.path("src/voice/conversation.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
+    const voice = voiceModule(b, target, optimize, library);
+    // The Claude Code bridge, shared by the Zig SDK and zeptos-claude-code.wasm
+    // (src/sdk/claude_code/bridge.zig).
+    const claude_code = claudeCodeModule(b, target, optimize, library);
 
     // The native shell.
     const host = b.addModule("zeptos-host", .{
@@ -383,12 +383,12 @@ pub fn build(b: *std.Build) void {
     // without Zembed. `zeptos` takes no host's sandbox, so it links the default image (`zeptosSandbox`).
     const sandbox = b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host }, .{ .name = "zembed", .module = zembedSdk(b, target, optimize) } } });
     const zeptos_sandbox = zeptosSandbox(b, target, optimize, core, host);
-    const zeptos = zeptosWith(b, "zeptos", target, optimize, strip, engine, host, zeptos_sandbox, false);
+    const zeptos = zeptosWith(b, "zeptos", target, optimize, strip, engine, host, zeptos_sandbox, false, library);
     b.installArtifact(zeptos);
     // A `zeptos` whose task ids are counted, for goldens and fixtures that name counted ids, and which
     // parks every idle agent: replay and the TypeScript workspace test run it, as they run
     // `zeptos-mock`. The shipped `zeptos` has no switch.
-    const zeptos_counted = zeptosWith(b, "zeptos-counted", target, optimize, strip, engine, host, zeptos_sandbox, true);
+    const zeptos_counted = zeptosWith(b, "zeptos-counted", target, optimize, strip, engine, host, zeptos_sandbox, true, library);
     b.installArtifact(zeptos_counted);
 
     const check = b.step("check", "Compile everything without running it");
@@ -400,7 +400,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/sdk/zeptos.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "host", .module = host }, .{ .name = "inbox", .module = inbox }, .{ .name = "remote", .module = remote }, .{ .name = "voice", .module = voice }, .{ .name = "sandbox", .module = sandbox } },
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "host", .module = host }, .{ .name = "inbox", .module = inbox }, .{ .name = "remote", .module = remote }, .{ .name = "voice", .module = voice }, .{ .name = "claude_code", .module = claude_code }, .{ .name = "sandbox", .module = sandbox } },
     });
 
     // `zeptos.store.Sql` on the system's libsqlite3, for `store.Sqlite`. Only a program that
@@ -752,7 +752,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
         // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
         .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "remote", .module = sim_remote }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
-        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"src/sim/voice"} },
+        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = voiceModule(b, b.graph.host, sim_mode, library) }}, .tables = &.{"src/sim/voice"} },
         .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
         // Each seed serves about 11 streams, once a byte at a time.
         .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
@@ -1143,7 +1143,7 @@ pub fn build(b: *std.Build) void {
         const t_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = t_engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp } } });
         const t_zembed = zembedSdk(b, target, t_optimize);
         const t_sandbox = b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = t_host }, .{ .name = "zembed", .module = t_zembed } } });
-        const t_sdk = b.createModule(.{ .root_source_file = b.path("src/sdk/zeptos.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = t_engine }, .{ .name = "host", .module = t_host }, .{ .name = "inbox", .module = inbox }, .{ .name = "remote", .module = remote }, .{ .name = "voice", .module = voice }, .{ .name = "sandbox", .module = t_sandbox } } });
+        const t_sdk = b.createModule(.{ .root_source_file = b.path("src/sdk/zeptos.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = t_engine }, .{ .name = "host", .module = t_host }, .{ .name = "inbox", .module = inbox }, .{ .name = "remote", .module = remote }, .{ .name = "voice", .module = voice }, .{ .name = "claude_code", .module = claude_code }, .{ .name = "sandbox", .module = t_sandbox } } });
         const t_scenarios = b.addExecutable(.{ .name = "scenarios-traced", .root_module = b.createModule(.{ .root_source_file = b.path("tests/scenarios/scenarios.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "midnight", .module = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = target, .optimize = t_optimize }) }, .{ .name = "zeptos", .module = t_sdk } } }) });
         check.dependOn(&t_scenarios.step);
         const tracecheck = devTool(b, "tracecheck", "tools/tracecheck.zig", &.{});
@@ -1604,7 +1604,7 @@ fn zeptosFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const hand = b.createModule(.{ .root_source_file = b.path("src/hand/server.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cells", .module = cells } } });
     const mcp = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
     const host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp } } });
-    return zeptosWith(b, "zeptos", target, optimize, true, engine, host, zeptosSandbox(b, target, optimize, core, host), false);
+    return zeptosWith(b, "zeptos", target, optimize, true, engine, host, zeptosSandbox(b, target, optimize, core, host), false, null);
 }
 
 /// The protocol families a build links: `anthropic` is Messages with the claude and plain
@@ -1772,7 +1772,7 @@ fn workspaceWasm(b: *std.Build, target: std.Build.ResolvedTarget, heap: std.Buil
 /// `b22222222`, and on (`Workspace.counted_task_ids` in `src/host/workspace.zig`), and every
 /// agent that goes idle closes its engine (`Config.max_engines` of 0 in `src/host/tree.zig`),
 /// which only replay and the TypeScript workspace test use.
-fn zeptosWith(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, engine: *std.Build.Module, host: *std.Build.Module, sandbox: *std.Build.Module, counted_task_ids: bool) *std.Build.Step.Compile {
+fn zeptosWith(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, engine: *std.Build.Module, host: *std.Build.Module, sandbox: *std.Build.Module, counted_task_ids: bool, library: ?[]const u8) *std.Build.Step.Compile {
     const options = b.addOptions();
     options.addOption(bool, "counted_task_ids", counted_task_ids);
     options.addOption(bool, "park_agents", counted_task_ids);
@@ -1791,14 +1791,41 @@ fn zeptosWith(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget,
                 .{ .name = "host", .module = host },
                 .{ .name = "options", .module = options.createModule() },
                 .{ .name = "sandbox", .module = sandbox },
-                .{ .name = "zeptos", .module = sdkFor(b, target, optimize, host, sandbox) },
+                .{ .name = "zeptos", .module = sdkFor(b, target, optimize, host, sandbox, library) },
             },
         }),
     });
 }
 
+/// The voice, in Zig or over the C library `library`.
+fn voiceModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, library: ?[]const u8) *std.Build.Module {
+    return served(b.createModule(.{
+        .root_source_file = b.path(if (library == null) "src/voice/conversation.zig" else "bindings/zig/voice.zig"),
+        .target = target,
+        .optimize = optimize,
+    }), library);
+}
+
+/// The Claude Code bridge, in Zig or over the C library `library`.
+fn claudeCodeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, library: ?[]const u8) *std.Build.Module {
+    return served(b.createModule(.{
+        .root_source_file = b.path(if (library == null) "src/sdk/claude_code/bridge.zig" else "bindings/zig/claude_code.zig"),
+        .target = target,
+        .optimize = optimize,
+    }), library);
+}
+
+/// Links `module` with the C library behind it, when it has one.
+fn served(module: *std.Build.Module, library: ?[]const u8) *std.Build.Module {
+    if (library) |path| {
+        module.addObjectFile(.{ .cwd_relative = path });
+        module.link_libc = true;
+    }
+    return module;
+}
+
 /// The SDK on `host`'s modules, for `zeptos serve`, whose brain is an SDK session.
-fn sdkFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, host: *std.Build.Module, sandbox: *std.Build.Module) *std.Build.Module {
+fn sdkFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, host: *std.Build.Module, sandbox: *std.Build.Module, library: ?[]const u8) *std.Build.Module {
     const core = host.import_table.get("core").?;
     const inbox = b.createModule(.{ .root_source_file = b.path("src/inbox/log.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
     return b.createModule(.{
@@ -1811,7 +1838,8 @@ fn sdkFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
             .{ .name = "host", .module = host },
             .{ .name = "inbox", .module = inbox },
             .{ .name = "remote", .module = b.createModule(.{ .root_source_file = b.path("src/remote/remote.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "inbox", .module = inbox } } }) },
-            .{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "voice", .module = voiceModule(b, target, optimize, library) },
+            .{ .name = "claude_code", .module = claudeCodeModule(b, target, optimize, library) },
             .{ .name = "sandbox", .module = sandbox },
         },
     });

@@ -1,0 +1,610 @@
+// The Claude Code bridge: one `claude` process stands in for the Anthropic Messages API of a session. A
+// host passes each Messages request the engine sends to `request`, which decides whether to start a
+// process and which lines its stdin takes. It passes each line the process writes to `line`, which
+// writes the response's server-sent events. The host owns the process, the clock and the ids. Ports
+// src/sdk/claude_code/bridge.zig at 1ae7751b.
+//
+// The oracle is the Agent SDK's stream-json transport, as Claude Code 2.1.337 (`oracle.lock`) writes it in
+// the recordings of tests/fixtures/claude-code.
+//
+// - **Tools.** Built-in tools are off (`--tools=`). `initialize` declares the request's tools as those of
+//   one SDK MCP server, `zeptos`, so Claude Code names each `mcp__zeptos__<name>`. Every streamed
+//   `tool_use` drops the prefix, so the engine reads its own names.
+// - **Held calls.** Claude Code asks for each tool call as an `mcp_message` `tools/call` after the model's
+//   message. The bridge holds the call until the engine's next request carries the `tool_result` with the
+//   same `tool_use_id`, read from the call's `_meta["claudecode/toolUseId"]`. Versions before 2.1.302 sent
+//   no such field, and the bridge refuses them.
+// - **History.** Claude Code keeps its own transcript, so a request sends only what the process has not
+//   seen. The bridge keeps each message the process holds as a hash of what the engine sends back for it.
+//   A request whose messages start with those hashes continues the process. Any other, such as one after
+//   compaction, starts a fresh transcript whose first message carries the earlier conversation as a
+//   checkpoint.
+// - **System.** The request's `system` and its system-role messages become `--system-prompt`, since
+//   stream-json input carries only user messages.
+// - **Failures.** Claude Code retries its own calls, so the host answers a reported failure with its status
+//   and `x-should-retry: false`, and the engine does not retry it.
+namespace claude_code
+
+/// The flags of every process. `--exclude-dynamic-system-prompt-sections` keeps Claude Code from adding
+/// an environment of its own to the engine's system prompt.
+const BASE_ARGS: [str; 14] = [
+    "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--include-partial-messages",
+    "--tools=", "--allowedTools=mcp__zeptos__*", "--setting-sources=", "--strict-mcp-config",
+    "--permission-mode=dontAsk", "--exclude-dynamic-system-prompt-sections", "--settings", "{\"disableAllHooks\":true}",
+]
+
+/// Variables every process gets: no project memory, compaction, tool search, or fallbacks of Claude
+/// Code's own, and no traffic besides the model's.
+pub const ENV: [(str, str); 10] = [
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK", "1"),
+    ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
+    ("CLAUDE_CODE_ENTRYPOINT", "zeptos"),
+    ("DISABLE_AUTO_COMPACT", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("ENABLE_TOOL_SEARCH", "false"),
+    ("MAX_MCP_OUTPUT_TOKENS", "200000"),
+]
+
+/// Variables a process never inherits from the host. A key in the environment would make Claude Code bill
+/// it in place of the login, and `CLAUDE_CODE_SIMPLE` skips the login.
+pub const UNSET: [str; 6] = [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SIMPLE", "CLAUDECODE",
+    "MCP_TOOL_TIMEOUT",
+]
+
+/// What a line or an exit changed for the host.
+@derive(Copy, Eq)
+pub enum Event {
+    /// Nothing the host waits on changed.
+    None
+    /// The response opened: the host returns its head, status 200, and starts its body.
+    Head
+    /// The response ended: its body has no more bytes.
+    End
+    /// The response failed before it opened: the host returns `Bridge.failure`.
+    Failed
+}
+
+/// What the host does after a line or an exit.
+pub struct Step {
+    pub event: Event = .None
+    pub stdin: Vec<u8> = []
+    /// The response's next bytes.
+    pub sse: Vec<u8> = []
+}
+
+/// What the host does with a request.
+pub struct Plan {
+    /// Stop the running process first.
+    pub stop: bool = false
+    /// Start a process with these arguments after the program's name.
+    pub start: Option<Vec<Vec<u8>>> = .None
+    pub stdin: Vec<u8> = []
+}
+
+/// A failure Claude Code reported, or that the bridge found.
+pub struct Failure {
+    /// The HTTP status, or 0 before the first failure.
+    pub status: u32 = 0
+    pub message: Vec<u8> = []
+    /// When the provider asked to wait, from the latest `rate_limit_event`, in Unix seconds.
+    pub resets_at: Option<i64> = .None
+}
+
+/// Appends the error body the Messages API sends for `f`.
+pub fn push_error(mut out: Vec<u8>, f: Failure) {
+    out.push_bytes(r#"{"type":"error","error":{"type":""#)
+    out.push_bytes(match f.status {
+        400 => "invalid_request_error",
+        401 => "authentication_error",
+        402 => "billing_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        529 => "overloaded_error",
+        _ => "api_error",
+    })
+    out.push_bytes(r#"","message":"#)
+    core.json.push_string(mut out, f.message)
+    out.push_bytes("}}")
+}
+
+/// The lifecycle of the process the bridge drives.
+@derive(Copy, Eq)
+enum Phase {
+    /// No process runs.
+    Stopped
+    /// The process runs and no turn is in progress.
+    Idle
+    /// A turn runs and a response may be open.
+    Turn
+    /// The model asked for tools and the turn waits for the engine's results.
+    Holding
+    /// The bridge interrupted the turn and waits for its `result`.
+    Draining
+}
+
+/// A `tools/call` waiting for its result.
+struct Call {
+    tool_use_id: Vec<u8>
+    request_id: Vec<u8>
+    rpc_id: i64
+}
+
+/// A result the engine sent before Claude Code asked for it, as an MCP `CallToolResult`.
+struct Answer {
+    tool_use_id: Vec<u8>
+    result: Vec<u8>
+}
+
+/// The response in progress.
+@derive(Copy)
+struct Response {
+    open: bool = false
+    head: bool = false
+    ended: bool = false
+    /// The hash of the assistant message as the engine will send it back.
+    hash: std.hash.WyHash = std.hash.WyHash.new(0)
+    /// The text block in progress wrote text, so it ends with a separator.
+    text: bool = false
+}
+
+/// One session's process: what it holds, the calls it waits on, and the open response.
+pub struct Bridge {
+    /// The id of Claude Code's transcript, a UUID the host drew.
+    session_id: Vec<u8> = []
+    /// The id of the latest user message, whose `result` ends the open response. Before the first one, no
+    /// `result` names it.
+    message: Vec<u8> = b"000000000000000000000000000000000000"
+    /// A process ran on this transcript, so the next one resumes it.
+    resumable: bool = false
+    config: u64 = 0
+    phase: Phase = .Stopped
+    /// The hash of each message the process holds.
+    known: Vec<u64> = []
+    held: Vec<Call> = []
+    answers: Vec<Answer> = []
+    /// The request id of the latest `initialize`, so the bridge recognizes its answer.
+    initialize_id: u32 = 0
+    next_id: u32 = 0
+    response: Response = Response {}
+    failure: Failure = Failure {}
+}
+
+pub fn Bridge.new() -> Bridge { Bridge {} }
+
+/// The failure the host returns when the response is not open after a request, or on `.Failed`.
+pub fn Bridge.failure(b: Bridge) -> view Failure { b.failure }
+
+pub fn Bridge.is_open(b: Bridge) -> bool { b.response.open }
+
+/// Records a failure. The time to wait stays that of the latest `rate_limit_event`.
+fn Bridge.fail_with(mut b: Bridge, status: u32, message: [u8]) {
+    assert status >= 400 && status <= 599
+    b.failure.status = status
+    b.failure.message = message.to_vec()
+}
+
+fn Bridge.clear_calls(mut b: Bridge) {
+    b.held.clear()
+    b.answers.clear()
+}
+
+/// Answers every held call as cancelled, since the engine moved on without its result.
+fn Bridge.cancel_calls(mut b: Bridge, mut stdin: Vec<u8>) {
+    for c in b.held { push_call_response(mut stdin, c.request_id, c.rpc_id, CANCELLED_RESULT) }
+    b.clear_calls()
+}
+
+/// Takes one Messages request and opens its response. `session_id` and `message` are new UUIDs: the
+/// transcript's, used when the request starts a new transcript, and that of the user message the request
+/// writes. When the response is not open afterwards, the host returns `failure`.
+///
+/// A held call's result that names no call fails the request with its response open.
+pub fn Bridge.request(mut b: Bridge, body: [u8], session_id: [u8], message: [u8]) -> Plan fails { InvalidRequest } {
+    let plan = Plan {}
+    let .Ok(d) = try read_object(body) else {
+        b.fail_with(400, "Claude Code cannot read this request.")
+        return move plan
+    }
+    let .Ok(r) = try read_request(d) else {
+        b.fail_with(400, "Claude Code cannot read this request.")
+        return move plan
+    }
+    if r.messages.is_empty() || r.messages[r.messages.len() - 1].role != .User {
+        b.fail_with(400, "The request does not end with a user message.")
+        return move plan
+    }
+    b.response = Response { open: true }
+    b.message = message.to_vec()
+    if r.config == b.config && b.is_extended_by(r.messages) {
+        b.extend(mut plan, d, r)?
+    } else {
+        b.restart(mut plan, d, r, session_id)
+    }
+    plan
+}
+
+/// Whether `messages` start with all that the process holds.
+fn Bridge.is_extended_by(b: Bridge, messages: [Message]) -> bool {
+    if b.known.is_empty() || b.known.len() > messages.len() { return false }
+    for i in 0..b.known.len() { if messages[i].hash != b.known[i] { return false } }
+    true
+}
+
+/// Starts a fresh transcript: a new process hears the whole conversation.
+fn Bridge.restart(mut b: Bridge, mut plan: Plan, d: core.json.Doc, r: Request, session_id: [u8]) {
+    plan.stop = b.phase != .Stopped
+    b.clear_calls()
+    b.known.clear()
+    b.session_id = session_id.to_vec()
+    b.config = r.config
+    b.resumable = false
+    b.start(mut plan, d, r)
+    b.phase = .Turn
+    push_catch_up(mut plan.stdin, d, [], r.messages, b.message)
+    b.remember(r.messages)
+}
+
+/// Goes on with the transcript the process holds.
+fn Bridge.extend(mut b: Bridge, mut plan: Plan, d: core.json.Doc, r: Request) fails { InvalidRequest } {
+    if b.phase == .Stopped {
+        b.start(mut plan, d, r)
+        b.phase = .Idle
+    }
+    let news = r.messages[b.known.len()..]
+    if news.is_empty() {
+        b.fail_with(400, "The request repeats the conversation without a new message.")
+        b.response = Response {}
+        return
+    }
+    if b.phase == .Holding && news[0].role == .User {
+        // The engine's results answer the held calls. What stands beside them follows as a message.
+        let beside = b.answer(mut plan.stdin, d, news[0].content)?
+        if !beside.is_empty() || news.len() > 1 { push_catch_up(mut plan.stdin, d, beside, news[1..], b.message) }
+    } else {
+        b.cancel_calls(mut plan.stdin)
+        push_catch_up(mut plan.stdin, d, [], news, b.message)
+    }
+    if b.phase != .Draining { b.phase = .Turn }
+    b.remember(news)
+}
+
+fn Bridge.remember(mut b: Bridge, messages: [Message]) { for m in messages { b.known.push(m.hash) } }
+
+/// Starts a process on the transcript, which a process before it makes a resumed one.
+fn Bridge.start(mut b: Bridge, mut plan: Plan, d: core.json.Doc, r: Request) {
+    let args: Vec<Vec<u8>> = []
+    for arg in BASE_ARGS { args.push(joined(arg, "")) }
+    args.push(joined("--model=", r.model))
+    if r.effort is .Some(effort) { args.push(joined("--effort=", effort)) }
+    if !r.system.is_empty() {
+        args.push(b"--system-prompt")
+        args.push(r.system.clone())
+    }
+    args.push(joined(if b.resumable { "--resume=" } else { "--session-id=" }, b.session_id))
+    b.resumable = true
+    plan.start = .Some(move args)
+    b.next_id += 1
+    b.initialize_id = b.next_id
+    push_initialize(mut plan.stdin, b.initialize_id, d, r.tools)
+}
+
+fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let text = a.to_vec()
+    text.push_bytes(b)
+    text
+}
+
+/// Answers the held calls from the results in `content`, and returns the other blocks. A result without a
+/// call waits for it.
+fn Bridge.answer(mut b: Bridge, mut stdin: Vec<u8>, d: core.json.Doc, content: u32) -> Vec<u32> fails { InvalidRequest } {
+    let beside: Vec<u32> = []
+    if d.kind(content) == .String {
+        // As in Zig, the text is no block, so the message that follows is empty.
+        beside.push(content)
+        b.cancel_calls(mut stdin)
+        return move beside
+    }
+    if d.kind(content) != .Array { fail InvalidRequest {} }
+    for block in items(d, content) {
+        if type_of(d, block) != b"tool_result" {
+            beside.push(block)
+            continue
+        }
+        let .Some(id) = d.get_text(block, "tool_use_id") else { fail InvalidRequest {} }
+        let result: Vec<u8> = []
+        push_call_result(mut result, d, block)
+        if b.held.find_index({ c => c.tool_use_id == id }) is .Some(at) {
+            push_call_response(mut stdin, b.held[at].request_id, b.held[at].rpc_id, result)
+            let _ = b.held.try_remove(at)
+        } else {
+            b.answers.push(Answer { tool_use_id: id.to_vec(), result })
+        }
+    }
+    beside
+}
+
+/// The engine closed the response. Returns the bytes for stdin, which interrupt a turn that had not
+/// ended.
+pub fn Bridge.close(mut b: Bridge) -> Vec<u8> {
+    let stdin: Vec<u8> = []
+    if !b.response.open { return move stdin }
+    let ended = b.response.ended
+    b.response = Response {}
+    if ended || b.phase == .Stopped || b.phase == .Idle { return move stdin }
+    b.next_id += 1
+    push_interrupt(mut stdin, b.next_id)
+    b.cancel_calls(mut stdin)
+    b.phase = .Draining
+    stdin
+}
+
+/// The process exited. An open response fails, or ends with an error event once its head went.
+pub fn Bridge.exited(mut b: Bridge) -> Step {
+    let step = Step {}
+    b.phase = .Stopped
+    b.clear_calls()
+    if !b.response.open || b.response.ended { return move step }
+    if !b.response.head {
+        if b.failure.status == 0 { b.fail_with(502, "Claude Code exited before it answered.") }
+        b.response = Response {}
+        step.event = .Failed
+        return move step
+    }
+    step.sse.push_bytes("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Claude Code exited during the response.\"}}\n\n")
+    b.response.ended = true
+    step.event = .End
+    step
+}
+
+/// Takes one line the process wrote.
+pub fn Bridge.line(mut b: Bridge, bytes: [u8]) -> Step {
+    let step = Step {}
+    let .Ok(d) = try read_object(core.text.trim(bytes, b" \r\n")) else { return move step }
+    let root = core.json.ROOT
+    let kind = type_of(d, root)
+    if kind == b"stream_event" {
+        b.stream_event(mut step, d)
+    } else if kind == b"control_request" {
+        b.control_request(mut step.stdin, d)
+    } else if kind == b"control_cancel_request" {
+        if d.get_text(root, "request_id") is .Some(id) {
+            if b.held.find_index({ c => c.request_id == id }) is .Some(at) { let _ = b.held.try_remove(at) }
+        }
+    } else if kind == b"control_response" {
+        b.control_response(mut step, d)
+    } else if kind == b"rate_limit_event" {
+        let .Some(info) = d.get(root, "rate_limit_info") else { return move step }
+        let .Some(status) = d.get_text(info, "status") else { return move step }
+        b.failure.resets_at = if status == b"allowed" { .None } else { int_member(d, info, "resetsAt") }
+    } else if kind == b"assistant" {
+        // An API failure arrives as a synthetic assistant message, then as the result.
+        if !(flag(d, root, "is_api_error_message") ?? false) { return move step }
+        let .Some(message) = d.get(root, "message") else { return move step }
+        let text: Vec<u8> = []
+        // Content that is neither a text nor blocks gives none.
+        if d.get(message, "content") is .Some(content) { let _ = try push_texts(mut text, d, content) }
+        b.fail_with(api_status(d), if text.is_empty() { b"Claude Code failed."[..] } else { text[..] })
+        b.fail_response(mut step)
+    } else if kind == b"result" {
+        b.result(mut step, d)
+    }
+    step
+}
+
+fn int_member(d: core.json.Doc, n: u32, key: [u8]) -> Option<i64> { core.value.int(d, d.get(n, key)?) }
+
+/// The HTTP status of a failed message or `result`, kept in the error range: Claude Code reports 500 when
+/// the failure had no response.
+fn api_status(d: core.json.Doc) -> u32 {
+    let status = int_member(d, core.json.ROOT, "api_error_status") ?? 500
+    if status < 400 { 400 } else if status > 599 { 599 } else { status.to_u32() }
+}
+
+/// Fails the open response: before its head with `failure`, after it with an error event.
+fn Bridge.fail_response(mut b: Bridge, mut step: Step) {
+    if !b.response.open || b.response.ended { return }
+    if !b.response.head {
+        // The host returns `failure` and never closes a failed response.
+        b.response = Response {}
+        step.event = .Failed
+        return
+    }
+    step.sse.push_bytes("event: error\ndata: ")
+    push_error(mut step.sse, b.failure)
+    step.sse.push_bytes("\n\n")
+    b.response.ended = true
+    step.event = .End
+}
+
+/// Reads the answer to `initialize`, which can refuse the session. It never ends a response whose head
+/// went out.
+fn Bridge.control_response(mut b: Bridge, mut step: Step, d: core.json.Doc) {
+    let .Some(response) = d.get(core.json.ROOT, "response") else { return }
+    let ours: Vec<u8> = b"zc-"
+    core.json.push_uint(mut ours, b.initialize_id.to_u64())
+    if (d.get_text(response, "request_id") ?? b"") != ours[..] { return }
+    if (d.get_text(response, "subtype") ?? b"") != b"success" {
+        b.fail_with(500, d.get_text(response, "error") ?? b"Claude Code refused to start the session.")
+        b.phase = .Idle
+    } else {
+        let .Some(answer) = d.get(response, "response") else { return }
+        let refused = false
+        if d.get_text(answer, "claude_code_version") is .Some(text) {
+            let .Some(version) = read_version(text) else { return }
+            if !is_supported(version) {
+                let message: Vec<u8> = b"Claude Code "
+                message.push_bytes(text)
+                message.push_bytes(" is too old: zeptos needs 2.1.302 or later. Run `claude update`.")
+                b.fail_with(400, message)
+                refused = true
+            }
+        }
+        if !refused && d.get(answer, "account") is .Some(account) {
+            if !is_signed_in(d, account) {
+                b.fail_with(401, "Claude Code is not signed in. Run `claude auth login` in a terminal.")
+                refused = true
+            }
+        }
+        if !refused { return }
+    }
+    if !b.response.head { b.fail_response(mut step) }
+}
+
+/// Reads the end of a turn. It follows the turn's last stream event, so it may arrive after the engine sent
+/// the next request. Only the result of the latest user message ends the open response.
+fn Bridge.result(mut b: Bridge, mut step: Step, d: core.json.Doc) {
+    let root = core.json.ROOT
+    let drained = b.phase == .Draining
+    if !b.owns(d) {
+        if drained { b.phase = if b.response.open { .Turn } else { .Idle } }
+        return
+    }
+    b.phase = .Idle
+    if drained || !b.response.open || b.response.ended { return }
+    if !(flag(d, root, "is_error") ?? false) {
+        // A turn that ended without a model message, such as one Claude Code refused.
+        b.fail_with(500, d.get_text(root, "result") ?? b"Claude Code ended the turn without a reply.")
+    } else if b.failure.status == 0 || !b.response.head {
+        b.fail_with(api_status(d), d.get_text(root, "result") ?? d.get_text(root, "subtype") ?? b"Claude Code failed.")
+    }
+    b.fail_response(mut step)
+}
+
+/// Whether a `result` ends the turn of the latest user message. A Claude Code that names no message in its
+/// result ends the latest turn.
+fn Bridge.owns(b: Bridge, d: core.json.Doc) -> bool {
+    if d.get(core.json.ROOT, "user_message_uuids") is .Some(ids) {
+        if d.kind(ids) == .Array {
+            for id in items(d, ids) { if d.kind(id) == .String && d.text(id) == b.message[..] { return true } }
+            return false
+        }
+    }
+    match d.get_text(core.json.ROOT, "user_message_uuid") {
+        .Some(id) => id == b.message[..],
+        .None => true,
+    }
+}
+
+fn Bridge.control_request(mut b: Bridge, mut stdin: Vec<u8>, d: core.json.Doc) {
+    let .Some(request_id) = d.get_text(core.json.ROOT, "request_id") else { return }
+    let .Some(asked) = d.get(core.json.ROOT, "request") else { return }
+    let subtype = d.get_text(asked, "subtype") ?? b""
+    if subtype == b"mcp_message" {
+        let .Some(message) = d.get(asked, "message") else { return }
+        let method = d.get_text(message, "method") ?? b""
+        let rpc_id = int_member(d, message, "id")
+        if method == b"tools/call" {
+            b.tool_call(mut stdin, request_id, rpc_id ?? 0, tool_use_id(d, message) ?? b"")
+        } else {
+            push_mcp_reply(mut stdin, request_id, method, rpc_id)
+        }
+    } else if subtype == b"can_use_tool" {
+        push_permission(mut stdin, request_id, d, asked)
+    } else if subtype == b"hook_callback" {
+        stdin.push_bytes(CONTROL_SUCCESS)
+        core.json.push_string(mut stdin, request_id)
+        stdin.push_bytes(",\"response\":{}}}\n")
+    } else {
+        stdin.push_bytes(CONTROL_ERROR)
+        core.json.push_string(mut stdin, request_id)
+        stdin.push_bytes(",\"error\":\"Unsupported control request.\"}}\n")
+    }
+}
+
+fn tool_use_id(d: core.json.Doc, message: u32) -> Option<[u8]> from { d } {
+    let params = d.get(message, "params")?
+    let meta = d.get(params, "_meta")?
+    d.get_text(meta, "claudecode/toolUseId")
+}
+
+/// Takes a call of one of the server's tools. The bridge answers it at once when the engine sent its result
+/// already, and otherwise holds it until the request that carries it.
+fn Bridge.tool_call(mut b: Bridge, mut stdin: Vec<u8>, request_id: [u8], rpc_id: i64, id: [u8]) {
+    if id.is_empty() || b.phase == .Draining {
+        push_call_response(mut stdin, request_id, rpc_id, CANCELLED_RESULT)
+        return
+    }
+    if b.answers.find_index({ a => a.tool_use_id == id }) is .Some(at) {
+        push_call_response(mut stdin, request_id, rpc_id, b.answers[at].result)
+        let _ = b.answers.try_remove(at)
+        return
+    }
+    b.held.push(Call { tool_use_id: id.to_vec(), request_id: request_id.to_vec(), rpc_id })
+}
+
+/// Passes one event of the model's stream on to the response.
+fn Bridge.stream_event(mut b: Bridge, mut step: Step, d: core.json.Doc) {
+    // A subagent's events belong to its own transcript. Built-in tools are off, so none runs.
+    if d.get(core.json.ROOT, "parent_tool_use_id") is .Some(parent) { if d.kind(parent) != .Null { return } }
+    if b.phase == .Draining || !b.response.open || b.response.ended { return }
+    let .Some(event) = d.get(core.json.ROOT, "event") else { return }
+    let .Some(kind) = d.get_text(event, "type") else { return }
+    let renamed: Option<core.value.Swap> = .None
+    if kind == b"message_start" {
+        if b.response.head { return }
+        b.response.head = true
+        b.response.hash = std.hash.WyHash.new(0)
+        b.response.hash.update(b"assistant")
+        step.event = .Head
+    } else if !b.response.head {
+        return
+    } else {
+        renamed = b.response.track(d, kind, event)
+    }
+
+    step.sse.push_bytes("event: ")
+    step.sse.push_bytes(kind)
+    step.sse.push_bytes("\ndata: ")
+    core.value.push_swapped(mut step.sse, d, event, renamed)
+    step.sse.push_bytes("\n\n")
+
+    if kind == b"message_delta" {
+        let .Some(delta) = d.get(event, "delta") else { return }
+        if (d.get_text(delta, "stop_reason") ?? b"") == b"tool_use" { b.phase = .Holding }
+    } else if kind == b"message_stop" {
+        b.response.ended = true
+        b.known.push(b.response.hash.finish())
+        step.event = .End
+    }
+}
+
+/// Follows a content block of the open response into its hash, which the next request's copy of the reply
+/// must match. Returns the name of a `tool_use` without the server's prefix.
+fn Response.track(mut r: Response, d: core.json.Doc, kind: [u8], event: u32) -> Option<core.value.Swap> from { d } {
+    if kind == b"content_block_start" {
+        let block = d.get(event, "content_block")?
+        r.text = false
+        let block_kind = type_of(d, block)
+        if block_kind == b"tool_use" {
+            r.hash.update(b"u")
+            hash_part(mut r.hash, d.get_text(block, "id") ?? b"")
+            let name = d.get(block, "name")?
+            if d.kind(name) == .String && d.text(name).starts_with(PREFIX) {
+                return .Some(core.value.Swap { node: name, text: d.text(name)[PREFIX.len()..] })
+            }
+        } else if block_kind == b"text" {
+            r.add_text(d.get_text(block, "text") ?? b"")
+        }
+    } else if kind == b"content_block_delta" {
+        let delta = d.get(event, "delta")?
+        if type_of(d, delta) == b"text_delta" { r.add_text(d.get_text(delta, "text") ?? b"") }
+    } else if kind == b"content_block_stop" {
+        if r.text { r.hash.update(b"\0") }
+        r.text = false
+    }
+    .None
+}
+
+/// Adds the next piece of the text block in progress.
+fn Response.add_text(mut r: Response, text: [u8]) {
+    if text.is_empty() { return }
+    if !r.text { r.hash.update(b"t") }
+    r.hash.update(text)
+    r.text = true
+}

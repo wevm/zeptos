@@ -1,0 +1,113 @@
+// A parsed value written again without white space, as `std.json` of Zig 0.17.1 writes a `Value`. An
+// integer keeps its text, and any other number takes the shortest decimal form of its `f64` (float.blood).
+namespace core.value
+
+/// A string that takes the place of the one at `node`.
+@derive(Copy)
+pub struct Swap {
+    pub node: u32
+    pub text: [u8]
+}
+
+/// A holder that is still open, and the index after its last descendant.
+@derive(Copy)
+struct Holder {
+    end: u32
+    object: bool
+}
+
+/// Appends the value `n`.
+pub fn push(mut out: Vec<u8>, d: core.json.Doc, n: u32) { push_swapped(mut out, d, n, .None) }
+
+/// Appends the value `n`, with the string of `swap` in place of its own.
+pub fn push_swapped(mut out: Vec<u8>, d: core.json.Doc, n: u32, swap: Option<Swap>) {
+    let open: Vec<Holder> = []
+    let last = d.nodes[n.to_u64()].end
+    for at in n..last {
+        close_until(mut out, mut open, at)
+        // A holder's first item follows its bracket, which no complete value ends with.
+        if !open.is_empty() && at != n {
+            let before = out[out.len() - 1]
+            if before != '[' && before != '{' { out.push(',') }
+            if open[open.len() - 1].object {
+                core.json.push_string(mut out, d.key(at))
+                out.push(':')
+            }
+        }
+        match d.kind(at) {
+            .Null => { out.push_bytes("null") },
+            .False => { out.push_bytes("false") },
+            .True => { out.push_bytes("true") },
+            .Number => push_number(mut out, d.text(at)),
+            .String => {
+                let text = d.text(at)
+                if swap is .Some(s) { if s.node == at { text = s.text } }
+                core.json.push_string(mut out, text)
+            },
+            .Array => {
+                out.push('[')
+                open.push(Holder { end: d.nodes[at.to_u64()].end, object: false })
+            },
+            .Object => {
+                out.push('{')
+                open.push(Holder { end: d.nodes[at.to_u64()].end, object: true })
+            },
+        }
+    }
+    close_until(mut out, mut open, last)
+    assert open.is_empty()
+}
+
+/// Closes each holder that ends at or before `at`.
+fn close_until(mut out: Vec<u8>, mut open: Vec<Holder>, at: u32) {
+    while !open.is_empty() {
+        let holder = open[open.len() - 1]
+        if holder.end > at { return }
+        out.push(core.json.closer(holder.object))
+        open.truncate(open.len() - 1)
+    }
+}
+
+/// Whether a number's text has no fraction, no exponent, and is not the negative zero.
+pub fn is_integer(s: [u8]) -> bool {
+    for c in s { if c == '.' || c == 'e' || c == 'E' { return false } }
+    s != b"-0"
+}
+
+/// Appends the number whose JSON text is `s`. One past the range of `f64` keeps its text.
+fn push_number(mut out: Vec<u8>, s: [u8]) {
+    if is_integer(s) {
+        out.push_bytes(s)
+        return
+    }
+    if push_short(mut out, s) { return }
+    match try std.num.parse_f64_bytes(s) {
+        .Ok(x) => { if x.is_finite() { push_f64(mut out, x) } else { out.push_bytes(s) } },
+        .Err(_) => { out.push_bytes(s) },
+    }
+}
+
+/// Appends `s` as a string when it is UTF-8, and as an array of its bytes otherwise.
+pub fn push_text(mut out: Vec<u8>, s: [u8]) {
+    if std.bytes.is_valid_utf8(s) {
+        core.json.push_string(mut out, s)
+        return
+    }
+    out.push('[')
+    for i in 0..s.len() {
+        if i > 0 { out.push(',') }
+        core.json.push_uint(mut out, s[i].to_u64())
+    }
+    out.push(']')
+}
+
+/// The integer a number names, without its fraction, or none past the range of `i64`. A number with a
+/// fraction or an exponent has none from 2^62 on either.
+pub fn int(d: core.json.Doc, n: u32) -> Option<i64> {
+    if d.kind(n) != .Number { return .None }
+    let s = d.text(n)
+    if is_integer(s) { return (try std.num.parse_i64_bytes(s)).ok() }
+    let .Ok(x) = try std.num.parse_f64_bytes(s) else { return .None }
+    let most: f64 = 4611686018427387904.0
+    if x < most && x > -most { .Some(x.to_i64()) } else { .None }
+}

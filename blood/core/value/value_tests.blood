@@ -1,0 +1,82 @@
+namespace core.value
+
+fn float_text(x: f64) -> str {
+    let out: Vec<u8> = []
+    push_f64(mut out, x)
+    out.to_str() ?? ""
+}
+
+test "a float takes the shortest decimal at the ends of its range and between two others" {
+    assert float_text(-0.0) == "-0"
+    assert float_text(1e23) == "100000000000000000000000"
+    assert float_text(-9.5367431640625e-7) == "-0.00000095367431640625"
+    // A power of two, whose lower neighbor is nearer than its upper one.
+    assert float_text(5.960464477539063e-8) == "0.00000005960464477539063"
+    assert float_text(0.1) == "0.1" && float_text(123.456) == "123.456"
+    let least = float_text(5e-324)
+    assert least.len() == 326 && least.ends_with("05")
+    let most = float_text(std.f64.MAX)
+    assert most.len() == 309 && most.starts_with("179769313486231570")
+}
+
+test "every float reads back, in as many digits as the tables of std take" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let x = std.f64.from_bits(t.draw<u64>())
+        if !x.is_finite() || x == 0.0 { return true }
+        let out: Vec<u8> = []
+        push_f64(mut out, x)
+        let digits: Vec<u8> = []
+        for c in out { if c != '-' && c != '.' { digits.push(c) } }
+        let other: [u8; 32] = [0; 32]
+        let len: u64 = 0
+        std.json.put_f64(mut other, mut len, x)
+        let wanted: Vec<u8> = []
+        for c in other[..len] {
+            if c == 'e' { break }
+            if c != '-' && c != '.' { wanted.push(c) }
+        }
+        let back = (try std.num.parse_f64_bytes(out)).ok() ?? 0.0
+        back.to_bits() == x.to_bits() && core.text.trim(digits, b"0") == core.text.trim(wanted, b"0")
+    }
+}
+
+test "a value loses its white space, and one string of it gives way to another" {
+    let d = core.json.parse(" { \"a\" : [ 1 , { } , [ ] , 1.50 , 1e400 ] , \"n\" : \"x\\u0041\" } ")?
+    let out: Vec<u8> = []
+    push(mut out, d, core.json.ROOT)
+    assert out == b"{\"a\":[1,{},[],1.5,1e400],\"n\":\"xA\"}"
+    out.clear()
+    push_swapped(mut out, d, core.json.ROOT, .Some(Swap { node: d.get(core.json.ROOT, "n") ?? 0, text: b"y" }))
+    assert out == b"{\"a\":[1,{},[],1.5,1e400],\"n\":\"y\"}"
+}
+
+test "a short number takes the form of its float from its text alone" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let s: Vec<u8> = []
+        if t.bool() { s.push('-') }
+        for _ in 0..1 + t.pick(9) { s.push('0' + t.pick(10).to_u8()) }
+        s.push('.')
+        for _ in 0..1 + t.pick(9) { s.push('0' + if t.bool() { 0 } else { t.pick(10).to_u8() }) }
+        if t.bool() {
+            s.push_bytes(if t.bool() { "e-" } else { "E+" })
+            core.json.push_uint(mut s, t.pick(330))
+        }
+        let out: Vec<u8> = []
+        let wanted: Vec<u8> = []
+        let x = (try std.num.parse_f64_bytes(s)).ok() ?? 0.0
+        if !x.is_finite() { return !push_short(mut out, s) }
+        push_f64(mut wanted, x)
+        !push_short(mut out, s) || out == wanted
+    }
+}
+
+test "an integer below 2^128 gives the digits that one of any size gives" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        // The ends of the range, and powers of two, whose lower neighbor is nearer.
+        let exponent = if t.pick(4) == 0 { if t.bool() { 961 } else { 1139 } } else { 961 + t.pick(179) }
+        let mantissa = 1 << 52 | if t.pick(4) == 0 { t.pick(2) * 0xf_ffff_ffff_ffff } else { t.draw<u64>() >> 12 }
+        let (near, near_point) = digits_in<Pair>(mantissa, exponent)
+        let (far, far_point) = digits_in<Big>(mantissa, exponent)
+        near == far && near_point == far_point
+    }
+}

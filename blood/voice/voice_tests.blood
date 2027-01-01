@@ -1,0 +1,119 @@
+namespace voice
+
+/// Server events of both dialects, whole.
+const MESSAGES: [str; 16] = [
+    r#"{"type":"session.started"}"#,
+    r#"{"type":"session.input_transcript.delta","delta":"fix \u00e9","start_ms":10}"#,
+    r#"{"type":"session.output_transcript.delta","delta":" ","start_ms":-5}"#,
+    r#"{"type":"session.delegation.created","offset_ms":20,"delegation":{"id":"d1"}}"#,
+    r#"{"type":"session.delegation.created","offset_ms":5,"delegation":{"id":"d2"}}"#,
+    r#"{"type":"session.delegation.created"}"#,
+    r#"{"type":"session.closed"}"#,
+    r#"{"type":"error","error":{"message":"m"}}"#,
+    r#"{"setupComplete":{}}"#,
+    r#"{"serverContent":{"inputTranscription":{"text":"go"},"outputTranscription":{"text":"ok"}}}"#,
+    r#"{"toolCall":{"functionCalls":[{"id":"d1","name":"delegate"},{"id":"d2","name":"delegate","args":{"request":"do"}}]}}"#,
+    r#"{"toolCall":{"functionCalls":[{"name":"delegate"},{"id":"d3","name":"x"}]}}"#,
+    r#"{"toolCallCancellation":{"ids":["d1","d9"]}}"#,
+    r#"{"serverContent":null,"other":[1,{"a":2}]}"#,
+    "[1]",
+    "",
+]
+
+/// The `content` of each append of an answer with `text`.
+fn spoken(text: [u8]) -> Vec<Vec<u8>> {
+    let c = Conversation.new(.GptLive)
+    c.start()
+    c.append("session.commentary.append", .Some(b"d1"), text)
+    let parts: Vec<Vec<u8>> = []
+    for action in c.actions {
+        if !(action is .Send(_)) { continue }
+        let .Send(event) = action else { continue }
+        let .Ok(d) = try core.json.parse(event) else { continue }
+        parts.push((d.get_text(core.json.ROOT, "content") ?? b"").to_vec())
+    }
+    parts
+}
+
+test "an append ends before a character that crosses the bound, and a space at the start is no cut" {
+    // 499 bytes, then a character of 3 bytes across the bound of 500.
+    let text: Vec<u8> = b" "
+    for _ in 1..499 { text.push('a') }
+    text.push_bytes("\u{6f22}")
+    for _ in 502..1200 { text.push('b') }
+    let parts = spoken(text)
+    assert parts.len() == 3
+    assert parts[0].len() == 499 && parts[1].len() == 500 && parts[2].len() == 201
+}
+
+test "appends join back to their text" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        let text: Vec<u8> = []
+        for _ in 0..t.pick(60) {
+            let piece = t.utf8(9)
+            for _ in 0..t.pick(30) { text.push_bytes(piece) }
+        }
+        let joined: Vec<u8> = []
+        let sound = true
+        for part in spoken(text) {
+            if part.is_empty() || part.len() > MAX_APPEND || !std.bytes.is_valid_utf8(part) { sound = false }
+            joined.push_bytes(part)
+        }
+        sound && joined == text
+    }
+}
+
+fn slot(id: [u8]) -> u64 { if id.len() == 2 && id[1] >= '1' && id[1] <= '3' { (id[1] - '0').to_u64() } else { 0 } }
+
+test "fuzz: any order of damaged events answers each delegation at most once, and ends once" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let c = Conversation.new(if t.bool() { .Gemini } else { .GptLive })
+        let delegated: [u64; 4] = [0; 4]
+        let settled: [u64; 4] = [0; 4]
+        let sound = true
+        let ended = false
+        for _ in 0..t.pick(40) {
+            let id: Vec<u8> = b"d"
+            id.push('1' + t.pick(3).to_u8())
+            let long: Vec<u8> = []
+            for _ in 0..t.pick(3000) { long.push_bytes("\u{e9}") }
+            let input: Input = match t.pick(12) {
+                0 => .Routed { id, sent: .Request(b"r") },
+                1 => .Routed { id, sent: .Failed(b"why") },
+                2 => .History(.Prompt { request_id: b"h", text: long }),
+                3 => .Event(.Message { request_id: b"r", text: long }),
+                4 => .Event(.Completed(b"r")),
+                5 => .Event(.Failed { request_id: b"q", reason: b"\"no\"" }),
+                6 => .Event(.Steered { request_id: b"q", from: b"r" }),
+                7 => if t.pick(8) == 0 { .Close } else { .Event(.Started) },
+                _ => {
+                    let json: Vec<u8> = std.bytes.of_str(MESSAGES[t.pick(16)])
+                    if t.pick(6) == 0 && !json.is_empty() { json[t.pick(json.len())] = t.draw<u8>() }
+                    .Live(json)
+                },
+            }
+            let over = ended
+            let actions = c.step(input)
+            if over && (actions.len() != 1 || !(actions[0] is .Unexpected(_))) { sound = false }
+            for action in actions {
+                match action {
+                    .Send(event) => { if ended || !core.json.valid(event) { sound = false } },
+                    .Delegated { id, .. } => { delegated[slot(id)] += 1 },
+                    .Route { prompt, .. } => { if prompt.is_empty() { sound = false } },
+                    .Settled { ids, .. } => {
+                        for done in ids {
+                            settled[slot(done)] += 1
+                            if settled[slot(done)] > delegated[slot(done)] { sound = false }
+                        }
+                    },
+                    .Ended(_) => {
+                        if ended { sound = false }
+                        ended = true
+                    },
+                    .Routed { .. } | .LiveError { .. } | .Unexpected(_) => {},
+                }
+            }
+        }
+        sound
+    }
+}
