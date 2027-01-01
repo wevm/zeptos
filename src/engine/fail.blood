@@ -407,7 +407,9 @@ fn Engine.release(mut e: Engine, outcome: core.queue.Outcome, finished: bool) {
     e.phase = .Idle
     // The run sends nothing more, and the next call writes its request again. The hint keeps the longest request.
     e.request_hint = std.num.max(e.request_hint, e.request.len())
-    e.out.kept.push(std.mem.take(mut e.request))
+    // The host reads the request until it learns that the fetch closed. One that closed before this call is done with, and a
+    // long one leaves before the checkpoint takes as much again.
+    if e.out.closed { e.out.kept.push(std.mem.take(mut e.request)) } else { e.request = [] }
     let manual = std.mem.replace(mut e.comp.manual, false)
     if !manual {
         // Q5, Q8: unread steers end with the turn, and the next request may start.
