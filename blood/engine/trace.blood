@@ -1,6 +1,6 @@
-// Where a trace build of the engine records what it feeds the turn core and the compaction core, for `zig build traces`.
-// tests/traces/library.sh puts tests/traces/trace.blood in place of this file for such a build. Here nothing is held and each function folds away, so
-// no other build carries any of it.
+// Where a trace build of the engine records what it feeds the turn core and the compaction core, for
+// `zig build traces`. tests/traces/library.sh puts tests/traces/trace.blood in place of this file for such a
+// build. Here nothing is held and each function folds away, so no other build carries any of it.
 namespace engine
 
 @derive(Copy)
