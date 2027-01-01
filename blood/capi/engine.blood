@@ -82,7 +82,7 @@ pub fn engine_poll(raw: u64, host: u64) -> u32 needs { Host } { with_engine(raw,
 @export("zeptos_blood_engine_view")
 pub fn engine_view(raw: u64, reply: u64, requests: u32) -> u32 needs { Shim } {
     let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return 0 }
-    let mut out: Vec<u8> = []
+    let out: Vec<u8> = []
     if requests != 0 { e.push_requests(mut out) } else { e.push_view(mut out) }
     std.hot.box_restore(move lease, move e)
     Shim.give(reply, out)

@@ -184,7 +184,7 @@ fn Engine.waited_cell(e: Engine, index: u64) -> Option<u32> {
     let input: Vec<u8> = []
     e.push_input(mut input, index)
     let .Ok(wait) = try cells.parse_wait(input) else { return .None }
-    .Some(wait.id)
+    if wait.id > MAX_U32 { .None } else { .Some(wait.id.to_u32()) }
 }
 
 /// A stored result of cell call `index` that took its cell's end reached the model before the crash, so the cell does not thaw.
