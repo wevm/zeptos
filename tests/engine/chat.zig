@@ -1,9 +1,19 @@
-//! The Chat Completions reducer in Blood against the traces of an independent reader in `tests/oracle/openai-chat/reducer`, as
-//! `tests/openai_chat.zig` compares the Zig one. A library of `tests/engine/library.sh` serves the reducer.
+//! The Chat Completions reducer in Blood against the traces of an independent reader in `tests/oracle/openai-chat/reducer`
+//! (that directory's README holds the commands). A library of `tests/engine/library.sh` serves the reducer.
 //!
 //! Every stream in `tests/fixtures/openai-chat` goes through `core.sse` and `core.protocol.chat` whole, a byte at a time, and split at
-//! every byte. The comparison applies the mapping that `tests/openai_chat.zig` states. `src/reply/chat_tests.blood` compares the
-//! messages of a request with the bodies in `tests/oracle/openai-chat/writer`.
+//! every byte. The comparison applies this mapping, the whole of what differs:
+//!
+//! - A `failed` output is the oracle's `error ProviderError`, and `finished` with reason
+//!   `content_filter` is `error ContentFiltered` when its raw reason is "content_filter"
+//!   and `error Refused` when it is "refusal".
+//! - The oracle's `MalformedChatCompletionsChunk` is `MalformedChunk`.
+//! - The oracle's `generation` and `provider_state` lines and its `reasoning` count are dropped,
+//!   and a count the oracle reports as null is 0.
+//! - The oracle refuses the streams in `accepted`, which real servers send, and the reducer reads
+//!   them. Their traces are written there by hand from the streams.
+//!
+//! `src/reply/chat_tests.blood` compares the messages of a request with the bodies in `tests/oracle/openai-chat/writer`.
 const std = @import("std");
 const testing = std.testing;
 

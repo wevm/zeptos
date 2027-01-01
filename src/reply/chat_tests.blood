@@ -1,5 +1,5 @@
 // The messages of a Chat Completions request against the bodies in tests/oracle/openai-chat/writer, which an independent client wrote
-// (that directory's README). tests/openai_chat.zig compares the Zig writer with the same bodies. No harness sends `tool_choice`,
+// (that directory's README). No harness sends `tool_choice`,
 // `parallel_tool_calls` or `max_completion_tokens`, so Blood has no writer for them, and the bodies here leave them out.
 namespace reply
 
