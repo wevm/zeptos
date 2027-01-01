@@ -1,0 +1,173 @@
+// The Claude Code bridge behind `zk_*` (claude_code.c). Each function returns 0 for a result the host does
+// not get.
+namespace capi
+
+const BRIDGE: std.hot.BoxKey<claude_code.Bridge> = std.hot.box_key<claude_code.Bridge>()
+
+/// The most bytes of an error body that a failure carries, whose message can be a long one of a gateway.
+const MAX_ERROR_BODY: u64 = 4096
+
+@export("zeptos_blood_claude_code_new")
+pub fn claude_code_new() -> u64 {
+    match move std.hot.try_box_new_shared<claude_code.Bridge>(claude_code.Bridge.new()) {
+        .Ok(raw) => raw,
+        .Err(_) => 0,
+    }
+}
+
+@export("zeptos_blood_claude_code_delete")
+pub fn claude_code_delete(raw: u64) { let _ = std.hot.try_box_drop<claude_code.Bridge>(raw) }
+
+/// Appends the next item of an array of strings.
+fn push_item(mut out: Vec<u8>, text: [u8]) {
+    if out[out.len() - 1] != '[' { out.push(',') }
+    core.json.push_string(mut out, text)
+}
+
+@export("zeptos_blood_claude_code_constants")
+pub fn claude_code_constants(reply: u64) -> u32 needs { Shim } {
+    let out: Vec<u8> = b"{\"probeArgs\":["
+    for arg in claude_code.PROBE_ARGS { push_item(mut out, arg) }
+    out.push_bytes("],\"probeLine\":")
+    core.json.push_string(mut out, claude_code.PROBE_LINE)
+    out.push_bytes(",\"env\":")
+    for i in 0..claude_code.ENV.len() {
+        out.push_bytes(if i == 0 { "[[" } else { ",[" })
+        push_item(mut out, claude_code.ENV[i].0)
+        push_item(mut out, claude_code.ENV[i].1)
+        out.push(']')
+    }
+    out.push_bytes("],\"unset\":[")
+    for name in claude_code.UNSET { push_item(mut out, name) }
+    out.push_bytes("]}")
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_claude_code_request")
+pub fn claude_code_request(reply: u64, raw: u64, body: [u8], fresh: [u8]) -> u32 needs { Shim } {
+    match move std.hot.try_box_lease<claude_code.Bridge>(raw, BRIDGE) {
+        .Claimed((lease, b)) => {
+            let made = try b.request(body, fresh[..36], fresh[36..])
+            let out: Vec<u8> = []
+            if made is .Ok(plan) {
+                out.push_bytes(if plan.stop { "{\"stop\":true,\"start\":" } else { "{\"stop\":false,\"start\":" })
+                match plan.start {
+                    .Some(args) => {
+                        out.push('[')
+                        for arg in args { push_item(mut out, arg) }
+                        out.push(']')
+                    },
+                    .None => { out.push_bytes("null") },
+                }
+                push_failure(mut out, b, !b.is_open())
+                push_streams(mut out, plan.stdin, b"")
+            }
+            std.hot.box_restore(move lease, move b)
+            if out.is_empty() { 0 } else { Shim.give(reply, out) }
+        },
+        .Busy | .Invalid => 0,
+    }
+}
+
+@export("zeptos_blood_claude_code_line")
+pub fn claude_code_line(reply: u64, raw: u64, line: [u8]) -> u32 needs { Shim } {
+    match move std.hot.try_box_lease<claude_code.Bridge>(raw, BRIDGE) {
+        .Claimed((lease, b)) => {
+            let step = b.line(line)
+            let out = step_text(b, step)
+            std.hot.box_restore(move lease, move b)
+            Shim.give(reply, out)
+        },
+        .Busy | .Invalid => 0,
+    }
+}
+
+@export("zeptos_blood_claude_code_exited")
+pub fn claude_code_exited(reply: u64, raw: u64) -> u32 needs { Shim } {
+    match move std.hot.try_box_lease<claude_code.Bridge>(raw, BRIDGE) {
+        .Claimed((lease, b)) => {
+            let step = b.exited()
+            let out = step_text(b, step)
+            std.hot.box_restore(move lease, move b)
+            Shim.give(reply, out)
+        },
+        .Busy | .Invalid => 0,
+    }
+}
+
+@export("zeptos_blood_claude_code_close")
+pub fn claude_code_close(reply: u64, raw: u64) -> u32 needs { Shim } {
+    match move std.hot.try_box_lease<claude_code.Bridge>(raw, BRIDGE) {
+        .Claimed((lease, b)) => {
+            let stdin = b.close()
+            std.hot.box_restore(move lease, move b)
+            Shim.give(reply, stdin)
+        },
+        .Busy | .Invalid => 0,
+    }
+}
+
+/// The result of a line or an exit: its header line, the bytes for stdin, and the response's.
+fn step_text(b: claude_code.Bridge, step: claude_code.Step) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"event\":\""
+    out.push_bytes(match step.event {
+        .None => "none\"",
+        .Head => "head\"",
+        .End => "end\"",
+        .Failed => "failed\"",
+    })
+    push_failure(mut out, b, step.event == .Failed)
+    push_streams(mut out, step.stdin, step.sse)
+    out
+}
+
+/// Appends the bridge's failure, or `null` when the response did not fail.
+fn push_failure(mut out: Vec<u8>, b: claude_code.Bridge, failed: bool) {
+    out.push_bytes(",\"failure\":")
+    if !failed {
+        out.push_bytes("null")
+        return
+    }
+    let f = b.failure()
+    let body: Vec<u8> = []
+    claude_code.push_error(mut body, f)
+    body.truncate(MAX_ERROR_BODY)
+    out.push_bytes("{\"status\":")
+    core.json.push_uint(mut out, f.status.to_u64())
+    out.push_bytes(",\"body\":")
+    core.json.push_string(mut out, body)
+    out.push_bytes(",\"resetsAt\":")
+    match f.resets_at {
+        .Some(at) => core.json.push_int(mut out, at),
+        .None => { out.push_bytes("null") },
+    }
+    out.push('}')
+}
+
+fn push_streams(mut out: Vec<u8>, stdin: [u8], sse: [u8]) {
+    out.push_bytes(",\"stdin\":")
+    core.json.push_uint(mut out, stdin.len())
+    out.push_bytes("}\n")
+    out.push_bytes(stdin)
+    out.push_bytes(sse)
+}
+
+@export("zeptos_blood_claude_code_probe")
+pub fn claude_code_probe(reply: u64, line: [u8]) -> u32 needs { Shim } {
+    let .Some(status) = claude_code.read_probe(line) else { return Shim.give(reply, b"null") }
+    let out: Vec<u8> = b"{\"version\":"
+    push_optional(mut out, status.version)
+    out.push_bytes(if status.signed_in { ",\"signedIn\":true,\"email\":" } else { ",\"signedIn\":false,\"email\":" })
+    push_optional(mut out, status.email)
+    out.push_bytes(",\"subscription\":")
+    push_optional(mut out, status.subscription)
+    out.push('}')
+    Shim.give(reply, out)
+}
+
+fn push_optional(mut out: Vec<u8>, text: Option<Vec<u8>>) {
+    match text {
+        .Some(t) => core.json.push_string(mut out, t),
+        .None => { out.push_bytes("null") },
+    }
+}
