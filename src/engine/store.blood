@@ -649,7 +649,8 @@ fn Engine.carry_journal(mut e: Engine, plan: core.journal.Plan) {
         } else {
             e.first_attempt()
         },
-        .RunNested { slot } => e.run_nest(slot.to_u64()),
+        // Only a cell makes a nested call, and a build without cells leaves the code out.
+        .RunNested { slot } => if core.families.CELLS { e.run_nest(slot.to_u64()) } else { assert false },
         // J5: the step does not act.
         .Replay { record, at } => e.log.deferred = .Some(match record.kind {
             .Model => .Model { at },
