@@ -4,6 +4,7 @@
  * reach the rare states. `words` counts the plans and failures that the walks reached.
  * @module
  */
+import * as Queue from './internal/cores/Queue.ts'
 import * as Tools from './internal/cores/Tools.ts'
 import * as Turn from './internal/cores/Turn.ts'
 
@@ -15,6 +16,7 @@ export const prefix = 'probe'
 export const words = /\b(?:Plan|Refusal|Answer|Timer|Kind|Reason)\.[A-Za-z]+/g
 
 const scripts = {
+  queue: Queue.script,
   tools: Tools.script,
   turn: Turn.script,
 }

@@ -13,6 +13,7 @@ pub const Writer = std.Io.Writer;
 comptime {
     _ = @import("cores_turn.zig");
     _ = @import("cores_tools.zig");
+    _ = @import("cores_queue.zig");
 }
 
 const Result = struct { text: []u8 };
