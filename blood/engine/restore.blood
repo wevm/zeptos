@@ -370,13 +370,15 @@ fn Engine.restore_open(mut e: Engine, move rows: Vec<Row>) fails { Error } {
     let head = rows[0].payload
     let key = read_key(mut r, head)?
     let text = r.blob(head)?
+    if !text.is_empty() {
+        if key.hand.is_empty() != e.set.default_hand.is_empty() { fail Error.Unsupported }
+        if key.hand.is_empty() && key.scope != e.hand.scope { fail Error.Unsupported }
+    }
     let held = e.held_request(key, text)?
     if text.is_empty() {
         e.comp.manual_id = key.id.to_vec()
         e.comp.manual_resumed = true
     } else {
-        if key.hand.is_empty() != e.set.default_hand.is_empty() { fail Error.Unsupported }
-        if key.hand.is_empty() && key.scope != e.hand.scope { fail Error.Unsupported }
         let known = e.put_request(held, Request {
             id: key.id.to_vec(),
             hand: key.hand.to_vec(),
