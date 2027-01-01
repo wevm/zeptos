@@ -350,6 +350,7 @@ pub const Workspace = struct {
     /// The result of a script that ended, as `codexCall` words it. Frees the script.
     fn finishScript(self: *Workspace, script: *Script) error{OutOfMemory}!Result {
         defer {
+            script.command.deinit();
             script.arena.deinit();
             self.gpa.destroy(script);
         }
@@ -398,6 +399,7 @@ pub const Workspace = struct {
             .reply => |reply| return reply,
             .command => |command| command,
         };
+        defer command.deinit();
         const io = self.io;
         const started = Io.Clock.awake.now(io);
         const ran = switch (try self.runScript(arena, command.script, command.workdir)) {
@@ -442,6 +444,7 @@ pub const Workspace = struct {
             .reply => |reply| return .{ .text = reply.text, .is_error = reply.is_error },
             .command => |command| command,
         };
+        defer command.deinit();
         defer Dir.cwd().deleteTree(self.io, command.work) catch {};
         std.debug.assert(command.work.len > 0);
         const ran = switch (try self.runScript(arena, command.script, command.workdir)) {
