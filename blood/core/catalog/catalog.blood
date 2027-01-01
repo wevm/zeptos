@@ -263,7 +263,7 @@ pub fn read_model(line: [u8]) -> Option<Model> {
     let (id, after_id) = core.text.cut(line, ' ')
     let (window, after_window) = core.text.cut(after_id?, ' ')
     if id.is_empty() { return .None }
-    let m = Model { id: id.to_vec(), context_window: core.text.parse_uint(window, std.u32.MAX.to_u64())?.to_u32() }
+    let m = Model { id: id.to_vec(), context_window: (try core.text.parse_uint(window, std.u32.MAX.to_u64())).ok()?.to_u32() }
     let .Some(rest) = after_window else { return .Some(m) }
     let (next, after) = core.text.cut(rest, ' ')
     let price: Option<[u8]> = .Some(rest)

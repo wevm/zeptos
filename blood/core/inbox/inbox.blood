@@ -1,0 +1,198 @@
+// One process's side of a session's inbox: whether it owns the session, queues a message for the owner
+// or serves its message itself, which message the owner claims next, and when the owner may release the
+// session. The host reports an event, `step` answers with a `Plan`, and the host carries the plan out:
+// it takes and frees the lease, lists, claims, withdraws and answers messages, and turns each message
+// into an engine command. Ports src/core/inbox.zig at 1ae7751b.
+//
+// Laws: `specs/008-inbox/README.md`, X1 to X7. Each rule below names its law, and `inbox_tests.blood`
+// explores the packet's model over this `step`. The owner claims in `seq` order and stops only when
+// quiet, and it answers each message once. A sender waits for the answer and withdraws a message still
+// unclaimed when the lease frees. It reads a claimed one without an answer as lost, also when another
+// owner took the lease first.
+//
+// Decisions:
+// - A sender tries the lease before it queues, and with the lease serves its request itself, so a
+//   session needs no running owner.
+// - At most `limit` messages wait unclaimed, and a send past it is refused with inbox-full (X7).
+// - A message the owner handles names a request the journal may already hold, after a loss and a
+//   resend. The owner answers with that request instead of admitting it again (X6), as the engine
+//   answers a known request id (`specs/004-queue` Q3).
+namespace core.inbox
+
+/// `limits.inbox` when the host sets none.
+pub const DEFAULT_LIMIT: u32 = 64
+
+@derive(Copy, Eq, Hash)
+pub enum Role {
+    /// The process has not tried the lease.
+    Idle
+    /// The process queued its message and waits for the answer.
+    Waiting
+    /// The process holds the lease.
+    Owning
+    /// The process released the lease, read its answer, or was refused.
+    Done
+}
+
+/// The state of this process's own queued message, as the host reads it from the inbox.
+@derive(Copy, Eq)
+pub enum Mine {
+    /// No owner claimed it.
+    Queued
+    /// An owner claimed it and did not answer.
+    Claimed
+}
+
+@derive(Copy, Eq, Hash)
+pub struct State {
+    pub role: Role = .Idle
+    /// `limits.inbox`: the most messages that wait unclaimed.
+    pub limit: u32 = DEFAULT_LIMIT
+    /// Messages this owner claimed and has not answered.
+    pub active: u32 = 0
+    /// This owner served its own request: the one it came with, withdrew, or read as lost.
+    pub served: bool = false
+    /// This owner read its message as lost and must serve it again.
+    pub lost: bool = false
+}
+
+@derive(Copy)
+pub enum Event {
+    /// The host tried the session's lease. `mine` is the state of this process's message when it waits.
+    Lease { acquired: bool, mine: Mine = .Queued }
+    /// Another process holds the lease and has `unclaimed` messages waiting.
+    Held { unclaimed: u32 }
+    /// A waiting sender checks for its answer: `answered` when the owner wrote it.
+    Poll { answered: bool }
+    /// The owner that claimed a waiting sender's message stopped without an answer, and another process
+    /// took the lease.
+    Stranded
+    /// The owner lists the unclaimed messages by their `seq`, in any order.
+    Listed { seqs: [u64] }
+    /// The owner runs its own request (`own`) or a claimed message's. `known`: the journal holds the
+    /// request's id.
+    Handle { own: bool, known: bool }
+    /// The owner wrote the answer to a message it claimed.
+    Answered
+    /// The owner checks whether it may release: `unclaimed` messages wait.
+    Quiet { unclaimed: u32 }
+    /// The owner read that its lease ended: another process took it, or its term ran out.
+    Stopped
+}
+
+@derive(Copy, Eq)
+pub enum Plan {
+    None
+    /// Take the role of owner and serve this process's own request.
+    Own
+    /// Take the role of owner, withdraw this process's unclaimed message, and serve it.
+    Withdraw
+    /// Take the role of owner and read this process's claimed message as lost, to serve again.
+    Lost
+    /// Queue this process's message and wait.
+    Enqueue
+    /// Refuse the message with inbox-full.
+    InboxFull
+    /// Try the lease again: the owner may have stopped.
+    TryLease
+    /// Read this process's claimed message as lost, and queue it again.
+    Again
+    /// Read the answer and end.
+    Done
+    /// Claim the message `seq`.
+    Claim { seq: u64 }
+    /// Admit the request into the journal.
+    Admit
+    /// Answer with the request the journal holds.
+    Existing
+    /// Release the lease.
+    Release
+    /// Stop serving and close the session. Claimed messages without an answer stay claimed, so their
+    /// senders read them as lost.
+    Stop
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    match event {
+        .Lease { acquired, mine } => {
+            // X1: only a process that holds the lease owns the session.
+            if !acquired || s.role is .Owning | .Done { return .None }
+            let was = s.role
+            s = State { role: .Owning, limit: s.limit }
+            if was == .Idle { return .Own }
+            // X2: a claimed message belongs to the owner that claimed it, so the sender never takes it
+            // back. Without an answer that owner stopped, and the message is lost (X5).
+            s.lost = mine == .Claimed
+            if s.lost { .Lost } else { .Withdraw }
+        },
+        .Held(unclaimed) => {
+            if s.role != .Idle { return .None }
+            // X7: at most `limit` messages wait unclaimed.
+            if unclaimed >= s.limit {
+                s.role = .Done
+                return .InboxFull
+            }
+            s.role = .Waiting
+            .Enqueue
+        },
+        .Poll(answered) => {
+            if s.role != .Waiting { return .None }
+            // X5: a waiting sender keeps trying the lease, so a stopped owner cannot strand it.
+            if !answered { return .TryLease }
+            s.role = .Done
+            .Done
+        },
+        .Stranded => {
+            if s.role != .Waiting { return .None }
+            // X5: the claimer can answer no more, and the new owner may hold the lease for as long as it
+            // runs, so the sender waits for neither.
+            s.role = .Idle
+            .Again
+        },
+        .Listed(seqs) => {
+            if s.role != .Owning || seqs.is_empty() { return .None }
+            // X3: the oldest message first, whatever order the host listed them in.
+            let oldest = seqs[0]
+            for seq in seqs { oldest = std.num.min(oldest, seq) }
+            s.active += 1
+            .Claim(oldest)
+        },
+        .Handle { own, known } => {
+            if s.role != .Owning { return .None }
+            if own {
+                if s.served && !s.lost { return .None }
+                s.served = true
+                s.lost = false
+            } else if s.active == 0 {
+                return .None
+            }
+            // X6: a request the journal holds is answered, never admitted again.
+            if known { .Existing } else { .Admit }
+        },
+        .Answered => {
+            if s.role == .Owning && s.active > 0 { s.active -= 1 }
+            .None
+        },
+        .Quiet(unclaimed) => {
+            if s.role != .Owning { return .None }
+            // X4: release only once the own request is served, every claimed message is answered, and
+            // none waits unclaimed.
+            if !s.served || s.lost || s.active != 0 || unclaimed != 0 { return .None }
+            s.role = .Done
+            .Release
+        },
+        .Stopped => {
+            if s.role != .Owning { return .None }
+            // X1: an owner whose lease ended acts on nothing more, since another process may own the
+            // session now.
+            s.role = .Done
+            .Stop
+        },
+    }
+}
+
+/// The invariants of a state between steps. A sender has no claimed message, no lost request and no
+/// request it served, since only an owner has. An owner that stopped keeps its claims (X5).
+pub fn State.is_valid(s: State) -> bool {
+    s.role is .Owning | .Done || s.active == 0 && !s.lost && !s.served
+}

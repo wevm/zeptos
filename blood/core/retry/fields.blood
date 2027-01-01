@@ -78,7 +78,7 @@ fn read_members(body: [u8], paths: [str], rule: Rule) -> Fields fails { core.jso
             let wanted: [u8] = paths[i]
             let object = paths[i].ends_with("/")
             if wanted[..wanted.len() - if object { 1 } else { 0 }] != path { continue }
-            if rule == .Strict { let _ = f.doc.member_or_null(holder, f.doc.key(at))? }
+            if rule == .Strict { let _ = f.doc.member(holder, f.doc.key(at))? }
             // The last field counts, with what it holds.
             for j in i..paths.len() { if paths[j].starts_with(paths[i]) { f.found[j] = .None } }
             if kind == if object { core.json.Kind.Object } else { core.json.Kind.String } {

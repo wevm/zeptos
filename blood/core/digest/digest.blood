@@ -4,8 +4,8 @@ namespace core.digest
 
 /// The SHA-256 of the parts joined.
 pub fn sha256(parts: [[u8]]) -> [u8; 32] {
-    let hash = std.crypto.Sha256.new()
-    for part in parts { hash.update(part) }
+    let hash = Sha256 {}
+    for part in parts { for byte in part { hash.push(byte) } }
     hash.finish()
 }
 

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Writes the objects a linker command names, directly or in a response file, to its output.
+set -eu
+out=
+prev=
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+for arg in "$@"; do
+  if [ "$prev" = -o ]; then
+    out=$arg
+  else
+    case "$arg" in
+      @*) grep -E '\.(o|a)"?$' "${arg#@}" >>"$list" ;;
+      -*) ;;
+      *.o | *.a) printf '%s\n' "$arg" >>"$list" ;;
+    esac
+  fi
+  prev=$arg
+done
+rm -f "$out"
+"${ZEPTOS_AR:-llvm-ar-22}" rcsD "$out" "@$list"

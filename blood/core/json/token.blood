@@ -69,10 +69,10 @@ fn hex4(s: [u8], at: u64) -> u32 fails { Malformed } {
     v
 }
 
-/// Appends what the escape at the backslash `at` stands for, and returns the index after it.
-fn unescape(mut out: Vec<u8>, s: [u8], at: u64) -> u64 fails { Malformed } {
+/// What the escape at the backslash `at` stands for, and the index after it.
+fn escape_at(s: [u8], at: u64) -> (u32, u64) fails { Malformed } {
     if at + 1 >= s.len() { fail Malformed {} }
-    let c: u8 = match s[at + 1] {
+    let c: u32 = match s[at + 1] {
         '"' => '"',
         '\\' => '\\',
         '/' => '/',
@@ -83,21 +83,16 @@ fn unescape(mut out: Vec<u8>, s: [u8], at: u64) -> u64 fails { Malformed } {
         't' => '\t',
         'u' => {
             let high = hex4(s, at + 2)?
-            if high < 0xD800 || high >= 0xE000 {
-                push_scalar(mut out, high)
-                return at + 6
-            }
+            if high < 0xD800 || high >= 0xE000 { return (high, at + 6) }
             // A surrogate stands only for the first half of a pair.
             if high >= 0xDC00 || at + 8 > s.len() || s[at + 6] != '\\' || s[at + 7] != 'u' { fail Malformed {} }
             let low = hex4(s, at + 8)?
             if low < 0xDC00 || low >= 0xE000 { fail Malformed {} }
-            push_scalar(mut out, 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
-            return at + 12
+            return (0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00), at + 12)
         },
         _ => fail Malformed {},
     }
-    out.push(c)
-    at + 2
+    (c, at + 2)
 }
 
 pub fn push_scalar(mut out: Vec<u8>, c: u32) {
@@ -141,7 +136,9 @@ fn read_string(mut decoded: Vec<u8>, s: [u8], from: u64, mut span: Span) -> u64 
         }
         escaped = true
         decoded.push_bytes(s[run..i])
-        run = unescape(mut decoded, s, i)?
+        let (c, next) = escape_at(s, i)?
+        push_scalar(mut decoded, c)
+        run = next
     }
     fail Malformed {}
 }

@@ -39,6 +39,14 @@ pub fn Framer.new(cap: u64) -> Framer {
     Framer { buffer: [], cap, name: [] }
 }
 
+/// Starts another stream, and keeps the buffer.
+pub fn Framer.reset(mut f: Framer) {
+    let fresh = Framer.new(f.cap)
+    fresh.buffer = std.mem.take(mut f.buffer)
+    fresh.buffer.clear()
+    f = move fresh
+}
+
 /// Appends input, and fails when unread input would pass the bound.
 pub fn Framer.push(mut f: Framer, bytes: [u8]) fails { EventTooLarge } {
     f.compact()

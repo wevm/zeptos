@@ -1,5 +1,5 @@
 /**
- * Scripts for the pure cores behind `probe_*` (blood/capi/probe_cores.c). A script for a core with a
+ * Scripts for the pure cores behind `probe_*` (tools/differential/probes/probe_cores.c). A script for a core with a
  * state holds its settings and a random walk of events, where the likely events come often enough to
  * reach the rare states. `words` counts the plans and failures that the walks reached.
  * @module

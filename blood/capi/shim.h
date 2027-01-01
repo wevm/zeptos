@@ -43,6 +43,13 @@ struct zeptos_blood_result {
 struct zeptos_blood_result *zeptos_blood_result_new(void);
 void zeptos_blood_result_free(struct zeptos_blood_result *r);
 
+// What a host holds of an object that lives between calls: the box of `std.hot` with the object.
+struct zeptos_blood_handle {
+  uint64_t box;
+};
+
+struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box);
+
 static inline uint32_t given(const uint8_t *at, uint32_t len) { return at != NULL || len == 0; }
 
 // Runs CALL, which fills `r` and returns 0 for a result the host does not get.
@@ -53,6 +60,19 @@ static inline uint32_t given(const uint8_t *at, uint32_t len) { return at != NUL
   CHECK(); \
   if (done == 0) { zeptos_blood_result_free(r); return NULL; } \
   return (type *)r
+
+// Returns the number CALL gives when WHEN holds, and 0 otherwise.
+#define NUMBER(when, call) \
+  if (!(when)) return 0; \
+  uint64_t number = (call); \
+  CHECK(); \
+  return number
+
+// Makes CALL when WHEN holds.
+#define ACT(when, call) \
+  if (!(when)) return; \
+  (call); \
+  CHECK()
 
 #define REPLY ((uint64_t)(uintptr_t)r)
 

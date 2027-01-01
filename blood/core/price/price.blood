@@ -51,7 +51,7 @@ pub fn parse(text: [u8]) -> Option<Price> {
             continue
         }
         let (above, rates) = core.text.cut(part, ':')
-        let tier = Tier { above: core.text.parse_uint(above, std.u32.MAX.to_u64())?, rates: read_rates(rates?)? }
+        let tier = Tier { above: (try core.text.parse_uint(above, std.u32.MAX.to_u64())).ok()?, rates: read_rates(rates?)? }
         if tier.above <= p.tiers[count - 1].above { return .None }
         p.tiers.push(tier)
     }
@@ -89,7 +89,7 @@ fn read_rates(text: [u8]) -> Option<Usage> {
 /// Dollars with at most six decimals, as pico-dollars for a token.
 fn read_rate(text: [u8]) -> Option<u64> {
     let (whole, decimals) = core.text.cut(text, '.')
-    let rate = core.text.parse_uint(whole, std.u32.MAX.to_u64())? * 1_000_000
+    let rate = (try core.text.parse_uint(whole, std.u32.MAX.to_u64())).ok()? * 1_000_000
     if decimals is .Some(digits) {
         if digits.is_empty() || digits.len() > 6 { return .None }
         let unit: u64 = 100_000

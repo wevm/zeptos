@@ -126,8 +126,8 @@ pub fn merge(event: Event, answers: [u8]) -> Outcome {
 /// answer that fails changes nothing.
 fn add(mut merged: Outcome, event: Event, d: core.json.Doc, at: u32) fails { core.json.Malformed } {
     let can = accepts(event)
-    let stance = d.member_text(at, "decision")?
-    let reason = d.member_text(at, "reason")? ?? b""
+    let stance = d.string(at, "decision")?
+    let reason = d.string(at, "reason")? ?? b""
     let decision: Decision = if stance == .Some(b"block") && can.deny {
         .Deny
     } else if stance == .Some(b"approve") && can.allow {
@@ -135,17 +135,17 @@ fn add(mut merged: Outcome, event: Event, d: core.json.Doc, at: u32) fails { cor
     } else {
         .Proceed
     }
-    let specific = d.member(at, "hookSpecificOutput")?
+    let specific = d.present(at, "hookSpecificOutput")?
     let .Some(s) = specific else {
         merged.decide(decision, reason)
         return
     }
-    let name = d.member_text(s, "hookEventName")?
-    let permission = d.member_text(s, "permissionDecision")?
-    let why = d.member_text(s, "permissionDecisionReason")?
-    let input = d.member(s, "updatedInput")?
-    let context = d.member_text(s, "additionalContext")? ?? b""
-    let output = d.member_text(s, "updatedToolOutput")?
+    let name = d.string(s, "hookEventName")?
+    let permission = d.string(s, "permissionDecision")?
+    let why = d.string(s, "permissionDecisionReason")?
+    let input = d.present(s, "updatedInput")?
+    let context = d.string(s, "additionalContext")? ?? b""
+    let output = d.string(s, "updatedToolOutput")?
     if name is .Some(n) && n != event.name() { fail core.json.Malformed {} }
     if permission is .Some(p) && can.allow {
         // A permission decision overrides `decision`, as Claude Code reads PreToolUse.

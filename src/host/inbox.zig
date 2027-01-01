@@ -462,13 +462,7 @@ fn answerFor(
     };
     return switch (kind) {
         // A send with `steer` is steered into the running turn, or queued without one.
-        .send => for (e.requests.items) |request| {
-            if (std.mem.eql(
-                u8,
-                request.id,
-                head.request_id.?.value,
-            )) break if (request.state == .steered) "steered" else "queued";
-        } else "queued",
+        .send => if (e.standing(head.request_id.?.value) == .steered) "steered" else "queued",
         .steer => "steered",
         .cancel => "cancelled",
         .replace => "replaced",

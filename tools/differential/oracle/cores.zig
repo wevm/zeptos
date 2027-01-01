@@ -1,5 +1,5 @@
 //! The pure cores of the Zig engine behind test-only exports, the oracle of the differential calls in
-//! `tools/differential/probe_cores.ts`. `blood/capi/probe_cores*` writes the same texts from Blood.
+//! `tools/differential/probe_cores.ts`. `tools/differential/probes/probe_cores*` writes the same texts from Blood.
 //!
 //! Each export takes one script of bytes and returns one text. A script for a core with a state holds
 //! the state's settings, then events. Both sides read it with the same few functions, skip an event

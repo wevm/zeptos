@@ -1,0 +1,79 @@
+namespace remote
+
+const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Base64 of `bytes`, one bit at a time.
+fn encode(bytes: [u8]) -> Vec<u8> {
+    let alphabet = std.bytes.of_str(ALPHABET)
+    let out: Vec<u8> = []
+    let bits = bytes.len() * 8
+    let at: u64 = 0
+    while at < bits {
+        let v: u64 = 0
+        for i in at..at + 6 { v = v * 2 + (if i < bits { (bytes[i / 8] >> (7 - i % 8).to_u8()).to_u64() & 1 } else { 0 }) }
+        out.push(alphabet[v])
+        at += 6
+    }
+    while out.len() % 4 != 0 { out.push('=') }
+    out
+}
+
+test "a file reads back from its base64 with its size and digest" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let bytes = t.bytes(200)
+        let hash = std.crypto.Sha256.new()
+        hash.update(bytes)
+        let want: Vec<u8> = []
+        for b in hash.finish() { want.push_hex(b.to_u64(), 2, .Lower) }
+        match remote.files.read(encode(bytes)) {
+            .Some(file) => file.bytes.to_u64() == bytes.len() && file.sha256 == want,
+            .None => bytes.is_empty(),
+        }
+    }
+}
+
+test "a file fills one row for each piece of its base64" {
+    let sizes: [(u32, u32); 4] = [(1, 1), (393_216, 1), (393_217, 2), (remote.files.MAX_BYTES.to_u32(), 59)]
+    for (bytes, rows) in sizes { assert remote.files.File { sha256: [], bytes }.rows() == rows }
+}
+
+test "no two namespaces place a scope at one scope, and only sessions read their own" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let (a, b) = (t.bytes(6), t.bytes(6))
+        let scope = b"log/s1"
+        let apart = a == b || remote.rules.place(a, scope) != remote.rules.place(b, scope)
+        apart && (a[..] == b"s1" || remote.rules.may_read(a, scope) != .Allowed)
+    }
+}
+
+test "any request gives a route whose read is bounded" (seed: u64) {
+    let pieces: [str; 14] = ["/v1/", "sessions/", "s", "/", "read", "follow", "channel/", "%2F", "%", "scope=log/a", "&", "limit=", "from=", "999"]
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let texts: [Vec<u8>; 2] = [b"/v1/", []]
+        for i in 0..2 { for _ in 0..t.pick(8) { if t.pick(9) == 0 { texts[i].push_bytes(t.bytes(4)) } else { texts[i].push_bytes(pieces[t.pick(14)]) } } }
+        let found = remote.rules.route(b"GET", texts[0], texts[1])
+        found.limit <= remote.rules.MAX_ROWS && !(found.action is .Append | .Send | .Wake | .Publish)
+    }
+}
+
+/// Text that is often near a pending row: pieces of one in any order.
+fn near_row(mut t: std.Tape) -> Vec<u8> {
+    let pieces: [str; 14] = ["{", "}", "\"add\":{\"request_id\":\"a\"}", "\"add\":", "\"tried\":true", "\"try\":1", "\"drop\":1", "\"refuse\":2", "\"code\":\"x\"", "\"empty\":true", ",", "null", "{\"try\":1}", "{\"add\":{\"request_id\":\"b\"}}"]
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(7) { if t.pick(9) == 0 { out.push_bytes(t.bytes(6)) } else { out.push_bytes(pieces[t.pick(14)]) } }
+    out
+}
+
+test "any rows leave a device with a valid list of inputs" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let d = Device.new(b"p", 2, 2)
+        for i in 0..t.pick(12) {
+            let row = near_row(mut t)
+            if t.bool() { d.pending(row) } else { d.ingest(row) }
+            if i == 5 { d.start() }
+            let _ = d.next(1, true)
+            let _ = d.show(row)
+        }
+        d.state.is_valid() && d.state.entries.len() <= d.inputs.len()
+    }
+}
