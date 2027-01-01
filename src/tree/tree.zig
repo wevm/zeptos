@@ -2659,7 +2659,7 @@ fn writeContract(
                     );
                 }
             }.less);
-            for (order[1..], order[0..order.len -| 1]) |b, a| if (std.mem.eql(
+            for (order[@min(1, order.len)..], order[0..order.len -| 1]) |b, a| if (std.mem.eql(
                 u8,
                 items[a].object.get("name").?.string,
                 items[b].object.get("name").?.string,
