@@ -29,7 +29,7 @@ pub fn main(init: std.process.Init) !void {
     if (names.len == 0) return error.NoArchives;
 
     // Zig compresses each library again, for seconds, so the fetches run side by side.
-    const fetches = try arena.alloc(std.Io.Future(anyerror![]const u8), names.len);
+    const fetches = try arena.alloc(std.Io.Future(HashError![]const u8), names.len);
     for (fetches, names) |*fetch, name| fetch.* = io.async(hashOf, .{ arena, io, zig, dir, name });
 
     var pins: std.Io.Writer.Allocating = .init(arena);
@@ -104,8 +104,10 @@ fn replaced(arena: std.mem.Allocator, text: []const u8, pins: []const u8) ![]con
     return out.written();
 }
 
+const HashError = std.process.RunError || error{FetchFailed};
+
 /// Returns the hash that a consumer's build checks, which `zig fetch` computes.
-fn hashOf(arena: std.mem.Allocator, io: std.Io, zig: []const u8, dir: []const u8, name: []const u8) anyerror![]const u8 {
+fn hashOf(arena: std.mem.Allocator, io: std.Io, zig: []const u8, dir: []const u8, name: []const u8) HashError![]const u8 {
     const path = try std.fs.path.join(arena, &.{ dir, name });
     const run = try std.process.run(arena, io, .{ .argv = &.{ zig, "fetch", path } });
     if (run.term != .exited or run.term.exited != 0) {
