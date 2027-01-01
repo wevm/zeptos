@@ -1,0 +1,127 @@
+// Files in memory, for the tests of the tools. The clock ticks at each write, and a read returns at most
+// `most` bytes, so a file crosses many chunks.
+namespace workspace.fs
+
+pub struct Node { path: Vec<u8>, folder: bool = false, bytes: Vec<u8> = [], modified: i64 = 0 }
+
+pub struct Disk { nodes: Vec<Node>, clock: i64 = 0, most: u64 = 7 }
+
+pub fn Disk.new() -> Disk { Disk { nodes: [Node { path: b"/", folder: true }, Node { path: b"/w", folder: true }] } }
+
+fn Disk.at(d: Disk, path: [u8]) -> Option<u64> {
+    let real = workspace.paths.normalize(path)
+    d.nodes.find_index { n => n.path == real }
+}
+
+fn Disk.folder(mut d: Disk, path: [u8]) { if d.at(path) is .None { d.nodes.push(Node { path: path.to_vec(), folder: true }) } }
+
+/// Creates or replaces a file, as another program would.
+pub fn Disk.put(mut d: Disk, path: [u8], bytes: [u8]) {
+    d.clock += 1
+    let node = Node { path: path.to_vec(), bytes: bytes.to_vec(), modified: d.clock }
+    match d.at(path) { .Some(i) => { d.nodes[i] = node }, .None => d.nodes.push(node) }
+}
+
+pub fn Disk.remove(mut d: Disk, path: [u8]) { if d.at(path) is .Some(i) { let _ = try d.nodes.remove(i) } }
+
+/// The bytes of a file, or `none`.
+pub fn Disk.text(d: Disk, path: [u8]) -> Vec<u8> { match d.at(path) { .Some(i) => d.nodes[i].bytes.clone(), .None => b"none" } }
+
+pub fn put(disk: view std.sync.Shared<std.sync.Mutex<Disk>>, path: [u8], bytes: [u8]) { std.sync.Shared.with_mutex(disk) { mut d => d.put(path, bytes) } }
+
+pub fn text(disk: view std.sync.Shared<std.sync.Mutex<Disk>>, path: [u8]) -> Vec<u8> { std.sync.Shared.with_mutex(disk) { mut d => d.text(path) } }
+
+pub fn folder(disk: view std.sync.Shared<std.sync.Mutex<Disk>>, path: [u8]) { std.sync.Shared.with_mutex(disk) { mut d => d.folder(path) } }
+
+pub fn most(disk: view std.sync.Shared<std.sync.Mutex<Disk>>, bytes: u64) { std.sync.Shared.with_mutex(disk) { mut d => { d.most = bytes } } }
+
+fn other(text: str) -> Problem { .Other(std.bytes.of_str(text)) }
+
+pub layer Memory(disk: view std.sync.Shared<std.sync.Mutex<Disk>>): Files {
+    fn real_path(path: [u8]) -> Vec<u8> fails { Problem } {
+        let found = std.sync.Shared.with_mutex(disk) { mut d => d.at(path) }
+        if found is .None { fail .NotFound }
+        workspace.paths.normalize(path)
+    }
+    fn stat(path: [u8], follow: bool) -> Stat fails { Problem } {
+        let found: Option<Stat> = std.sync.Shared.with_mutex(disk) { mut d =>
+            match d.at(path) {
+                .Some(i) => .Some(Stat {
+                    kind: if d.nodes[i].folder { .Directory } else { .File }, size: d.nodes[i].bytes.len(), modified: d.nodes[i].modified
+                }),
+                .None => .None,
+            }
+        }
+        let .Some(s) = found else { fail .NotFound }
+        s
+    }
+    fn read_link(path: [u8]) -> Vec<u8> fails { Problem } { fail other("Invalid argument (os error 22)") }
+    fn read(path: [u8], offset: u64, mut out: [u8]) -> u64 fails { Problem } {
+        let found: Option<Vec<u8>> = std.sync.Shared.with_mutex(disk) { mut d =>
+            match d.at(path) {
+                .Some(i) => {
+                    let size = d.nodes[i].bytes.len()
+                    let from = std.num.min(offset, size)
+                    let to = std.num.min(size, from + std.num.min(d.most, out.len()))
+                    if d.nodes[i].folder { .None } else { .Some(d.nodes[i].bytes[from..to].to_vec()) }
+                },
+                .None => .None,
+            }
+        }
+        let .Some(bytes) = found else { fail .NotFound }
+        for i in 0..bytes.len() { out[i] = bytes[i] }
+        bytes.len()
+    }
+    fn list(path: [u8]) -> Vec<Vec<u8>> fails { Problem } {
+        let names: Option<Vec<Vec<u8>>> = std.sync.Shared.with_mutex(disk) { mut d =>
+            let real = workspace.paths.normalize(path)
+            let out: Vec<Vec<u8>> = []
+            for n in d.nodes {
+                if workspace.paths.parent(n.path) is .Some(folder) && folder == real[..] {
+                    out.push((workspace.paths.file_name(n.path) ?? "").to_vec())
+                }
+            }
+            if d.at(path) is .None { .None } else { .Some(out) }
+        }
+        let .Some(found) = names else { fail .NotFound }
+        found
+    }
+    fn make_path(path: [u8]) fails { Problem } {
+        let blocked = std.sync.Shared.with_mutex(disk) { mut d =>
+            let real = workspace.paths.normalize(path)
+            let blocked = false
+            for end in 1..real.len() + 1 {
+                if end == real.len() || real[end] == '/' {
+                    if d.at(real[..end]) is .Some(i) && !d.nodes[i].folder { blocked = true }
+                    if !blocked { d.folder(real[..end]) }
+                }
+            }
+            blocked
+        }
+        if blocked { fail other("Not a directory (os error 20)") }
+    }
+    fn write_atomic(path: [u8], bytes: [u8]) fails { Problem } {
+        let real = workspace.paths.normalize(path)
+        let ready = std.sync.Shared.with_mutex(disk) { mut d =>
+            let ready = d.at(workspace.paths.parent(real) ?? "/") is .Some(i) && d.nodes[i].folder
+            if ready { d.put(real, bytes) }
+            ready
+        }
+        if !ready { fail other("create temp file: Not a directory (os error 20)") }
+    }
+    fn remove(path: [u8]) fails { Problem } {
+        let gone = std.sync.Shared.with_mutex(disk) { mut d =>
+            let there = d.at(path) is .Some(i) && !d.nodes[i].folder
+            if there { d.remove(path) }
+            there
+        }
+        if !gone { fail .NotFound }
+    }
+}
+
+test "a host's POSIX code becomes the words of Rust, alone or after a step" {
+    assert describe(b"EACCES") == b"Permission denied (os error 13)"
+    assert describe(b"rename: EISDIR") == b"rename: Is a directory (os error 21)"
+    assert describe(b"rename: EWHAT") == b"rename: EWHAT"
+    assert describe(b"something else") == b"something else"
+}

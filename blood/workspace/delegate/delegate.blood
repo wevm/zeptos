@@ -1,0 +1,274 @@
+// `sh.command`: a command that the sandbox of a brain cannot run, which a workspace runs on real programs
+// over a copy of the sandbox's files. `prepare` writes the sandbox's edits into a scratch tree and returns
+// the script that the host runs, and `finish` reads the tree back. Ported from src/workspace/delegate.zig
+// at 1ae7751b, whose comment gives the wire format and what the command sees.
+namespace workspace.delegate
+
+/// The most paths that the scratch tree may hold when the command ends.
+const MAX_ENTRIES: u64 = 4096
+/// The most bytes of files that it may hold then.
+const MAX_TREE_BYTES: u64 = 16 << 20
+/// The deepest folder that the walk enters below the tree.
+const MAX_DEPTH: u64 = 64
+
+/// Variables of the sandbox's shell that name its own state, which the command never takes.
+const DROPPED: [str; 5] = ["PWD", "OLDPWD", "SHLVL", "PATH", "HOME"]
+
+const NOT_BASE64: str = "sh.command: a base file is not base64"
+const OUTSIDE: str = "sh.command: the base names a path outside the mount"
+
+/// What a host adds to a call.
+pub struct Facts {
+    /// The host's folder for temporary files.
+    pub temp_dir: [u8]
+    pub session: [u8]
+    /// Fresh random bytes that name the scratch folder.
+    pub random: [u8; 8]
+}
+
+/// A command for the host to run as `bash -c script` in `tree`. The host deletes `work` once `finish`
+/// returned.
+pub struct Command {
+    pub script: Vec<u8>
+    pub work: Vec<u8>
+    pub tree: Vec<u8>
+    base: Changes
+    /// The base as the call sent it.
+    base_text: Vec<u8>
+}
+
+/// Why a call fails.
+pub struct Refused { pub text: Vec<u8> }
+
+fn refused(text: str) -> Refused { Refused { text: std.bytes.of_str(text) } }
+
+fn problem(p: workspace.fs.Problem) -> Refused { Refused { text: p.text() } }
+
+struct Variable { name: Vec<u8>, value: Vec<u8> }
+
+/// The call's input, as the brain sends it.
+struct Input {
+    argv: Vec<Vec<u8>> = []
+    cwd: Vec<u8> = []
+    env: Vec<Variable> = []
+    stdin: Vec<u8> = []
+    mount: Vec<u8> = b"/workspace"
+}
+
+/// Plans one call: writes the base into a scratch tree, and returns the command.
+pub fn prepare(f: Facts, input: [u8]) -> Command needs { workspace.fs.Files } fails { Refused } {
+    let d = (core.json.parse(input) catch { core.json.Malformed => fail refused("sh.command: the input is not a command") })
+    let i = (read_input(d) catch { Unfit => fail refused("sh.command: the input is not a command") })
+    if i.argv.is_empty() { fail refused("sh.command: argv is empty") }
+    if i.mount.is_empty() || i.mount[0] != '/' { fail refused("sh.command: mount is not an absolute path") }
+    let .Some(relative) = below(i.mount, i.cwd) else { fail refused("sh.command: the working directory is outside the mount") }
+    let base_text = raw_base(d, input)
+    let base = if base_text == b"null" { Changes {} } else {
+        parse_changes(base_text) catch { Unfit => fail refused("sh.command: the base is not a record of changes") }
+    }
+    let end = f.temp_dir.len()
+    while end > 0 && f.temp_dir[end - 1] == '/' { end -= 1 }
+    let work = core.text.concat([f.temp_dir[..end], "/zeptos/", if f.session.is_empty() { "local" } else { f.session }, "/sh-"])
+    for b in f.random {
+        work.push(core.text.hex(b >> 4))
+        work.push(core.text.hex(b & 15))
+    }
+    let tree = core.text.concat([work, "/tree"])
+    write_base(tree, base)?
+    let stdin = core.text.concat([work, "/stdin"])
+    workspace.fs.Files.write_atomic(stdin, i.stdin) catch { e => fail problem(e) }
+    let script = script_of(tree, core.text.concat([tree, relative]), stdin, base, i)
+    Command { script, work, tree, base, base_text }
+}
+
+/// The text of the member `base` as the call sent it, or `null`. A key with an escape before it hides it.
+fn raw_base(d: core.json.Doc, input: [u8]) -> Vec<u8> {
+    let from: u64 = 0
+    let m = d.first(core.json.ROOT)
+    while m is .Some(at) {
+        let start = d.offset(at).to_u64()
+        if core.text.holds(input[from..start], '\\') { break }
+        if d.key(at) == b"base" { return d.raw(at).to_vec() }
+        from = start + d.raw(at).len()
+        m = d.next(core.json.ROOT, at)
+    }
+    b"null"
+}
+
+/// The part of `path` below `mount`, which starts with a slash or is empty, or none for another path.
+fn below(mount: [u8], path: [u8]) -> Option<[u8]> from { path } {
+    let end = mount.len()
+    while end > 0 && mount[end - 1] == '/' { end -= 1 }
+    if path.is_empty() { return .Some(path) }
+    if !std.bytes.starts_with(path, mount[..end]) { return .None }
+    let rest: [u8] = path[end..]
+    if !rest.is_empty() && rest[0] != '/' { return .None }
+    // A `..` would leave the scratch tree, which only the sandbox's own paths may name.
+    if std.bytes.find(rest, 0, rest.len(), "/..") < rest.len() { return .None }
+    .Some(rest)
+}
+
+/// Whether `path` is absolute and has no empty, `.` or `..` name, so it stays below the tree.
+fn is_safe(path: [u8]) -> bool {
+    if path.len() < 2 || path[0] != '/' { return false }
+    let at: u64 = 1
+    while at <= path.len() {
+        let end = std.bytes.find_byte(path, at, path.len(), '/')
+        let name: [u8] = path[at..end]
+        if name.is_empty() || name == b"." || name == b".." { return false }
+        at = end + 1
+    }
+    true
+}
+
+fn make_folder(tree: [u8], path: [u8]) needs { workspace.fs.Files } fails { Refused } {
+    workspace.fs.Files.make_path(core.text.concat([tree, path])) catch { e => fail problem(e) }
+}
+
+/// The folders above the last name of a safe path.
+fn folder_of(path: [u8]) -> [u8] from { path } { path[..std.bytes.rfind_byte(path, '/') ?? 0] }
+
+/// Writes the folders and files of the base below `tree`, and an empty folder where the base moved one of
+/// the mount's.
+fn write_base(tree: [u8], base: Changes) needs { workspace.fs.Files } fails { Refused } {
+    make_folder(tree, "")?
+    for path in base.directories {
+        if !is_safe(path) { fail refused(OUTSIDE) }
+        make_folder(tree, path)?
+    }
+    for m in base.moved {
+        if !is_safe(m.to) { fail refused(OUTSIDE) }
+        make_folder(tree, m.to)?
+    }
+    for l in base.links {
+        if !is_safe(l.path) { fail refused(OUTSIDE) }
+        make_folder(tree, folder_of(l.path))?
+    }
+    for f in base.files {
+        if !is_safe(f.path) { fail refused(OUTSIDE) }
+        let bytes = (std.enc.base64_decode_vec(f.data, .Standard) catch { std.Malformed => fail refused(NOT_BASE64) })
+        make_folder(tree, folder_of(f.path))?
+        workspace.fs.Files.write_atomic(core.text.concat([tree, f.path]), bytes) catch { e => fail problem(e) }
+    }
+}
+
+/// The script: enter the tree, set the modes and links of the base, then run the command in its folder
+/// with its variables and its input.
+fn script_of(tree: [u8], folder: [u8], stdin: [u8], base: Changes, i: Input) -> Vec<u8> {
+    let out = core.text.concat(["cd ", core.text.shell_quoted(tree), " || exit 126\n"])
+    for f in base.files {
+        if f.mode == NEW_FILE { continue }
+        out.push_bytes(core.text.concat(["chmod ", octal(f.mode & 0xFFF), " ", core.text.shell_quoted(f.path[1..]), "\n"]))
+    }
+    for l in base.links {
+        out.push_bytes(core.text.concat(["ln -s ", core.text.shell_quoted(l.target), " ", core.text.shell_quoted(l.path[1..]), "\n"]))
+    }
+    out.push_bytes(core.text.concat(["cd ", core.text.shell_quoted(folder), " || exit 126\nexec env"]))
+    for v in i.env {
+        if !is_passed(v.name) { continue }
+        out.push(' ')
+        out.push_bytes(core.text.shell_quoted(core.text.concat([v.name, "=", v.value])))
+    }
+    for word in i.argv {
+        out.push(' ')
+        out.push_bytes(core.text.shell_quoted(word))
+    }
+    out.push_bytes(core.text.concat([" < ", core.text.shell_quoted(stdin), "\n"]))
+    out
+}
+
+fn octal(mode: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for shift in [9u32, 6, 3, 0] {
+        let digit = mode >> shift & 7
+        if digit != 0 || !out.is_empty() || shift == 0 { out.push('0' + digit.to_u8()) }
+    }
+    out
+}
+
+/// Whether the command takes the sandbox's variable `name`.
+fn is_passed(name: [u8]) -> bool {
+    if name.is_empty() || core.json.is_digit(name[0]) { return false }
+    for d in DROPPED { if std.bytes.eq(name, d) { return false } }
+    for c in name { if c != '_' && !core.text.is_alphanumeric(c) { return false } }
+    true
+}
+
+/// The reply for a command that the host ran: its exit code, or 128 plus its signal, what it printed, and
+/// what it changed.
+pub fn finish(c: Command, output: [u8], code: u32) -> Vec<u8> needs { workspace.fs.Files } fails { Refused } {
+    let tree = walk(c.tree)?
+    let changes = record(c.base, tree)
+    let out: Vec<u8> = b"{\"status\":"
+    core.json.push_uint(mut out, code.to_u64())
+    out.push_bytes(",\"stdout\":")
+    push_text(mut out, output)
+    out.push_bytes(",\"stderr\":\"\",\"base\":")
+    out.push_bytes(c.base_text)
+    out.push_bytes(",\"changes\":")
+    changes.write(mut out)
+    out.push('}')
+    out
+}
+
+/// A folder that the walk is in, with the names that it still visits, last first.
+struct Level { path: Vec<u8>, names: Vec<Vec<u8>> }
+
+fn level(tree: [u8], move path: Vec<u8>) -> Level needs { workspace.fs.Files } fails { Refused } {
+    let names = (workspace.fs.Files.list(core.text.concat([tree, path])) catch { e => fail problem(e) })
+    names.sort_by { a, b => std.bytes.cmp(b, a) }
+    Level { path, names }
+}
+
+/// What the scratch tree holds, each folder before its entries.
+fn walk(tree: [u8]) -> Changes needs { workspace.fs.Files } fails { Refused } {
+    let found = Changes {}
+    let count: u64 = 0
+    let size: u64 = 0
+    let open: Vec<Level> = [level(tree, [])?]
+    while !open.is_empty() {
+        let top = open.len() - 1
+        let .Ok(name) = try open[top].names.pop() else {
+            open.truncate(top)
+            continue
+        }
+        count += 1
+        if count > MAX_ENTRIES { fail refused("sh.command: the command left more than 4096 paths") }
+        let path = core.text.concat([open[top].path, "/", name])
+        let full = core.text.concat([tree, path])
+        let stat = (workspace.fs.Files.stat(full, false) catch { e => fail problem(e) })
+        match stat.kind {
+            .Directory => {
+                found.directories.push(path.clone())
+                if open.len() > MAX_DEPTH { fail refused("sh.command: the command left a tree too deep") }
+                open.push(level(tree, path)?)
+            },
+            .File => {
+                if stat.size > MAX_TREE_BYTES - size { fail refused("sh.command: the command left more than 16 MiB of files") }
+                let bytes = read_file(full, stat.size)?
+                size += bytes.len()
+                let data: Vec<u8> = []
+                core.text.push_base64(mut data, bytes)
+                found.files.push(File { path, data })
+            },
+            .Link => {
+                let target = (workspace.fs.Files.read_link(full) catch { e => fail problem(e) })
+                found.links.push(Link { path, target })
+            },
+            .Other => {},
+        }
+    }
+    found
+}
+
+fn read_file(path: [u8], size: u64) -> Vec<u8> needs { workspace.fs.Files } fails { Refused } {
+    let bytes: Vec<u8> = std.Vec.zeroed_u8(size)
+    let len: u64 = 0
+    while len < size {
+        let n = (workspace.fs.Files.read(path, len, mut bytes[len..]) catch { e => fail problem(e) })
+        if n == 0 { break }
+        len += n
+    }
+    bytes.truncate(len)
+    bytes
+}

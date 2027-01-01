@@ -17,6 +17,7 @@ Package {
         Dep { name: "schema" },
         Dep { name: "tree" },
         Dep { name: "voice" },
+        Dep { name: "workspace" },
     ]
     ffi: Ffi {
         symbols: ["zeptos_blood_*"]

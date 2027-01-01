@@ -1,0 +1,204 @@
+// Write and Edit: what the model must have read first, the text an Edit finds, and where a write lands.
+namespace workspace
+
+const CURRENT_NOTE: str = " (file state is current in your context \u{2014} no need to Read it back)"
+const STALE_NOTE: str = " (note: the file had been modified on disk since you last read it \u{2014} the edit applied cleanly, but the file contains other changes not in your context. Read it before edits that depend on surrounding content.)"
+const MODIFIED: str = "File has been modified since read, either by the user or by a linter. Read it again before attempting to write it."
+const NOT_READ: str = "File has not been read yet. Read it first before writing to it."
+
+fn Workspace.write(mut w: Workspace, p: Input) -> Reply needs { fs.Files } fails { Failed } {
+    let (.Some(content), .Some(file_path)) = (p.text("content"), p.text("file_path")) else {
+        fail failed(["workspace input must be an object"])
+    }
+    let refused = w.link(file_path)?
+    if refused is .Some(text) {
+        let end = w.resolve(file_path)?
+        if kind_of(end) is .None { return refusal(text.clone()) }
+    }
+    let path = w.write_target(file_path)?
+    let existed = kind_of(path) is .Some(_)
+    if existed {
+        match w.known_of(path) {
+            .Some(k) => {
+                if k.seen is .Truncated { fail failed([NOT_READ]) }
+                if is_newer(path, k) {
+                    let now = digest_file(path)?
+                    if !k.seen.holds(now) { fail failed([MODIFIED]) }
+                }
+            },
+            .None => if w.resumed { fail failed([NOT_READ]) },
+        }
+    }
+    if refused is .Some(text) { return refusal(text.clone()) }
+    write_file(path, content)?
+    w.see(path, .Current(digest(content)))
+    if existed {
+        Reply { text: core.text.concat(["The file ", file_path, " has been updated successfully.", CURRENT_NOTE]) }
+    } else {
+        Reply { text: core.text.concat(["File created successfully at: ", file_path, CURRENT_NOTE]) }
+    }
+}
+
+/// Whether the disk's file is newer than the one that `k` knows.
+fn is_newer(path: [u8], k: Known) -> bool needs { fs.Files } {
+    match stat_of(path) { .Some(s) => s.modified > k.modified, .None => false }
+}
+
+/// What the model knew of a file that it edited.
+@derive(Copy, Eq)
+enum Before {
+    Current
+    Unread
+    Stale
+}
+
+fn edited(file_path: [u8], all: bool, before: Before) -> Reply {
+    let note = match before { .Current => CURRENT_NOTE, .Unread => "", .Stale => STALE_NOTE }
+    let done = if all { " has been updated. All occurrences were successfully replaced." } else { " has been updated successfully." }
+    Reply { text: core.text.concat(["The file ", file_path, done, note]) }
+}
+
+fn Workspace.edit(mut w: Workspace, p: Input) -> Reply needs { fs.Files } fails { Failed } {
+    let (.Some(file_path), .Some(old), .Some(new)) = (p.text("file_path"), p.text("old_string"), p.text("new_string")) else {
+        fail failed(["workspace input must be an object"])
+    }
+    let c = Change { old, new, all: p.flag("replace_all") }
+    let target = w.resolve(file_path)?
+    let found = real_of(target)
+    if found is .Missing {
+        if !old.is_empty() { fail Failed { text: w.missing(target) } }
+        if w.link(file_path)? is .Some(text) { return refusal(text.clone()) }
+        let path = w.write_target(file_path)?
+        write_file(path, new)?
+        w.see(path, .Current(digest(new)))
+        return edited(file_path, c.all, .Current)
+    }
+    if found is .At(real) && kind_of(real) == .Some(fs.Kind.Directory) {
+        fail failed(["Error calling tool (Edit): EISDIR: illegal operation on a directory, read"])
+    }
+    let existing = w.file(file_path)?
+    let content = read_all(existing)?
+    let now = digest(content)
+    let known = w.known_of(existing)
+    let stale = known is .Some(k) && is_newer(existing, k) && !k.seen.holds(now)
+    // An edit applies to the text with each `\r\n` read as `\n`, as Read shows it. Every line ending is
+    // written back as `\r\n` when those were the most.
+    let crlf = is_crlf_most(content)
+    let lf = to_lf(content)
+    let applied = match lf { .Some(t) => try c.apply(t), .None => try c.apply(content) }
+    if applied is .Err(_) && stale && old != new && !old.is_empty() { fail failed([MODIFIED]) }
+    let updated = applied?
+    if crlf { updated = to_crlf(updated) }
+    let before: Before = if stale { .Stale } else if known is .Some(k) && k.seen is .Current(d) && d == now { .Current } else { .Unread }
+    if w.link(file_path)? is .Some(text) { return refusal(text.clone()) }
+    let path = w.write_target(file_path)?
+    if read_all(path)? != content { fail failed(["file changed during edit"]) }
+    write_file(path, updated)?
+    let after = digest(updated)
+    w.see(path, if known is .Some(k) && k.seen is .Truncated { .Truncated } else if before == .Current { .Current(after) } else { .Whole(after) })
+    edited(file_path, c.all, before)
+}
+
+fn read_all(path: [u8]) -> Vec<u8> needs { fs.Files } fails { Failed } {
+    let bytes = read_bytes(path)?
+    if !std.bytes.is_valid_utf8(bytes) { fail failed(["read: stream did not contain valid UTF-8"]) }
+    bytes
+}
+
+/// A whole file. Each read asks for more than the last, so a large file takes few of them.
+fn read_bytes(path: [u8]) -> Vec<u8> needs { fs.Files } fails { Failed } {
+    let bytes: Vec<u8> = []
+    let room: u64 = 0
+    while true {
+        let least = bytes.len() + READ_CHUNK
+        if room < least { room = least + least / 2 + 64 }
+        let len = bytes.len()
+        bytes.resize_u8(room, 0)
+        let n = read_at(path, len, mut bytes[len..])?
+        bytes.truncate(len + n)
+        if n == 0 { break }
+    }
+    bytes
+}
+
+/// Replaces a file at once, with the permissions it had.
+fn write_file(path: [u8], content: [u8]) needs { fs.Files } fails { Failed } {
+    if paths.parent(path) is .None { fail failed(["file has no parent"]) }
+    if paths.file_name(path) is .None { fail failed(["file has no name"]) }
+    fs.Files.write_atomic(path, content) catch {
+        fs.Problem.NotFound => fail failed(["create temp file: ", fs.Problem.NotFound.text()]),
+        fs.Problem.Other(text) => fail Failed { text: text.clone() },
+    }
+}
+
+/// The path that a write to `text` lands on. It makes the folders above it.
+fn Workspace.write_target(w: Workspace, text: [u8]) -> Vec<u8> needs { fs.Files } fails { Failed } {
+    let path = w.resolve(text)?
+    for _ in 0..MAX_LINK_HOPS {
+        match real_of(path) {
+            .At(real) => {
+                match kind_of(real) {
+                    .Some(.File) => { return real.clone() },
+                    .Some(.Directory) => fail failed([
+                        text, " is a directory, not a file. To create a file inside it, include the file name in file_path."
+                    ]),
+                    _ => fail failed([
+                        text, " exists but is not a regular file (a device, FIFO or socket). Write only creates or overwrites regular files."
+                    ]),
+                }
+            },
+            .Refused(why) => fail failed(["path: ", why]),
+            .Missing => {},
+        }
+        let is_link = match try fs.Files.stat(path, false) {
+            .Ok(s) => s.kind == .Link,
+            .Err(.NotFound) => false,
+            .Err(.Other(why)) => fail failed(["check target: ", why]),
+        }
+        if is_link {
+            let target = (fs.Files.read_link(path) catch { e => fail failed(["read link: ", e.text()]) })
+            let folder = paths.parent(path) ?? ""
+            path = paths.join(folder, target)
+            continue
+        }
+        let .Some(folder) = paths.parent(path) else { fail failed(["file has no parent"]) }
+        fs.Files.make_path(folder) catch { e => fail failed(["create directory: ", e.text()]) }
+        let real = match real_of(folder) {
+            .At(real) => real.clone(),
+            .Missing => fail failed(["parent: ", fs.Problem.NotFound.text()]),
+            .Refused(why) => fail failed(["parent: ", why]),
+        }
+        let .Some(name) = paths.file_name(path) else { fail failed(["file has no name"]) }
+        return paths.join(real, name)
+    }
+    fail failed(["path: ", fs.LINK_LOOP])
+}
+
+/// The refusal of a file path that is a symbolic link.
+fn Workspace.link(w: Workspace, text: [u8]) -> Option<Vec<u8>> needs { fs.Files } fails { Failed } {
+    let whole = w.resolve(text)?
+    let path = paths.normalize(whole)
+    let is_link = match try fs.Files.stat(path, false) { .Ok(s) => s.kind == .Link, .Err(_) => false }
+    if !is_link { return .None }
+    let end = landing(path)?
+    .Some(core.text.concat([
+        "Refusing to write ", path, ": it is a symbolic link. Write to the link's target path instead: ", end, "."
+    ]))
+}
+
+/// Where a chain of links ends, even when nothing stands there.
+fn landing(link: [u8]) -> Option<Vec<u8>> needs { fs.Files } {
+    let path = link.to_vec()
+    for _ in 0..MAX_LINK_HOPS {
+        match real_of(path) {
+            .At(real) => { return .Some(real.clone()) },
+            .Refused(_) => { return .None },
+            .Missing => {},
+        }
+        let .Ok(target) = try fs.Files.read_link(path) else { return .Some(paths.normalize(path)) }
+        let folder = paths.parent(path)?
+        let .At(real) = real_of(folder) else { return .None }
+        path = paths.join(real, target)
+    }
+    .None
+}

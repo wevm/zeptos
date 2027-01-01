@@ -1,0 +1,92 @@
+// Paths as text, without the disk: Rust's `Path` operations, and `..` resolved by name. Ported from
+// src/workspace/paths.zig and the path functions of src/workspace/workspace.zig at 1ae7751b.
+namespace workspace.paths
+
+/// `text` when it is absolute, or else `text` below `base`.
+pub fn join(base: [u8], text: [u8]) -> Vec<u8> {
+    if std.bytes.starts_with(text, "/") { return text.to_vec() }
+    if base.is_empty() || std.bytes.ends_with(base, "/") { return core.text.concat([base, text]) }
+    core.text.concat([base, "/", text])
+}
+
+/// `path` resolved against the absolute `base`, with `.` dropped and `..` taking a name away.
+pub fn resolve(base: [u8], path: [u8]) -> Vec<u8> {
+    let whole = join(base, path)
+    normalize(whole)
+}
+
+/// The absolute `path` with `.` dropped and `..` taking a name away. It stops at the root.
+pub fn normalize(path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < path.len() {
+        let end = std.bytes.find_byte(path, at, path.len(), '/')
+        let name: [u8] = path[at..end]
+        if name == b".." {
+            out.truncate(std.bytes.rfind_byte(out, '/') ?? 0)
+        } else if !name.is_empty() && name != b"." {
+            out.push('/')
+            out.push_bytes(name)
+        }
+        at = end + 1
+    }
+    if out.is_empty() { out.push('/') }
+    out
+}
+
+fn trim_slashes(path: [u8]) -> [u8] from { path } {
+    let end = path.len()
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    path[..end]
+}
+
+/// The folder of `path`, empty for a bare name, or none for the root.
+pub fn parent(path: [u8]) -> Option<[u8]> from { path } {
+    let p = trim_slashes(path)
+    if p.is_empty() || p == b"/" { return .None }
+    match std.bytes.rfind_byte(p, '/') {
+        .None => .Some(p[..0]),
+        .Some(0) => .Some(p[..1]),
+        .Some(slash) => .Some(trim_slashes(p[..slash])),
+    }
+}
+
+/// The last name of `path`, or none for the root and for `..`.
+pub fn file_name(path: [u8]) -> Option<[u8]> from { path } {
+    let p = trim_slashes(path)
+    if p.is_empty() || p == b"/" { return .None }
+    let name: [u8] = match std.bytes.rfind_byte(p, '/') { .Some(slash) => p[slash + 1..], .None => p }
+    if name == b".." { .None } else { .Some(name) }
+}
+
+/// The text after the last dot of a file name that does not start with it.
+pub fn extension(name: [u8]) -> Option<[u8]> from { name } {
+    match std.bytes.rfind_byte(name, '.') {
+        .None | .Some(0) => .None,
+        .Some(dot) => .Some(name[dot + 1..]),
+    }
+}
+
+/// A file name without its extension.
+pub fn stem(name: [u8]) -> [u8] from { name } {
+    match std.bytes.rfind_byte(name, '.') {
+        .None | .Some(0) => name,
+        .Some(dot) => name[..dot],
+    }
+}
+
+/// Whether `path` is `prefix` or lies below it, by whole names.
+pub fn is_below(path: [u8], prefix: [u8]) -> bool {
+    let b = trim_slashes(prefix)
+    if b == b"/" { return std.bytes.starts_with(path, "/") }
+    std.bytes.starts_with(path, b) && (path.len() == b.len() || path[b.len()] == '/')
+}
+
+/// `path` relative to `prefix`, or none when it lies elsewhere.
+pub fn strip_prefix(path: [u8], prefix: [u8]) -> Option<[u8]> from { path } {
+    if !is_below(path, prefix) { return .None }
+    let b = trim_slashes(prefix)
+    let at = if b == b"/" { 1 } else { b.len() }
+    while at < path.len() && path[at] == '/' { at += 1 }
+    .Some(path[at..])
+}

@@ -1,0 +1,99 @@
+// Bash and TaskStop without a process. The expected texts come from src/workspace/memory_test.zig and
+// the tests of src/workspace/tasks.zig.
+namespace workspace
+
+fn facts(random: [u8; 8], background: bool) -> Facts { Facts { call_id: b"toolu_1", temp_dir: b"/tmp/", session: b"s1", random, background } }
+
+/// The plan of a call, or one whose script says why there is none.
+fn plan_of(mut w: Workspace, input: str, f: Facts) -> Plan needs { fs.Files } {
+    let none = Plan { id: tasks.id_of(f.random), script: [], cwd: [], timeout_ms: 0, requested_ms: 0, kill_on_timeout: true }
+    match w.prepare_bash(input, f) { .Run(p) => p, .Reply(r) => Plan { script: r.text, ..none }, .Retry => none }
+}
+
+fn exited(stdout: [u8], code: i32) -> Ran { Ran { stdout, stderr: b"", status: .Exited(code) } }
+
+test "a plan wraps its command, and the next starts where it ended" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    fs.folder(disk, "/w/sub")
+    let w = Workspace.new(b"/w")
+    provide { fs.Files = fs.Memory(disk) } {
+        // Each character of an id is a random byte mod 36: 100 % 36 = 28 and 200 % 36 = 20.
+        let p = plan_of(mut w, "{\"command\":\"echo it's\",\"timeout\":1000}", facts([0, 1, 35, 36, 37, 255, 100, 200], false))
+        assert p.output == b"/tmp/zeptos/s1/tasks/b01z013sk.output"
+        assert std.bytes.eq(p.script, "eval 'echo it'\\''s' < /dev/null 2>&1 && pwd -P >| '/tmp/zeptos-s1-b01z013sk-cwd'")
+        assert p.cwd == b"/w" && p.timeout_ms == 1000
+        assert w.prepare_bash("{\"command\":\"pwd\"}", facts([0, 1, 35, 36, 37, 255, 100, 200], false)) is .Retry
+        assert w.finish_bash(p, .Ran(Ran { cwd: .Some(b"/w/sub\n"), ..exited(b"it's\n", 0) })).text == b"it's"
+        let next = plan_of(mut w, "{\"command\":\"pwd\"}", facts([2; 8], false))
+        assert next.cwd == b"/w/sub"
+        fs.put(disk, next.output, "so far\n")
+        let timed = w.finish_bash(next, .Ran(Ran { stdout: b"", stderr: b"", status: .Signal(9), timed_out: true }))
+        assert timed.text == b"Exit code 143\nCommand timed out after 2m 0s\nso far"
+        let away = w.finish_bash(next, .Ran(Ran { cwd: .Some(b"/x"), stderr: b"e", ..exited(b"", 0) }))
+        assert away.text == b"e\nShell cwd was reset to /w"
+    }
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "a cut command keeps its task file only when the file exists" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    let w = Workspace.new(b"/w")
+    provide { fs.Files = fs.Memory(disk) } {
+        let p = plan_of(mut w, "{\"command\":\"seq 1 20000\"}", facts([1; 8], false))
+        let cut = Ran { stdout_cut: true, ..exited(b"one\ntwo\n", 0) }
+        fs.put(disk, p.output, "x".repeat(1536))
+        let kept = w.finish_bash(p, .Ran(cut))
+        assert std.bytes.eq(kept.text, "<persisted-output>\nOutput too large (1.5KB). Full output saved to: /tmp/zeptos/s1/tasks/b11111111.output\n\nPreview (first 2KB):\none\ntwo\n</persisted-output>")
+        assert kept.keep_output && !kept.is_error
+        let bad = w.finish_bash(p, .Ran(Ran { stdout_cut: true, ..exited(b"one\ntwo\n", 2) }))
+        assert bad.text == b"Exit code 2\none\ntwo" && bad.keep_output && bad.is_error
+        std.sync.Shared.with_mutex(disk) { mut d => d.remove(p.output) }
+        let lost = w.finish_bash(p, .Ran(cut))
+        assert std.bytes.eq(lost.text, "one\ntwo\n[stdout cut after its first 8 bytes: $CUT_REST]") && !lost.keep_output
+    }
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "a background task reports its end once, and TaskStop names it" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    let w = Workspace.new(b"/w")
+    provide { fs.Files = fs.Memory(disk) } {
+        let p = plan_of(mut w, "{\"command\":\"make & co\",\"run_in_background\":true,\"timeout\":8000000}", facts([1; 8], true))
+        fs.put(disk, p.output, "Overwrite? \x1b[1m")
+        let started = w.finish_bash(p, .Started)
+        assert std.bytes.eq(started.text, "Command running in background with ID: b11111111. Output is being written to: /tmp/zeptos/s1/tasks/b11111111.output. You will be notified when it completes. To check interim output, use Read on that file path. The call asked for a timeout of 8000000 ms, more than the maximum of 7200000 ms, so the command had the maximum.")
+        let stall = w.stall_notice("b11111111") ?? b""
+        assert std.bytes.starts_with(stall, "<task-notification>\n<task-id>b11111111</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/zeptos/s1/tasks/b11111111.output</output-file>\n<summary>Background command \"make &amp; co\" appears to be waiting for interactive input</summary>\n</task-notification>\nLast output:\nOverwrite?\n\nThe command")
+        assert w.prepare_stop("{\"task_id\":\"b11111111\"}") is .Task(id) && id == b"b11111111"
+        assert w.finish_stop("b11111111", .Stopped) is .Some(r) && std.bytes.eq(r.text, "{\"message\":\"Successfully stopped task: b11111111 (make & co)\",\"task_id\":\"b11111111\",\"task_type\":\"local_bash\",\"command\":\"make & co\"}")
+        let line = w.end_task("b11111111", .Exited(137)) ?? b""
+        assert line == b"\n[exited with code 137]\n"
+        fs.put(disk, p.output, "done\n[exited with code 137]\n")
+        let notice = w.task_notice("b11111111") ?? b""
+        assert std.bytes.find(notice, 0, notice.len(), "failed with exit code 137, a shell's status for a command that SIGKILL ended</summary>\n</task-notification>\nThe kernel also sends") < notice.len()
+        assert std.bytes.ends_with(notice, "is a guess.\nOutput:\ndone")
+        assert w.task_notice("b11111111") is .None
+        assert w.prepare_stop("{\"task_id\":\"b11111111\"}") is .Reply(r) && r.text == b"Task b11111111 is not running (status: failed)"
+    }
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "a long sleep in a cell is blocked, whatever follows it" {
+    for c in [
+        ("sleep 25", "standalone sleep 25"), (" sleep 030.50 ; echo a", "sleep 30.5 followed by: echo a"), ("sleep 100 && x", "sleep 100 followed by: x")
+        ("sleep 24.9", ""), ("sleep 30 &", ""), ("sleep 30s", ""), ("sleeper 30", ""), ("sleep", ""), ("sleep 1 30", "")
+    ] { assert std.bytes.eq(leading_sleep(c.0) ?? b"", c.1) }
+}
+
+test "the environment drops secrets and sets the terminal" {
+    let env = environment(b"PATH=/bin\x00MY_SECRET_TOKEN=x\x00TERM=xterm\x00api_key=y\x00FLAG\x00\x00PATH=/b")
+    assert env == b"PATH=/b\x00TERM=dumb\x00FLAG=\x00NO_COLOR=1\x00LANG=C.UTF-8\x00LC_CTYPE=C.UTF-8\x00LC_ALL=C.UTF-8\x00COLORTERM=\x00PAGER=cat\x00GIT_PAGER=cat\x00GH_PAGER=cat\x00CODEX_CI=1\x00SHELL=/bin/bash\x00"
+}
+
+test "an error keeps its two ends" {
+    let text = "a\u{1F600}".repeat(4000)
+    let cut = cut_error(std.bytes.of_str(text))
+    let half = "a\u{1F600}".repeat(1666)
+    // 12,000 units: the head takes 4,999 since the next emoji needs two, and the tail 5,000.
+    assert std.bytes.eq(cut, "${half}a\n\n... [2001 characters truncated] ...\n\n\u{1F600}$half")
+}

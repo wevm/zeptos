@@ -1,0 +1,50 @@
+[
+  {
+    "name": "mtime-tie",
+    "file": "blood/workspace/edit.blood",
+    "find": ".Some(s) => s.modified > k.modified",
+    "replace": ".Some(s) => s.modified >= k.modified"
+  },
+  {
+    "name": "patch-end-of-file",
+    "file": "blood/workspace/apply_patch/lines.blood",
+    "find": "if at_end { std.num.max(last, start) }",
+    "replace": "if at_end { last }"
+  },
+  {
+    "name": "patch-moved-name",
+    "file": "blood/workspace/apply_patch/apply_patch.blood",
+    "find": "modified.push(to[..])",
+    "replace": "modified.push(path)"
+  },
+  {
+    "name": "full-task-table",
+    "file": "blood/workspace/tasks/tasks.blood",
+    "find": "{ task => task.reported }",
+    "replace": "{ task => task.end is .Some(_) }"
+  },
+  {
+    "name": "short-task-file",
+    "file": "blood/workspace/tasks/notice.blood",
+    "find": "if cut && newline < text.len()",
+    "replace": "if newline < text.len()"
+  },
+  {
+    "name": "replaced-folder",
+    "file": "blood/workspace/delegate/record.blood",
+    "find": ".None => kind != .Folder }",
+    "replace": ".None => true }"
+  },
+  {
+    "name": "blank-rules",
+    "file": "blood/workspace/rules/claude.blood",
+    "find": "held = !body.is_empty()",
+    "replace": "held = true"
+  },
+  {
+    "name": "freed-plan",
+    "file": "blood/capi/workspace.blood",
+    "find": "{ mut o => o.tools.release(plan) }",
+    "replace": "{ mut o => if plan.background { o.tools.release(plan) } }"
+  }
+]

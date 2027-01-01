@@ -1,0 +1,9 @@
+/// The tools that work on files and commands, over a filesystem that the host serves: Read, Write,
+/// Edit, Bash and TaskStop of the Claude harness, the codex harness's catalog, the user's rules and
+/// skills, and the commands a brain sends to its hand.
+Package {
+    name: "workspace"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

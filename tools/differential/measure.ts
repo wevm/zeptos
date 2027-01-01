@@ -23,7 +23,7 @@ for (const [side, file] of Object.entries({ blood, zig })) {
   const time = (times: number) => {
     const call = Harness.call('body', { ...input, times })
     const start = performance.now()
-    const result = module.run(call)
+    const result = module.run(call).shown
     if (result === 'trap' || result === 'none') throw new Error(`${side} answered ${result}`)
     return [performance.now() - start, result.length] as const
   }

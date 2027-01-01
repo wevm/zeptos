@@ -1,8 +1,10 @@
 /**
  * Calls the exports of one Wasm module as a JavaScript host does: it copies each text in, reads the
- * result's text and fields, and frees both.
+ * result's text and fields, and frees both. A suite may keep a result for later calls, and serve the
+ * module's imports from files in memory.
  * @module
  */
+import * as Files from './Files.ts'
 import type * as Random from './Random.ts'
 
 /** An object that an earlier call returned, by the name its call gave it. */
@@ -16,8 +18,12 @@ export type Value = Address | Handle | Uint8Array | bigint | number
 
 /** One call of an export, whose name lacks the module's prefix. */
 export type Call = {
+  /** Changes the files before the call, as another program would. */
+  act?: ((files: Files.Files) => void) | undefined
   /** What the host's imports return during this call, 1 by default. */
   answer?: number | undefined
+  /** Keeps the result under this name as an object, and does not free it. */
+  keep?: string | undefined
   /** The export, such as `read` for `zm_read`. */
   name: string
   /** What the export returns: an object to keep, a number, a result to read and free, or nothing. */
@@ -51,6 +57,8 @@ export type Suite = {
   extra?: string | undefined
   /** The number fields of a result, such as `kind` for `zi_result_kind`. */
   fields: readonly string[]
+  /** Serves the module's imports from files in memory, and compares them after each call. */
+  files?: boolean | undefined
   /**
    * The functions of the host that the module imports from `env`. Each takes an object and a node, or an
    * object, a pointer and a length when it takes a text.
@@ -58,6 +66,11 @@ export type Suite = {
   imports?: readonly { name: string; takes: 'node' | 'text' }[] | undefined
   /** The prefix of the module's exports, such as `zm`. */
   prefix: string
+  /**
+   * The texts of a result, such as `cwd` for `zw_result_cwd_ptr` and `zw_result_cwd_len`, or with a
+   * length for one that has no `_len`. Without them a result has one, `_result_ptr` and `_result_len`.
+   */
+  texts?: readonly (readonly [string, number?])[] | undefined
 }
 
 type Exports = Record<string, (...values: (bigint | number)[]) => number | bigint | undefined> & {
@@ -80,6 +93,7 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
   let objects = new Map<string, number>()
   let told: Told[] = []
   let answer = 1
+  const files = suite.files ? Files.create() : undefined
   const env = Object.fromEntries(
     (suite.imports ?? []).map((host) => [
       host.name,
@@ -91,7 +105,7 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
       },
     ]),
   )
-  const start = () => new WebAssembly.Instance(module, { env }).exports as unknown as Exports
+  const start = () => new WebAssembly.Instance(module, files?.imports(() => exports.memory) ?? { env }).exports as unknown as Exports
   let exports = start()
 
   const make = (name: string, ...values: (bigint | number)[]) => {
@@ -109,54 +123,69 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
     ...result,
   })
 
+  /** A text of a result, or none for a null pointer to a text of a fixed `size`. */
+  const part = (name: string, result: bigint | number, size?: number) => {
+    const at = Number(make(`${name}_ptr`, result)) >>> 0
+    if (size !== undefined && at === 0) return undefined
+    const len = size ?? Number(make(`${name}_len`, result))
+    return len > 0 ? new Uint8Array(exports.memory.buffer).slice(at, at + len) : new Uint8Array()
+  }
+
+  const run = (call: Call): Answer => {
+    const held: [number, number][] = []
+    const values = call.values.flatMap((value) => {
+      if (typeof value === 'object' && 'handle' in value) return [objects.get(value.handle) ?? 0]
+      if (typeof value !== 'object') return [value]
+      const bytes = value instanceof Uint8Array ? value : value.bytes
+      if (!bytes) return [0]
+      const at = Number(make('allocate', bytes.length)) >>> 0
+      // Zig allocates nothing for an empty text, and its address lies outside the memory.
+      if (bytes.length > 0) new Uint8Array(exports.memory.buffer).set(bytes, at)
+      held.push([at, bytes.length])
+      return bytes === value ? [at, bytes.length] : [at]
+    })
+    told = []
+    answer = call.answer ?? 1
+    try {
+      const returned = make(call.name, ...values)
+      for (const [at, len] of held) make('free', at, len)
+      if (typeof call.returns === 'object') {
+        objects.set(call.returns.handle, Number(returned))
+        return answered(returned ? 'an object' : 'none', { number: returned ? 1 : 0 })
+      }
+      if (call.returns === 'nothing') return answered('')
+      if (call.returns === 'number') return answered(`${returned}`, { number: returned ?? 0 })
+      if (call.keep !== undefined) objects.set(call.keep, Number(returned ?? 0))
+      if (returned === 0 || returned === undefined) return answered('none')
+
+      const text = suite.texts ? undefined : part('result', returned)
+      const fields = Object.fromEntries(
+        suite.fields.map((field) => [field, make(`result_${field}`, returned) ?? 0]),
+      )
+      const shown = suite.fields.map((field) => `${field}=${fields[field]}`)
+      for (const [name, size] of suite.texts ?? []) {
+        const found = part(`result_${name}`, returned, size)
+        shown.push(found ? decode(found) : 'none')
+      }
+      if (suite.extra && make(`result_${suite.extra}`, returned))
+        shown.push(`${suite.extra}=${decode(part(`result_${suite.extra}`, returned) ?? new Uint8Array())}`)
+      if (call.keep === undefined) make('result_free', returned)
+      return answered([...shown, ...(text ? [decode(text)] : [])].join(' '), { fields, text })
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error
+      exports = start()
+      objects = new Map()
+      told = []
+      return answered('trap')
+    }
+  }
+
   return {
     run(call) {
-      const held: [number, number][] = []
-      const values = call.values.flatMap((value) => {
-        if (typeof value === 'object' && 'handle' in value) return [objects.get(value.handle) ?? 0]
-        if (typeof value !== 'object') return [value]
-        const bytes = value instanceof Uint8Array ? value : value.bytes
-        if (!bytes) return [0]
-        const at = Number(make('allocate', bytes.length)) >>> 0
-        // Zig allocates nothing for an empty text, and its address lies outside the memory.
-        if (bytes.length > 0) new Uint8Array(exports.memory.buffer).set(bytes, at)
-        held.push([at, bytes.length])
-        return bytes === value ? [at, bytes.length] : [at]
-      })
-      told = []
-      answer = call.answer ?? 1
-      try {
-        const returned = make(call.name, ...values)
-        for (const [at, len] of held) make('free', at, len)
-        if (typeof call.returns === 'object') {
-          objects.set(call.returns.handle, Number(returned))
-          return answered(returned ? 'an object' : 'none', { number: returned ? 1 : 0 })
-        }
-        if (call.returns === 'nothing') return answered('')
-        if (call.returns === 'number') return answered(`${returned}`, { number: returned ?? 0 })
-        if (returned === 0 || returned === undefined) return answered('none')
-
-        const at = Number(make('result_ptr', returned)) >>> 0
-        const len = Number(make('result_len', returned))
-        const text = len > 0 ? new Uint8Array(exports.memory.buffer).slice(at, at + len) : new Uint8Array()
-        const fields = Object.fromEntries(
-          suite.fields.map((field) => [field, make(`result_${field}`, returned) ?? 0]),
-        )
-        const shown = suite.fields.map((field) => `${field}=${fields[field]}`)
-        if (suite.extra && make(`result_${suite.extra}`, returned)) {
-          const from = Number(make(`result_${suite.extra}_ptr`, returned)) >>> 0
-          const size = Number(make(`result_${suite.extra}_len`, returned))
-          shown.push(`${suite.extra}=${decode(new Uint8Array(exports.memory.buffer).slice(from, from + size))}`)
-        }
-        make('result_free', returned)
-        return answered([...shown, decode(text)].join(' '), { fields, text })
-      } catch (error) {
-        if (!(error instanceof WebAssembly.RuntimeError)) throw error
-        exports = start()
-        objects = new Map()
-        told = []
-        return answered('trap')
-      }
+      if (!files) return run(call)
+      call.act?.(files)
+      const answer = run(call)
+      return { ...answer, shown: `${answer.shown}\n${files.take()}` }
     },
   }
 }
