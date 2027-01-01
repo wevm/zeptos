@@ -1,0 +1,200 @@
+// The `gemini` harness: zeptos's own prompt and one shell tool, as a stateless Gemini Interactions
+// request. Ports src/core/harness/gemini.zig at 1ae7751b.
+//
+// The texts are zeptos's own (src/core/harness/gemini/README.md). The request follows
+// https://ai.google.dev/gemini-api/docs/function-calling, "Stateless function calling":
+// - `store` is false and `input` holds the whole history.
+// - Functions have no `strict`, which the API does not know and refuses.
+// - `thinking_level` and `max_output_tokens` go out only when the host sets them.
+// - Thoughts and signatures go back only to the provider and model that wrote them
+//   (specs/014-providers, V2).
+// - A summary call sends `tool_choice` none, so its reply is text.
+namespace core.harness.gemini
+
+pub struct Options {
+    pub model: [u8]
+    /// The tag of the provider and model that the request goes to, 16 bytes.
+    pub reader: [u8]
+    pub env: core.harness.codex.shared.Environment
+    /// The host asks before each call that changes something.
+    pub ask: bool = false
+    /// Tools the host defines, as comma-joined Interactions functions, which go after the catalog.
+    pub host_tools: [u8] = ""
+    /// The rules of the user and the repository, and the list of their skills, or empty. They end the
+    /// system instruction.
+    pub instructions: [u8] = ""
+    pub skills: [u8] = ""
+    /// The host's system prompt in place of zeptos's, or empty.
+    pub system: [u8] = ""
+    /// `exec_command` and the lines about it and the machine. Off for a host without a workspace.
+    pub tools: bool = true
+    /// The agent tree tools, when the session may have children.
+    pub agents: Option<core.harness.agents.Offer> = .None
+    /// The thinking level that the host set, or empty.
+    pub effort: [u8] = ""
+    /// The output limit that the host set.
+    pub max_tokens: Option<u32> = .None
+    /// The request is the summary call of a compaction.
+    pub summary: bool = false
+}
+
+/// The text of a hook or of a prompt goes between these two, escaped.
+pub const TEXT_OPEN: str = "{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\""
+pub const TEXT_CLOSE: str = "\"}]}"
+
+/// The line before a summary in the history. It holds no byte that JSON escapes.
+const SUMMARY_HEAD: str = "The earlier part of this conversation left the context. This is its handoff, written by the agent that did the work."
+
+const APPROVAL_NEVER: str = r"\n# Approval\n\n- A command runs at once with the user's own access to files and the network.\n"
+const APPROVAL_ASK: str = r"\n# Approval\n\n- The user approves each command before it runs. Do not send a refused command again.\n"
+
+fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }
+
+/// Whether `model` is one of Google's, which the native API serves.
+pub fn known_model(model: [u8]) -> bool { model.starts_with(b"gemini-") }
+
+/// The effect of the harness's tool `name`, or none for another name.
+pub fn effect(name: [u8]) -> Option<core.harness.Effect> { core.harness.generic.effect(name) }
+
+/// Appends the request line and the headers, up to the blank line. The host's base URL names the version.
+pub fn push_head(mut out: Vec<u8>) {
+    out.push_bytes("POST /interactions\ncontent-type: application/json\naccept: text/event-stream\n\n")
+}
+
+/// More than the fixed texts of a request hold, with the agent tools.
+const FIXED_BYTES: u64 = 32 * 1024
+
+/// Appends the body. The segments of `history` hold steps, comma-joined, and `last` is one more segment,
+/// such as the request for a summary, or empty. The history is copied once, into room that is reserved for
+/// the whole body.
+pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    let texts = o.system.len() + o.instructions.len() + o.skills.len()
+    out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + o.host_tools.len() + FIXED_BYTES)
+    out.push_bytes("{\"model\":")
+    core.json.push_string(mut out, o.model)
+    out.push_bytes(",\"store\":false,\"stream\":true,\"system_instruction\":\"")
+    if o.system.is_empty() { push(mut out, SYSTEM) } else { core.json.push_escaped(mut out, o.system) }
+    if o.tools {
+        out.push_bytes(if o.ask { APPROVAL_ASK } else { APPROVAL_NEVER })
+        out.push_bytes(r"\n# Environment\n\n")
+        push_line(mut out, "- Working directory: ", o.env.workdir)
+        push_line(mut out, "- Shell: ", o.env.shell)
+        push_line(mut out, "- Date: ", o.env.date)
+        push_line(mut out, "- Time zone: ", o.env.timezone)
+    }
+    if !o.instructions.is_empty() { push_line(mut out, r"\n", o.instructions) }
+    if !o.skills.is_empty() { push_line(mut out, r"\n", o.skills) }
+    out.push_bytes("\",\"input\":[")
+    let input = out.len()
+    for segment in history { push_step(mut out, input, segment, o.reader) }
+    if !last.is_empty() { push_step(mut out, input, last, o.reader) }
+    out.push(']')
+    if o.tools || !o.host_tools.is_empty() {
+        out.push_bytes(",\"tools\":[")
+        if o.tools {
+            push(mut out, TOOLS)
+            if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Loose) }
+            if !o.host_tools.is_empty() { out.push(',') }
+        }
+        out.push_bytes(o.host_tools)
+        out.push(']')
+    }
+    push_config(mut out, o)
+    out.push('}')
+}
+
+/// Appends `label`, `value` escaped, and a line break.
+fn push_line(mut out: Vec<u8>, label: [u8], value: [u8]) {
+    out.push_bytes(label)
+    core.json.push_escaped(mut out, value)
+    out.push_bytes(r"\n")
+}
+
+/// Appends a segment to the list that starts at `input`. A reply of thoughts alone leaves another reader
+/// nothing, so its comma goes too.
+fn push_step(mut out: Vec<u8>, input: u64, segment: [u8], reader: [u8]) {
+    let comma = out.len()
+    if comma > input { out.push(',') }
+    let start = out.len()
+    core.protocol.chat.push_segment(mut out, segment, .Some(reader))
+    if out.len() == start { out.truncate(comma) }
+}
+
+fn push_config(mut out: Vec<u8>, o: Options) {
+    let choice = o.summary && (o.tools || !o.host_tools.is_empty())
+    if o.effort.is_empty() && o.max_tokens.is_none() && !choice { return }
+    out.push_bytes(",\"generation_config\":{")
+    let start = out.len()
+    if o.max_tokens is .Some(limit) {
+        out.push_bytes("\"max_output_tokens\":")
+        core.json.push_uint(mut out, limit.to_u64())
+    }
+    if !o.effort.is_empty() {
+        if out.len() > start { out.push(',') }
+        out.push_bytes("\"thinking_level\":")
+        core.json.push_string(mut out, o.effort)
+    }
+    if choice {
+        if out.len() > start { out.push(',') }
+        out.push_bytes("\"tool_choice\":\"none\"")
+    }
+    out.push('}')
+}
+
+/// Appends the steps of one user prompt, comma-joined, as one segment of the history.
+pub fn push_prompt(mut out: Vec<u8>, around: core.harness.generic.Around, text: [u8], files: [core.attachments.Attachment]) {
+    if around.interrupted {
+        core.protocol.interactions.push_user_input(mut out, core.harness.hooks.INTERRUPTED)
+        out.push(',')
+    }
+    if !around.session_context.is_empty() {
+        core.harness.hooks.push_messages(mut out, around.session_context, TEXT_OPEN, TEXT_CLOSE)
+        out.push(',')
+    }
+    out.push_bytes(core.protocol.interactions.USER_HEAD)
+    core.attachments.push_interactions(mut out, files)
+    core.protocol.interactions.push_user_tail(mut out, text)
+    if !around.prompt_context.is_empty() {
+        out.push(',')
+        core.harness.hooks.push_messages(mut out, around.prompt_context, TEXT_OPEN, TEXT_CLOSE)
+    }
+}
+
+/// Appends the last step of a summary call.
+pub fn push_summary_request(mut out: Vec<u8>) {
+    out.push_bytes(TEXT_OPEN)
+    push(mut out, COMPACT)
+    out.push_bytes(TEXT_CLOSE)
+}
+
+/// Appends a notice of the host as user input, with Claude Code's preamble in its `<system-reminder>`.
+pub fn push_notice(mut out: Vec<u8>, notice: [u8]) {
+    out.push_bytes(TEXT_OPEN)
+    out.push_bytes(r"<system-reminder>\n")
+    out.push_bytes(core.harness.claude.NOTICE_PREAMBLE)
+    core.json.push_escaped(mut out, notice)
+    out.push_bytes(r"\n</system-reminder>")
+    out.push_bytes(TEXT_CLOSE)
+}
+
+/// Whether `step` is a prompt that a summary keeps: user input that is neither a notice nor an earlier
+/// summary.
+pub fn is_kept(step: [u8]) -> bool {
+    if !step.starts_with(core.protocol.interactions.USER_HEAD) { return false }
+    if !step.starts_with(TEXT_OPEN) { return true }
+    let text = step[TEXT_OPEN.len()..]
+    !text.starts_with("<system-reminder>") && !text.starts_with(SUMMARY_HEAD)
+}
+
+/// Appends the steps that replace `before`, the history that a summary covers: the newest prompts within
+/// the budget of the codex harness's own summary, then the summary `text`.
+pub fn push_summary(mut out: Vec<u8>, before: [Vec<u8>], text: [u8]) {
+    for step in core.harness.kept_items(before, 20_000, { item => is_kept(item) }) {
+        out.push_bytes(step)
+        out.push(',')
+    }
+    out.push_bytes(TEXT_OPEN)
+    out.push_bytes("$SUMMARY_HEAD\\n\\n")
+    core.json.push_escaped(mut out, text)
+    out.push_bytes(TEXT_CLOSE)
+}

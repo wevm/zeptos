@@ -1,0 +1,106 @@
+// What Codex CLI knows about a model by its id: the shape of its request, its base prompt and its
+// effort (codex/models.json).
+namespace core.harness.codex
+
+/// A model that Codex knows, or another vendor's that zeptos gives the same request.
+pub struct Known {
+    /// The id that each slug of the model sends.
+    pub name: str
+    /// The place of the base prompt in `PROMPTS`, or none for that of an unknown model.
+    prompt: Option<u8> = .None
+    /// The reasoning effort that Codex sends.
+    pub effort: str = "low"
+    /// The request asks for a summary of the reasoning.
+    summary: bool = false
+    /// A `configuration_update` with the effort follows the first prompt.
+    updates: bool = false
+    /// The Responses lite shape of OpenAI's backend. Without it, the model belongs to a vendor whose API
+    /// takes only the tools it documents: they go in `tools`, `exec` is a function, and the harness
+    /// writes its summaries itself.
+    pub lite: bool = true
+}
+
+const MODELS: [Known; 13] = [
+    Known { name: "gpt-6.3-astra", prompt: .Some(0), updates: true },
+    Known { name: "gpt-6.2-sol", prompt: .Some(1), updates: true },
+    Known { name: "gpt-6.1-sol", prompt: .Some(2), updates: true },
+    Known { name: "gpt-6.1-terra", prompt: .Some(3), updates: true },
+    Known { name: "gpt-6-luna", prompt: .Some(4), effort: "medium" },
+    Known { name: "gpt-6.2-astra", prompt: .Some(1), updates: true },
+    Known { name: "gpt-6-astra", prompt: .Some(3), updates: true },
+    Known { name: "@cf/zai-org/glm-5.3", summary: true },
+    Known { name: "kimi-k3", summary: true },
+    Known { name: "mimo-v2.6-pro", summary: true },
+    Known { name: "deepseek-flash", effort: "high", lite: false },
+    Known { name: "deepseek-v4-pro", effort: "high", lite: false },
+    Known { name: "gpt-daybreak-blue-latest", prompt: .Some(5), updates: true },
+]
+
+/// The other slugs, each with the model it names.
+const SLUGS: [(str, u8); 9] = [
+    ("sol", 1), ("terra", 3), ("luna", 4), ("astra", 5), ("glm-5.3", 7), ("glm53", 7), ("kimi", 8), ("mimo", 9),
+    ("daybreak-blue", 12),
+]
+
+/// The model of `slug`, or none for one that gets the request of an unknown model.
+pub fn known(slug: [u8]) -> Option<Known> {
+    for model in MODELS { if core.harness.same(model.name, slug) { return .Some(model.clone()) } }
+    for (name, at) in SLUGS { if core.harness.same(name, slug) { return .Some(MODELS[at.to_u64()].clone()) } }
+    .None
+}
+
+/// The effort that the harness sends when the host sets none.
+pub fn default_effort(slug: [u8]) -> str {
+    match known(slug) {
+        .Some(k) => k.effort,
+        .None => "low",
+    }
+}
+
+const HASHED: [str; 14] = [
+    "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol",
+    "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
+    "codex-auto-review",
+]
+
+/// The compaction hash that Codex declares for a model (`comp_hash` in codex-rs/models-manager/models.json
+/// at rust-v0.178.0), or none. A model reads only the blocks written under its own hash.
+pub fn comp_hash(slug: [u8]) -> Option<str> {
+    let name = match known(slug) {
+        .Some(k) => k.name,
+        .None => "",
+    }
+    let id: [u8] = if name.is_empty() { slug } else { name }
+    if id == b"gpt-5.5" { return .Some("2911") }
+    if core.harness.has(HASHED, id) { .Some("3000") } else { .None }
+}
+
+/// Where Codex CLI cuts the text of a function output as it records it: the head ends at `head`, the tail
+/// starts at `tail`, and `removed` counts what goes, in tokens or in characters. The marker between them
+/// is `…N tokens truncated…` or `…N chars truncated…`.
+@derive(Copy)
+pub struct Cut {
+    pub head: u64
+    pub tail: u64
+    pub removed: u64
+    pub chars: bool
+}
+
+/// The cut of `text` for the model `slug`, or none when it fits. Codex gives each model it declares 10,000
+/// tokens and another one 10,000 bytes, times its 20% allowance (`record_item_with_metadata` in
+/// codex-rs/core/src/context_manager/history.rs at rust-v0.174.0).
+pub fn history_cut(slug: [u8], text: [u8]) -> Option<Cut> {
+    let tokens = known(slug).is_some() || comp_hash(slug).is_some()
+    let most: u64 = if tokens { 48_000 } else { 12_000 }
+    if text.len() <= most || text.len() > std.u32.MAX.to_u64() { return .None }
+    let head = most / 2
+    while head > 0 && continues(text[head]) { head -= 1 }
+    let tail = text.len() - most / 2
+    while tail < text.len() && continues(text[tail]) { tail += 1 }
+    if tokens { return .Some(Cut { head, tail, removed: (text.len() - most + 3) / 4, chars: false }) }
+    let removed: u64 = 0
+    for b in text[head..tail] { if !continues(b) { removed += 1 } }
+    .Some(Cut { head, tail, removed, chars: true })
+}
+
+fn continues(b: u8) -> bool { b & 0xC0 == 0x80 }

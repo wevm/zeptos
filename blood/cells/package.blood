@@ -1,0 +1,8 @@
+/// Code Mode: the live cells of a turn, what an `exec` or `wait` call receives, and the results of MCP
+/// tools. The engine runs it for cells beside the brain, and a hand for the cells a brain sends it.
+Package {
+    name: "cells"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

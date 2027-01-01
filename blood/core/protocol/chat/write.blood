@@ -1,0 +1,39 @@
+// The writers of a Chat Completions request's head and messages. History arrives as message objects
+// already written.
+namespace core.protocol.chat
+
+@derive(Copy)
+pub enum Role { System, User, Assistant }
+
+/// Appends the request up to its first message. The caller appends the messages, joined with commas, then
+/// `]` and the members after them.
+pub fn push_head(mut out: Vec<u8>, model: [u8]) {
+    out.push_bytes("{\"model\":")
+    core.json.push_string(mut out, model)
+    out.push_bytes(",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[")
+}
+
+/// Appends one message whose content is a text.
+pub fn push_text_message(mut out: Vec<u8>, role: Role, text: [u8]) {
+    let name: str = match role {
+        .System => "system",
+        .User => "user",
+        .Assistant => "assistant",
+    }
+    out.push_bytes("{\"role\":\"")
+    out.push_bytes(name)
+    out.push_bytes("\",\"content\":")
+    core.json.push_string(mut out, text)
+    out.push('}')
+}
+
+/// Appends a prompt with files up to its content, which is a list of parts. The files follow as
+/// `core.attachments` writes them, each with its comma, and then `push_user_tail`. A prompt without files
+/// is a `push_text_message`.
+pub fn push_user_head(mut out: Vec<u8>) { out.push_bytes("{\"role\":\"user\",\"content\":[") }
+
+pub fn push_user_tail(mut out: Vec<u8>, text: [u8]) {
+    out.push_bytes("{\"type\":\"text\",\"text\":")
+    core.json.push_string(mut out, text)
+    out.push_bytes("}]}")
+}

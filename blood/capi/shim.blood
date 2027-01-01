@@ -5,9 +5,7 @@ extern service Shim {
     /// Copies `bytes` into the result behind `reply`, and returns 0 when no memory is left.
     fn give(reply: u64, bytes: [u8]) -> u32 = "zeptos_blood_give"
     /// Sets the number fields of the result behind `reply`.
-    fn mark(reply: u64, kind: u32, value: u32, id: u64) = "zeptos_blood_mark"
-    /// Marks the result behind `reply` as an error that the model reads.
-    fn mark_error(reply: u64) = "zeptos_blood_mark_error"
+    fn mark(reply: u64, kind: u32, value: u32, error: u32, id: u64) = "zeptos_blood_mark"
     /// Copies `bytes` into the second text of the result, as `give` does the first.
     fn give_extra(reply: u64, bytes: [u8]) -> u32 = "zeptos_blood_give_extra"
 }
@@ -16,6 +14,7 @@ extern service Shim {
 struct Reply {
     kind: u32 = 0
     value: u32 = 0
+    error: u32 = 0
     id: u64 = 0
     text: Vec<u8> = []
 }
@@ -23,7 +22,7 @@ struct Reply {
 /// Fills the result behind `reply`. Returns 0 when no memory is left.
 @inline(never)
 fn Reply.fill(r: Reply, reply: u64) -> u32 needs { Shim } {
-    Shim.mark(reply, r.kind, r.value, r.id)
+    Shim.mark(reply, r.kind, r.value, r.error, r.id)
     Shim.give(reply, r.text)
 }
 

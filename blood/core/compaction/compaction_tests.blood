@@ -1,0 +1,369 @@
+// The laws of specs/005-compaction over the shipped `step` and `pack`. The world keeps the history as one
+// letter for each message and plays the host, the model, the provider and the store: prompts, replies
+// with up to 2 calls, refused requests, summaries that do and do not shrink, steers, notices and
+// switches of the model. Every message counts one token.
+//
+// History holds `p` for a prompt, `0` to `2` for a reply with that many calls, `r` for the results of a
+// reply, `s` for a steer, `n` for a notice, and `S` or `B` at its head for a summary or a block. Only the
+// difference of `made` and `stored` matters to a rule, so the world keeps `stored` at 0.
+namespace core.compaction
+
+/// A planted bug, each after a mutation of specs/005-compaction/tla/mutations.json.
+@derive(Copy, Eq, Show)
+enum Bug {
+    None
+    StartMidBatch
+    DropKept
+    ReorderKept
+    SplitPair
+    CountEachResult
+    ReplaceBeforeSummary
+    CompactTwice
+    NoRapidCap
+    RecoverTwice
+    SkipDue
+    DropSteer
+    StuckSummarizing
+    NoFallback
+    RecoveryAsksProvider
+    SkipSwitch
+    AlwaysShrinks
+    DiscardNotFresh
+}
+
+@derive(Eq, Ord, Hash, Show)
+struct World {
+    s: State
+    hist: Vec<u8> = []
+    open: u8 = 0
+    steps: u8 = 0
+    turns: u8 = 0
+    /// The steers sent and not read, the steers sent, and the notices added.
+    pending: u8 = 0
+    steered: u8 = 0
+    noticed: u8 = 0
+    /// The model cannot read the block at the head.
+    foreign: bool = false
+    /// The recoveries of the turn.
+    recoveries: u8 = 0
+    /// A compaction ended and no reply came since.
+    settled: bool = false
+    /// The automatic compactions in a row fewer than 3 replies apart, and the replies since the last.
+    run: u8 = 0
+    gap: u8 = 3
+    broken: u8 = 0
+}
+
+@derive(Copy, Eq, Show)
+enum Act {
+    Core { event: Event }
+    Steer
+}
+
+/// The bounds of one exploration.
+@derive(Copy)
+struct Session { bug: Bug = .None, msgs: u64 = 5, limit: u64 = 3, steps: u8 = 4, turns: u8 = 2, steers: u8 = 1, notices: u8 = 1, manual: bool = false, overflow: bool = true, provider: bool = true }
+
+fn mutant(bug: Bug, mut s: State, event: Event) -> Plan {
+    let before = s
+    let boundary = event is .Boundary { .. }
+    match bug {
+        .StartMidBatch => if boundary { s.open = 0 },
+        .SplitPair => if boundary && s.anchor < s.len { s.anchor += 1 },
+        .CompactTwice => if boundary { s.fresh = false },
+        .NoRapidCap => if boundary { s.rapid = 0 },
+        .SkipDue => if boundary && s.threshold is .Some(t) { s.threshold = .Some(t + 1) },
+        .SkipSwitch => if boundary { s.foreign = false },
+        .RecoverTwice => if event == .Overflow { s.recovered = false },
+        .NoFallback => if event == .Failed { s.asking = .Local },
+        .DropSteer => if event is .Summarized(_) { s.held = 0 },
+        .StuckSummarizing => if event is .Summarized(_) { return .None },
+        .CountEachResult => if event is .Result(_) && s.open > 1 { s.len += 1 },
+        .AlwaysShrinks => if event is .Summarized(y) { return step(mut s, .Summarized(Summary { summary: 0, replaced: 1, ..y })) },
+        _ => {},
+    }
+    let plan = step(mut s, event)
+    s.threshold = before.threshold
+    if plan is .Compact { cut, mode, steers, .. } {
+        if bug == .ReplaceBeforeSummary { s.len = 1 + (s.len - cut) + steers.to_u32() }
+        if bug == .RecoveryAsksProvider && mode == .Recovery {
+            s.asking = .Provider
+            return .Compact { cut, mode, asking: .Provider, steers }
+        }
+    } else if bug == .SplitPair && boundary {
+        s.anchor = before.anchor
+    }
+    if bug == .DiscardNotFresh && plan is .Discard(_) { s.fresh = false }
+    plan
+}
+
+/// Where the current round starts: the last prompt or reply.
+fn World.round(w: World) -> u64 {
+    let i = w.hist.len()
+    while i > 0 {
+        i -= 1
+        if head(w.hist[i]) { return i }
+    }
+    std.num.min(w.hist.len(), 1)
+}
+
+fn head(c: u8) -> bool { c == 'p' || c >= '0' && c <= '2' }
+
+fn World.summarizable(w: World, cut: u64) -> bool {
+    let summary = !w.hist.is_empty() && (w.hist[0] == 'S' || w.hist[0] == 'B')
+    cut > if summary && !w.foreign { 1 } else { 0 }
+}
+
+fn World.put(mut w: World, c: u8, n: u8) { for _ in 0..n { w.hist.push(c) } }
+
+fn fits(m: Session, w: World, event: Event) -> bool {
+    let (phase, all) = (w.s.phase, w.s.made == 0)
+    let room = w.hist.len() < m.msgs
+    match event {
+        .Prompt(_) => phase == .Idle && w.turns < m.turns,
+        .Reply { calls, .. } => phase == .Call && all && w.hist.len() + 1 + calls.to_u64() <= m.msgs && (calls == 0 || w.steps + 1 < m.steps),
+        .Result(_) => phase == .Tools && w.open > 0,
+        .Appended { .. } => phase == .Tools && w.open == 0 && w.noticed < m.notices && room,
+        .Boundary { .. } => phase == .Tools && (w.open > 0 || w.hist.is_empty() || w.hist[w.hist.len() - 1] != '0' || w.pending > 0),
+        .Overflow => phase == .Call && all && (m.overflow || !room),
+        .Summarized(y) => {
+            if phase != .Compacting || !all { return false }
+            // A block and a switch commit whatever the size, so one size is enough for them.
+            let sized = w.s.asking == .Local && w.s.mode != .SwitchModel
+            if y.summary == 1 { !sized || w.s.cut > 1 } else { sized }
+        },
+        .Failed => phase == .Compacting && all,
+        .Cancelled => phase == .Compacting,
+        .Compact => m.manual && phase == .Idle && all,
+        .End => (phase == .Tools || phase == .Call) && w.open == 0,
+        .Stored => !all,
+        .Switched(_) => phase == .Idle && !w.foreign && !w.hist.is_empty() && w.hist[0] == 'B',
+    }
+}
+
+fn advance(m: Session, w: World, act: Act) -> Option<World> {
+    let n = w.clone()
+    let .Core(event) = act else {
+        // A steer sent during a call or a batch is read where one sent at the boundary is.
+        let here = w.s.phase == .Tools && w.open == 0 || w.s.phase == .Compacting && w.s.mode != .Manual
+        if !here || w.steered >= m.steers || w.pending > 0 { return .None }
+        n.steered += 1
+        n.pending = 1
+        return .Some(n)
+    }
+    if !fits(m, w, event) { return .None }
+    let plan = mutant(m.bug, mut n.s, event)
+    n.s.made -= n.s.stored
+    n.s.stored = 0
+    match event {
+        .Prompt(_) => {
+            n.put('p', 1)
+            n.turns += 1
+            n.steps = 0
+            n.recoveries = 0
+        },
+        .Reply { calls, .. } => {
+            n.put('0' + calls, 1)
+            n.open = calls
+            n.steps += 1
+            n.settled = false
+            n.gap = std.num.min(n.gap + 1, 3)
+        },
+        .Result(_) => {
+            n.open -= 1
+            if n.open == 0 { n.put('r', 1) }
+        },
+        .Appended { .. } => {
+            n.put('n', 1)
+            n.noticed += 1
+        },
+        .Switched(foreign) => { n.foreign = foreign },
+        .End => { n.pending = 0 },
+        _ => {},
+    }
+    match plan {
+        .None | .Busy | .Local => {},
+        .Call(steers) => {
+            n.put('s', steers)
+            n.pending = 0
+            // C10: a due compaction does not wait, unless C7 or C8 holds it back.
+            let held = w.settled || w.run >= 2 && w.gap < 3
+            if n.hist.len() >= m.limit && !held && w.summarizable(w.round()) { n.broken = 10 }
+            // C18: no call sends a block that its model cannot read.
+            if w.foreign { n.broken = 18 }
+        },
+        .Compact { cut, mode, asking, .. } => {
+            let at = cut.to_u64()
+            n.pending = 0
+            if w.open > 0 || !w.summarizable(at) { n.broken = 1 }
+            // C3: a manual compaction keeps nothing, and the others keep a whole round.
+            let whole = if mode == .Manual { at == w.hist.len() } else { at < w.hist.len() && head(w.hist[at]) }
+            if !whole && n.broken == 0 { n.broken = 3 }
+            if mode == .Auto && w.settled { n.broken = 7 }
+            if mode == .Recovery {
+                n.recoveries += 1
+                if n.recoveries > 1 { n.broken = 9 }
+                if asking == .Provider { n.broken = 17 }
+            }
+        },
+        .Commit { cut, steers, block } => {
+            let top: u8 = if block { 'B' } else { 'S' }
+            let want: Vec<u8> = [top]
+            want.push_bytes(w.hist[cut.to_u64()..])
+            pack(mut n.hist, cut, top)
+            if m.bug == .DropKept { n.hist.truncate(n.hist.len() - 1) }
+            if m.bug == .ReorderKept { n.hist.swap(1, n.hist.len() - 1) }
+            if n.hist != want { n.broken = 2 }
+            n.put('s', steers)
+            if steers != w.s.held { n.broken = 11 }
+            if event is .Summarized(y) && !block && w.s.mode != .SwitchModel && y.summary >= y.replaced { n.broken = 19 }
+            n.run = match w.s.mode {
+                .Auto => if w.gap < 3 { w.run + 1 } else { 1 },
+                .Recovery => 1,
+                .Manual | .SwitchModel => 0,
+            }
+            if n.run > 2 { n.broken = 8 }
+            n.gap = 0
+            n.settled = true
+            n.foreign = false
+        },
+        .Discard(steers) => {
+            n.put('s', steers)
+            if steers != w.s.held { n.broken = 11 }
+            n.settled = true
+        },
+        .Fail => {
+            // C16: only a failed local summary fails the turn.
+            if event == .Failed && w.s.asking == .Provider { n.broken = 16 }
+            n.pending = 0
+        },
+    }
+    // C4 and C20: the core counts the messages that history holds, also while a summary is asked.
+    if n.broken == 0 && n.s.len != n.hist.len() { n.broken = if n.s.phase == .Compacting { 4 } else { 20 } }
+    .Some(n)
+}
+
+impl verify.Model<World, Act> for Session {
+    fn init(m: Self, mut out: Vec<World>) {
+        out.push(World { s: State { threshold: .Some(m.limit), provider: m.provider } })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let n = w.hist.len()
+        let (cut, held) = (w.s.cut.to_u64(), w.s.held.to_u64())
+        let tokens = 1 + (n - std.num.min(cut, n)) + held
+        let events: Vec<Event> = [
+            .Prompt(1)
+            .Result(if w.open == 1 { 1 } else { 0 })
+            .Appended { messages: 1, tokens: 1 }
+            .Boundary { steers: w.pending, tokens: w.pending.to_u64(), logged: .None }
+            .Overflow
+            .Summarized(Summary { tokens, summary: 1, replaced: cut, held })
+            .Summarized(Summary { tokens, summary: 9, replaced: cut, held })
+            .Failed
+            .Cancelled
+            .Compact
+            .End
+            .Stored
+            .Switched(true)
+        ]
+        for calls in 0..3u8 { events.push(.Reply { calls, tokens: n + 1, message: true }) }
+        for event in events { if fits(m, w, event) { out.push(.Core(event)) } }
+        if advance(m, w, .Steer) is .Some(_) { out.push(.Steer) }
+    }
+
+    fn step(m: Self, w: World, a: Act) -> Option<World> { advance(m, w, a) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) { if w.broken > 0 { broken.push(law(w.broken)) } }
+}
+
+impl verify.Named<Act> for Session { fn action_name(m: Self, a: Act) -> str { "${a}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("compaction", verify.FailureKind.Custom("C${n}")) }
+
+/// The store acknowledges each record, and the summary call keeps replying.
+@derive(Copy, Eq)
+enum Fair { Store, Reply }
+
+@derive(Copy, Eq)
+enum Want { Asked, Ended }
+
+impl verify.Temporal<World, Act, Want, Fair> for Session {
+    fn holds(m: Self, p: Want, w: World) -> bool { (w.s.phase == .Compacting) == (p == .Asked) }
+    fn law(m: Self, a: Act) -> Option<Fair> {
+        match a {
+            .Core(event) => match event {
+                .Stored => .Some(.Store),
+                .Summarized(_) => .Some(.Reply),
+                _ => .None,
+            },
+            .Steer => .None,
+        }
+    }
+    fn law_bit(m: Self, f: Fair) -> u8 { if f == .Store { 0 } else { 1 } }
+    fn properties(m: Self, mut props: Vec<verify.Property<Want>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(.LeadsTo { trigger: .Asked, response: .Ended })
+        fair.push(.Weak(.Store))
+        fair.push(.Weak(.Reply))
+    }
+}
+
+fn model(m: Session) -> verify.Spec<Session, World, Act, verify.Exact<Session, World>> { verify.spec<Session, World, Act>(m) }
+
+fn states_of(m: Session) -> u64 needs { std.test.Asserts } {
+    let sp = model(m)
+    let found = sp.try_explore(.{ name: "compaction" })
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    // C15: every compaction ends committed, discarded, failed or cancelled.
+    sp.liveness(found.space, .{ name: "compaction" })
+    states
+}
+
+test "compaction keeps its laws with blocks, switches, overflows, a steer and a notice" { assert states_of(.{}) == 71972 }
+
+test "compaction keeps its laws with local and manual summaries" { assert states_of(.{ provider: false, manual: true }) == 51336 }
+
+test "compaction keeps its laws in one long turn" { assert states_of(.{ steps: 8, turns: 1, overflow: false }) == 13494 }
+
+fn caught(m: Session, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${m.bug}", model(m).try_explore(.{ name: "compaction" }).verdict, op: .Some("compaction"), kind: .Some(verify.FailureKind.Custom("C${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.{ bug: .StartMidBatch }, 1),
+        caught(.{ bug: .DropKept }, 2),
+        caught(.{ bug: .ReorderKept }, 2),
+        caught(.{ bug: .SplitPair }, 3),
+        caught(.{ bug: .CountEachResult }, 20),
+        caught(.{ bug: .ReplaceBeforeSummary }, 4),
+        caught(.{ bug: .CompactTwice }, 7),
+        caught(.{ bug: .NoRapidCap, steps: 8, turns: 1, overflow: false }, 8),
+        caught(.{ bug: .RecoverTwice }, 9),
+        caught(.{ bug: .SkipDue }, 10),
+        caught(.{ bug: .DropSteer }, 11),
+        caught(.{ bug: .NoFallback }, 16),
+        caught(.{ bug: .RecoveryAsksProvider }, 17),
+        caught(.{ bug: .SkipSwitch }, 18),
+        caught(.{ bug: .AlwaysShrinks }, 19),
+        caught(.{ bug: .DiscardNotFresh }, 7),
+    ])
+    let sp = model(.{ bug: .StuckSummarizing })
+    let found = sp.try_explore(.{ name: "compaction" })
+    verify.breaks("stuck summarizing", sp.try_liveness(found.space, .{ name: "compaction" }), .{}).assert_caught()
+}
+
+// C10: the threshold is never above the window, and follows the rule of each harness.
+test "the threshold follows each harness's rule" {
+    let cases: [(u64, Option<u64>, Rule, u64); 8] = [
+        (200_000, .None, .Claude, 167_000)
+        (33_000, .None, .Claude, 31_350)
+        (33_001, .None, .Claude, 1)
+        (200_000, .Some(300_000), .Claude, 200_000)
+        (272_000, .None, .Codex, 244_800)
+        (272_000, .Some(260_000), .Codex, 244_800)
+        (128_000, .None, .Generic, 102_400)
+        (~0, .None, .Codex, 16_602_069_666_338_596_453)
+    ]
+    for (window, limit, rule, want) in cases { assert threshold(window, limit, rule) == want }
+}

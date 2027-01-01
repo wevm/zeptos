@@ -1,0 +1,482 @@
+// The Code Mode cell loop, shared by every place where a cell runs: the engine runs it for cells beside
+// the brain, and a hand for the cells that a brain sends it. Ports `Loop` of src/cells/cells.zig at
+// 1ae7751b.
+//
+// It carries out the plans of `core.cells` (specs/007-cells, C1 to C11). Each call appends what the host has to do to a
+// list of `Act`s, which the caller drains in order: cell operations for the cell runtime, nested calls,
+// timers, cancels, and the results of `exec` and `wait` calls. The host answers each operation through
+// `answer`. It has no I/O, no clock and no entropy: the host's clock arrives in the answers of timers and in
+// the reports of cells.
+//
+// Zig calls its host back in the middle of a step, where this lists an act, so two facts travel with the
+// acts. `Tool` carries the cell's output up to that call, and `Cancel` the id that Zig gives the cancel.
+namespace cells
+
+/// What the host does after a call.
+pub enum Act {
+    /// Run a cell operation.
+    Cell { op: u64, payload: Vec<u8> }
+    /// Run a nested call of the cell in `slot`. `output` is the cell's `pending_output`, which only the
+    /// first nested call of a report carries, and only with `snapshots`.
+    Tool { op: u64, slot: u8, payload: Vec<u8>, output: Vec<u8> }
+    /// Answer with the host's clock after `ms`.
+    Timer { op: u64, ms: u64 }
+    /// Stop operation `op`. `id` is the cancel's own operation id.
+    Cancel { op: u64, id: u64 }
+    /// What `exec` or `wait` call `call` receives, a JSON string or array.
+    Result { call: u16, ok: bool, out: Vec<u8> }
+    /// `exec` call `call` started a cell in `slot`, at once or after it waited (C11).
+    Started { slot: u8, call: u16 }
+    /// The values that an ended cell stored, which commit in this order.
+    Writes { entries: Vec<Stored> }
+    /// Nested call `n` of the cell that `exec` call `call_id` started ended. It comes before the `Cancel`
+    /// of a call that stops, and never for a timer. `result` is the host's answer or an MCP tool's
+    /// `CallToolResult`.
+    Ended { op: u64, call_id: Vec<u8>, n: u32, name: Vec<u8>, status: EndStatus, result: Vec<u8> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum EndStatus { Completed, Failed, Cancelled }
+
+/// A value that a cell stored, with its JSON text, and the hand it belongs to.
+pub struct Stored {
+    pub hand: Vec<u8>
+    pub key: Vec<u8>
+    pub value: Vec<u8>
+}
+
+/// A nested call that the host runs.
+struct Nested {
+    /// Its number in the cell.
+    n: u32
+    /// Its operation, or 0 once it stopped.
+    op: u64
+    name: Vec<u8>
+    /// Its input's description as a status shows it, ` (..)`, or empty.
+    label: Vec<u8>
+    started_ms: u64
+    /// A `setTimeout`, whose operation is a timer and which no status lists.
+    timer: bool
+}
+
+/// An `exec` call that waits for a slot (C11).
+struct Waiting {
+    call: u16
+    call_id: Vec<u8>
+    source: Source
+    now: u64
+}
+
+/// What the loop keeps for a slot of `core.cells`.
+struct Cell {
+    /// The id of the `exec` call, which names the cell to the host.
+    call_id: Vec<u8> = []
+    /// The last cell operation, which a cancel names.
+    op: u64 = 0
+    /// The observer's timer.
+    timer: u64 = 0
+    /// When the observer's call started, and the latest time the host reported.
+    observed_at: u64 = 0
+    now: u64 = 0
+    /// The observer's yield time and quiet time. A quiet time that is no longer counts as none.
+    yield_ms: u64 = 0
+    quiet_ms: u64 = 0
+    seen: Observation = Observation {}
+    nested: Vec<Nested> = []
+    /// The settled calls that the cell has yet to receive, each a cell operation's payload.
+    resolves: Vec<Vec<u8>> = []
+    /// The script error of an ended cell that no call observed.
+    failure: Option<Vec<u8>> = .None
+    /// The values the cell stored, which commit when it ends, as Codex CLI applies them.
+    stores: Vec<Stored> = []
+    /// The snapshot of the cell's latest wait, base64, until the engine takes it (specs/006-journal, J10).
+    snapshot: Vec<u8> = []
+    /// The cell thaws, so its first report repeats output that was already seen.
+    thawing: bool = false
+    /// The start operation with its seed and start time, until the engine takes it (J10).
+    start: Vec<u8> = []
+    /// The answers that the reports carried since the engine last took them, comma-joined JSON objects.
+    answers: Vec<u8> = []
+}
+
+/// The cells of a turn, and the values that the cells of a session store.
+pub struct Cells {
+    /// Tells this session from others of one cell runtime, where a hand serves several. 0 for a brain.
+    pub serial: u64 = 0
+    /// The texts and yields of the claude harness, and else those of codex.
+    pub claude: bool = false
+    /// The cells reach the agent tools.
+    pub agents: bool = false
+    /// The cells reach the harness's own tools, and else the host's only.
+    pub harness_tools: bool = true
+    /// The host's tools, and the MCP server of each, or empty for a tool no server serves.
+    pub host_names: Vec<Vec<u8>> = []
+    pub host_servers: Vec<Vec<u8>> = []
+    /// The entries of `ALL_TOOLS`, a JSON array, or empty for none.
+    pub all_tools: Vec<u8> = []
+    pub state: core.cells.State = core.cells.State {}
+    cells: Vec<Cell> = []
+    /// The session's values in the order that each key was first stored, as Codex CLI keeps them.
+    pub stored: Vec<Stored> = []
+    /// The hand that this turn runs on. All hands share one cap.
+    pub hand: Vec<u8> = []
+    /// The UTF-16 units that `stored` takes of `STORED_UNITS`.
+    stored_units: u64 = 0
+    /// Oldest first.
+    waiting: Vec<Waiting> = []
+    /// A cell with an id below this one ran before a crash, and is gone unless a restart thawed it.
+    pub lost_below: u32 = 0
+    /// Ask each cell for its snapshot at its waits, which the engine journals (J10).
+    pub snapshots: bool = false
+}
+
+/// The most UTF-16 units that a session's stored values take. Codex CLI sets no bound.
+const STORED_UNITS: u64 = 1 << 20
+
+/// A yield of 10 s or more gets 1 s of grace.
+fn graced(ms: u64) -> u64 { if ms >= 10_000 { ms.saturating_add(1_000) } else { ms } }
+
+const CLAUDE_TOOLS: [str; 5] = ["Bash", "Edit", "Read", "TaskStop", "Write"]
+const CODEX_TOOLS: [str; 6] = ["apply_patch", "exec_command", "hands", "runners", "image_gen__imagegen", "web__run"]
+
+/// Whether a cell may call the harness's tool `name`: those that the description of `exec` declares, with
+/// `agents` the agent tools, and `sh.command`, a command of the cell's shell that runs in the workspace.
+pub fn nested_tool(claude: bool, agents: bool, name: [u8]) -> bool {
+    if name == b"sh.command" || agents && core.harness.agents.offers(name) { return true }
+    if claude { core.harness.has(CLAUDE_TOOLS, name) } else { core.harness.has(CODEX_TOOLS, name) }
+}
+
+fn is_call(name: [u8]) -> bool { name == b"exec" || name == b"wait" }
+
+/// Runs `exec` or `wait` call `index`, which started at `now` on the host's clock. An `exec` starts a cell,
+/// and a `wait` takes, terminates or observes the cell it names. Any other name is a nested tool, which is
+/// refused. The input of a codex `exec` is its source as a JSON string.
+pub fn Cells.call(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16, name: [u8], call_id: [u8], input: [u8], now: u64) {
+    c.ready()
+    if !is_call(name) {
+        acts.push(.Result { call: index, ok: false, out: not_top_level(name) })
+    } else if name == b"wait" {
+        c.wait(mut acts, mut next, index, input, now)
+    } else {
+        match try c.source_of(input) {
+            .Ok(source) => c.exec(mut acts, mut next, Waiting { call: index, call_id: call_id.to_vec(), source: source.clone(), now }),
+            .Err(r) => refuse(mut acts, index, r),
+        }
+    }
+    c.pump(mut acts, mut next)
+}
+
+/// Makes room for the cells.
+fn Cells.ready(mut c: Cells) { while c.cells.len() < core.cells.MAX_CELLS.to_u64() { c.cells.push(Cell {}) } }
+
+fn not_top_level(name: [u8]) -> Vec<u8> {
+    let text = name.to_vec()
+    text.push_bytes(" is not a top-level tool, and nothing ran. The top-level tools are exec and wait. Call ")
+    text.push_bytes(name)
+    text.push_bytes(" inside exec through the global tools object: ")
+    if core.text.holds(name, '-') || !name.is_empty() && core.json.is_digit(name[0]) {
+        text.push_bytes("use the `tools` entry the exec description names for ")
+        text.push_bytes(name)
+    } else {
+        text.push_bytes("`await tools.")
+        text.push_bytes(name)
+        text.push_bytes("(...)`")
+    }
+    text.push('.')
+    let out: Vec<u8> = []
+    core.json.push_string(mut out, text)
+    out
+}
+
+/// Call `index` fails before any cell runs for it.
+fn refuse(mut acts: Vec<Act>, index: u16, r: Refused) {
+    let out: Vec<u8> = []
+    if r.plain { core.json.push_string(mut out, r.text) } else { out = failure(r.text) }
+    acts.push(.Result { call: index, ok: false, out })
+}
+
+fn Cells.source_of(c: Cells, input: [u8]) -> Source fails { Refused } {
+    if c.claude { return parse_exec(input)? }
+    // The engine writes a freeform input as a JSON string.
+    let .Ok(d) = try core.json.parse(input) else { return parse_source("")? }
+    if d.kind(core.json.ROOT) != .String { return parse_source("")? }
+    parse_source(d.text(core.json.ROOT))?
+}
+
+fn Cells.exec(mut c: Cells, mut acts: Vec<Act>, mut next: u64, move w: Waiting) {
+    let plan = core.cells.step(mut c.state, .Exec(w.call))
+    match plan.answer {
+        .Full => refuse_full(mut acts, w.call),
+        .Queued => { c.waiting.push(move w) },
+        _ => c.start(mut acts, mut next, plan.slot, move w),
+    }
+}
+
+/// C11: the turn's cells are at their limit, and no observed cell can free a slot before the next reply.
+fn refuse_full(mut acts: Vec<Act>, index: u16) {
+    refuse(mut acts, index, refused(["this turn already runs 8 exec cells; end one with `wait` and `terminate: true` first"]))
+}
+
+/// C11: offers the oldest waiting `exec` call a slot until one waits on.
+fn Cells.pump(mut c: Cells, mut acts: Vec<Act>, mut next: u64) {
+    while !c.waiting.is_empty() {
+        let plan = core.cells.step(mut c.state, .Next(c.waiting[0].call))
+        if plan.answer == .None && !plan.start { return }
+        let .Ok(w) = try c.waiting.remove(0) else { return }
+        if plan.start { c.start(mut acts, mut next, plan.slot, move w) } else { refuse_full(mut acts, w.call) }
+    }
+}
+
+/// Starts a cell for `exec` call `w` in `slot`: its first operation and its observer's timer.
+fn Cells.start(mut c: Cells, mut acts: Vec<Act>, mut next: u64, slot: u8, move w: Waiting) {
+    let at = slot.to_u64()
+    let call = w.call
+    let yield_ms = graced(w.source.yield_ms ?? if c.claude { 10_000 } else { 30_000 })
+    let payload: Vec<u8> = b"{\"id\":"
+    core.json.push_string(mut payload, w.call_id)
+    if c.snapshots { payload.push_bytes(",\"snapshot\":true") }
+    payload.push_bytes(",\"source\":")
+    core.json.push_string(mut payload, w.source.code)
+    payload.push_bytes(",\"context\":")
+    core.json.push_string(mut payload, c.context())
+    payload.push('}')
+    c.cells[at] = Cell {
+        call_id: w.call_id.clone(),
+        observed_at: w.now,
+        now: w.now,
+        yield_ms,
+        seen: Observation { messages: c.claude },
+        // J10: a restart replays the start with its answers.
+        start: if c.snapshots { payload.clone() } else { [] },
+    }
+    c.send_cell(mut acts, mut next, at, move payload)
+    c.cells[at].timer = send_timer(mut acts, mut next, yield_ms)
+    acts.push(.Started { slot, call })
+}
+
+/// What a new cell knows of its session: the values of its hand and the room for more (`Cell.start` of
+/// zembed's src/cell/cell.zig).
+fn Cells.context(c: Cells) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"stored\":["
+    let first = true
+    for s in c.stored {
+        if s.hand != c.hand { continue }
+        if !first { out.push(',') }
+        first = false
+        out.push_bytes("{\"key\":")
+        core.json.push_string(mut out, s.key)
+        out.push_bytes(",\"value\":")
+        core.json.push_string(mut out, s.value)
+        out.push('}')
+    }
+    out.push_bytes("],\"room\":")
+    core.json.push_uint(mut out, STORED_UNITS - c.stored_units)
+    if !c.all_tools.is_empty() {
+        out.push_bytes(",\"all_tools\":")
+        out.push_bytes(c.all_tools)
+    }
+    out.push('}')
+    out
+}
+
+/// Sends the cell operation `payload`, an object, with the key of the cell in its runtime. Ids of calls can
+/// repeat while an earlier cell lives, and a replay may put a cell into another slot.
+fn Cells.send_cell(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, move payload: Vec<u8>) {
+    payload.truncate(payload.len() - 1)
+    payload.push_bytes(",\"slot\":\"")
+    if c.serial != 0 {
+        core.json.push_uint(mut payload, c.serial)
+        payload.push('/')
+    }
+    core.json.push_uint(mut payload, at)
+    payload.push_bytes("\"}")
+    c.cells[at].op = next
+    acts.push(.Cell { op: next, payload: move payload })
+    next += 1
+}
+
+fn send_timer(mut acts: Vec<Act>, mut next: u64, ms: u64) -> u64 {
+    let op = next
+    acts.push(.Timer { op, ms })
+    next += 1
+    op
+}
+
+fn cancel(mut acts: Vec<Act>, mut next: u64, op: u64) {
+    acts.push(.Cancel { op, id: next })
+    next += 1
+}
+
+/// Stops the observer's timer.
+fn Cells.cancel_timer(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64) {
+    cancel(mut acts, mut next, c.cells[at].timer)
+    c.cells[at].timer = 0
+}
+
+/// Runs a `wait` call.
+fn Cells.wait(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16, input: [u8], now: u64) {
+    let read = try parse_wait(input)
+    let wait = Wait { id: 0 }
+    match read {
+        .Ok(w) => { wait = w },
+        .Err(r) => {
+            refuse(mut acts, index, r)
+            return
+        },
+    }
+    // An id past `u32` names no cell, since ids count up from 1.
+    let id: u32 = if wait.id <= std.u32.MAX.to_u64() { wait.id.to_u32() } else { 0 }
+    let plan = core.cells.step(mut c.state, .Wait { call: index, id, terminate: wait.terminate })
+    let at = plan.slot.to_u64()
+    match plan.answer {
+        .NotFound => {
+            // zeptos's own text for a cell that a crash cut off (J10).
+            let lost = wait.id > 0 && wait.id < c.lost_below.to_u64()
+            refuse(mut acts, index, refused(["exec cell ${wait.id} ", if lost { "was lost when the host restarted, and it does not run again" } else { "not found" }]))
+        },
+        .Observed => refuse(mut acts, index, refused(["exec cell ${wait.id} already has an active observer"])),
+        .Ended => {
+            let failure = std.mem.replace(mut c.cells[at].failure, .None)
+            match failure {
+                .Some(message) => c.finish(mut acts, mut next, at, index, .Failed { message }, 0),
+                .None => c.finish(mut acts, mut next, at, index, .Completed, 0),
+            }
+        },
+        .Terminated => {
+            cancel(mut acts, mut next, c.cells[at].op)
+            c.finish(mut acts, mut next, at, index, .Terminated, 0)
+        },
+        _ => {
+            assert plan.timer == .Yield
+            let yield_ms = graced(wait.yield_ms ?? 10_000)
+            c.cells[at].observed_at = now
+            c.cells[at].now = std.num.max(c.cells[at].now, now)
+            c.cells[at].yield_ms = yield_ms
+            c.cells[at].quiet_ms = std.num.max(yield_ms, 5_000)
+            c.cells[at].timer = send_timer(mut acts, mut next, yield_ms)
+        },
+    }
+}
+
+/// The cell at `at` is gone, and call `index` takes its end, `wall_ms` after the call started. Nested calls
+/// that still run stop.
+fn Cells.finish(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, index: u16, how: End, wall_ms: u64) {
+    c.abandon(mut acts, mut next, at)
+    let names: Vec<Vec<u8>> = []
+    // A pending timer drops in silence, as Codex CLI drops its timeouts.
+    for call in c.cells[at].nested { if !call.timer { names.push(call.name.clone()) } }
+    let out = c.cells[at].seen.finish(how, wall_ms, names)
+    c.cells[at] = Cell {}
+    acts.push(.Result { call: index, ok: !(how is .Failed(_)), out })
+}
+
+/// Stops each nested call of the cell that still runs.
+fn Cells.abandon(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64) {
+    for i in 0..c.cells[at].nested.len() {
+        let op = c.cells[at].nested[i].op
+        if op == 0 { continue }
+        c.push_ended(mut acts, at, i, .Cancelled, b"")
+        cancel(mut acts, mut next, op)
+        c.cells[at].nested[i].op = 0
+    }
+}
+
+/// Reports that nested call `i` ended, unless it is a timer.
+fn Cells.push_ended(c: Cells, mut acts: Vec<Act>, at: u64, i: u64, status: EndStatus, result: [u8]) {
+    if c.cells[at].nested[i].timer { return }
+    acts.push(.Ended {
+        op: c.cells[at].nested[i].op,
+        call_id: c.cells[at].call_id.clone(),
+        n: c.cells[at].nested[i].n,
+        name: c.cells[at].nested[i].name.clone(),
+        status,
+        result: result.to_vec(),
+    })
+}
+
+/// Every observed cell yields at once and runs on, as the `InstantInterrupt` of Codex CLI does when user
+/// input arrives (core/src/session/input_queue.rs at openai/codex `c376cf73`). The next model call reads the
+/// steer.
+pub fn Cells.preempt(mut c: Cells, mut acts: Vec<Act>, mut next: u64) {
+    c.ready()
+    for at in 0..c.cells.len() { if c.observed(at) { c.yield_now(mut acts, mut next, at) } }
+    c.pump(mut acts, mut next)
+}
+
+/// Whether a call observes the cell at `at` with its timer running.
+fn Cells.observed(c: Cells, at: u64) -> bool {
+    let slot = c.state.slots[at]
+    slot.id != 0 && slot.observer.is_some() && slot.timer
+}
+
+/// The observer takes the running status now, as if its timer fired.
+fn Cells.yield_now(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64) {
+    c.cancel_timer(mut acts, mut next, at)
+    let plan = core.cells.step(mut c.state, .Fired { slot: at.to_u8(), quiet: false })
+    c.carry(mut acts, mut next, at, plan)
+}
+
+/// The cell that call `index` observes yields to it now, so another call can observe the cell. A waiting
+/// `exec` call leaves the line and never starts its cell. A call that observes no cell changes nothing.
+pub fn Cells.release(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16) {
+    c.ready()
+    let waited = c.waiting.len()
+    c.waiting.retain({ w => w.call != index })
+    if c.waiting.len() == waited {
+        let found: Option<u64> = .None
+        for at in 0..c.cells.len() { if c.observed(at) && c.state.slots[at].observer == .Some(index) { found = .Some(at) } }
+        let .Some(at) = found else { return }
+        c.yield_now(mut acts, mut next, at)
+    }
+    c.pump(mut acts, mut next)
+}
+
+/// C7: the turn's end drops every cell and every call that waits. The cancel of a cell's last operation
+/// drops it on the host, also while it waits on nested calls.
+pub fn Cells.end(mut c: Cells, mut acts: Vec<Act>, mut next: u64) {
+    c.waiting.clear()
+    let plan = core.cells.step(mut c.state, .End)
+    for at in 0..c.cells.len() {
+        if plan.dropped >> at.to_u16() & 1 == 0 { continue }
+        c.abandon(mut acts, mut next, at)
+        if c.cells[at].timer != 0 { c.cancel_timer(mut acts, mut next, at) }
+        if c.cells[at].op != 0 { cancel(mut acts, mut next, c.cells[at].op) }
+        c.cells[at] = Cell {}
+    }
+}
+
+/// Stores a value of `hand`, unless the values would pass the cap. Live cells and a journal's recovery store
+/// in the same order.
+pub fn Cells.merge(mut c: Cells, hand: [u8], key: [u8], value: [u8]) {
+    let name = units(hand) + units(key)
+    let old: u64 = 0
+    for s in c.stored { if s.hand == hand && s.key == key { old = name + units(s.value) } }
+    let used = c.stored_units - old + name + units(value)
+    if used > STORED_UNITS { return }
+    c.stored_units = used
+    put(mut c.stored, hand, key, value)
+}
+
+pub fn Cells.clear_stored(mut c: Cells) {
+    c.stored.clear()
+    c.stored_units = 0
+}
+
+/// Replaces the value of a key, or adds it at the end.
+fn put(mut list: Vec<Stored>, hand: [u8], key: [u8], value: [u8]) {
+    for i in 0..list.len() {
+        if list[i].hand != hand || list[i].key != key { continue }
+        list[i].value = value.to_vec()
+        return
+    }
+    list.push(Stored { hand: hand.to_vec(), key: key.to_vec(), value: value.to_vec() })
+}
+
+/// The UTF-16 units of a text, or its bytes when it is no UTF-8.
+fn units(text: [u8]) -> u64 {
+    if !std.bytes.is_valid_utf8(text) { return text.len() }
+    let n: u64 = 0
+    // A character of four bytes takes two units, and any other one.
+    for b in text { n += if b >= 0xF0 { 2 } else if b & 0xC0 == 0x80 { 0 } else { 1 } }
+    n
+}

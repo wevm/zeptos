@@ -145,21 +145,21 @@ fn push_op_head(mut out: Vec<u8>, id: u64, kind: str, stream: u64, payload: [u8]
 fn push_call(mut out: Vec<u8>, call: Call) {
     out.push_bytes("{\"id\":")
     push_id(mut out, call.id)
-    push_member(mut out, "session", call.session)
-    push_member(mut out, "turn", call.turn)
-    push_member(mut out, "call_id", call.call_id)
-    push_member(mut out, "name", call.name)
-    push_member(mut out, "input", call.input)
+    core.json.push_text(mut out, "session", call.session)
+    core.json.push_text(mut out, "turn", call.turn)
+    core.json.push_text(mut out, "call_id", call.call_id)
+    core.json.push_text(mut out, "name", call.name)
+    core.json.push_text(mut out, "input", call.input)
     out.push_bytes(",\"notices_ms\":")
     if call.notices_ms is .Some(ms) { core.json.push_uint(mut out, ms) } else { out.push_bytes("null") }
     out.push_bytes(",\"budget\":")
     if call.budget == std.u64.MAX { out.push_bytes("null") } else { push_id(mut out, call.budget) }
-    push_member(mut out, "model", call.model)
-    push_switch(mut out, "background", call.background)
-    push_switch(mut out, "compact", call.flags.compact)
-    push_switch(mut out, "output_prefix", call.flags.output_prefix)
-    push_switch(mut out, "resumable", call.flags.resumable)
-    push_switch(mut out, "fresh", call.flags.fresh)
+    core.json.push_text(mut out, "model", call.model)
+    core.json.push_flag(mut out, "background", call.background)
+    core.json.push_flag(mut out, "compact", call.flags.compact)
+    core.json.push_flag(mut out, "output_prefix", call.flags.output_prefix)
+    core.json.push_flag(mut out, "resumable", call.flags.resumable)
+    core.json.push_flag(mut out, "fresh", call.flags.fresh)
     if call.cell is .Some(cell) { push_cell_op(mut out, cell) }
     out.push('}')
 }
@@ -181,25 +181,9 @@ fn push_cell_op(mut out: Vec<u8>, cell: CellOp) {
     push_id(mut out, cell.max_checks)
     out.push_bytes(",\"memory_bytes\":")
     push_id(mut out, cell.memory_bytes)
-    push_member(mut out, "data", cell.data)
-    push_switch(mut out, "more", cell.more)
+    core.json.push_text(mut out, "data", cell.data)
+    core.json.push_flag(mut out, "more", cell.more)
     out.push('}')
-}
-
-fn push_name(mut out: Vec<u8>, name: str) {
-    out.push_bytes(",\"")
-    out.push_bytes(name)
-    out.push_bytes("\":")
-}
-
-fn push_member(mut out: Vec<u8>, name: str, text: [u8]) {
-    push_name(mut out, name)
-    core.json.push_string(mut out, text)
-}
-
-fn push_switch(mut out: Vec<u8>, name: str, set: bool) {
-    push_name(mut out, name)
-    out.push_bytes(if set { "true" } else { "false" })
 }
 
 /// The string `name` of an object that must have it.

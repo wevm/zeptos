@@ -1,0 +1,42 @@
+// The merge of hook answers, and the events and sets of hooks.
+namespace capi
+
+@export("zeptos_blood_probe_hooks")
+pub fn probe_hooks(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let event: core.hooks.Event = match s.below(5) {
+        0 => .SessionStart,
+        1 => .UserPromptSubmit,
+        2 => .PreToolUse,
+        3 => .PostToolUse,
+        _ => .Stop,
+    }
+    let merged = core.hooks.merge(event, s.text())
+    let out: Vec<u8> = []
+    out.push_bytes("${merged.decision} ")
+    out.push_bytes(merged.reason)
+    push_maybe(mut out, merged.updated_input)
+    push_maybe(mut out, merged.updated_output)
+    out.push('\n')
+    for context in merged.contexts {
+        out.push_bytes("${context.len()} ")
+        out.push_bytes(context)
+        out.push('\n')
+    }
+    out.push_bytes(event.name())
+    out.push(' ')
+    out.push_bytes(match core.hooks.parse_event(s.text()) {
+        .Some(e) => e.name(),
+        .None => "-",
+    })
+    let set = core.hooks.Set { bits: s.below(32).to_u8() }
+    out.push_bytes(" ${set.has(event)}")
+    set.add(event)
+    out.push_bytes(" ${set.bits}")
+    Shim.give(reply, out)
+}
+
+fn push_maybe(mut out: Vec<u8>, text: Option<Vec<u8>>) {
+    out.push_bytes("\n${text.is_some()} ")
+    if text is .Some(t) { out.push_bytes(t) }
+}

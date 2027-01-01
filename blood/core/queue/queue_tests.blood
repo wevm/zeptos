@@ -1,0 +1,276 @@
+// The laws of specs/004-queue over the shipped `step`, with 3 requests, a queue of 2, and one steer and
+// 2 model calls in a turn. The host sends, sends again, steers, moves and cancels at any time, and the
+// running turn calls its model, holds and ends.
+namespace core.queue
+
+const IDS: u32 = 3
+const CAP: u8 = 2
+const STEERS: u8 = 1
+const CALLS: u8 = 2
+
+/// A planted bug, each after a mutation of specs/004-queue/tla/mutations.json.
+@derive(Copy, Eq, Show)
+enum Bug {
+    None
+    StartWhileRunning
+    NewestFirst
+    ResendEnqueues
+    SteerAndRun
+    CompleteWithPending
+    SteerAfterClose
+    RunCancelled
+    NoCap
+    StuckAfterEnd
+    NoSteerCap
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Fate { Unknown, Queued, Running, Steered, Withdrawn, Completed, Stopped }
+
+@derive(Eq, Ord, Hash, Show)
+struct World {
+    s: State
+    /// What the host learned of each request.
+    fates: [Fate; 3] = [Fate.Unknown; 3]
+    /// The queue in the order that the host asked for.
+    order: Vec<u32> = []
+    /// How often each prompt reached the model, and the turn that each steer went into.
+    reads: [u8; 3] = [0; 3]
+    into: [Option<u32>; 3] = [Option.None; 3]
+    running: Option<u32> = .None
+    calls: u8 = 0
+    steers: u8 = 0
+    broken: u8 = 0
+}
+
+@derive(Copy)
+struct Queues { bug: Bug }
+
+fn mutant(bug: Bug, mut s: State, event: Event) -> Plan {
+    let (limit, steer_limit, turn) = (s.limit, s.steer_limit, s.turn)
+    match bug {
+        .StartWhileRunning => if event == .Start && !s.queue.is_empty() {
+            s.turn = .Idle
+            s.steers.clear()
+        },
+        .NewestFirst => if event == .Start && s.turn == .Idle && s.queue.len() > 1 { s.queue.swap(0, s.queue.len() - 1) },
+        .ResendEnqueues => if event is .Resend { id, .. } && s.queue.contains(id) && s.queue.len() < s.limit {
+            s.queue.push(id)
+            return .None
+        },
+        .CompleteWithPending => if event == .Hold && s.turn == .Accepting {
+            s.turn = .Closing
+            return .Complete
+        },
+        .SteerAfterClose => if (event is .Steer(_) || event is .Send { steer: true, .. }) && s.turn == .Closing { s.turn = .Accepting },
+        .RunCancelled => if event is .Cancel(id) && s.queue.contains(id) { return .Dequeued },
+        .NoCap => { s.limit = MAX_LIMIT },
+        .NoSteerCap => { s.steer_limit = MAX_LIMIT },
+        .None | .SteerAndRun | .StuckAfterEnd => {},
+    }
+    // The core asserts that a completed turn left no steer, which these bugs break.
+    if event is .End(_) { s.steers.clear() }
+    let plan = step(mut s, event)
+    s.limit = limit
+    s.steer_limit = steer_limit
+    if bug == .SteerAfterClose && turn == .Closing && event is .Steer(_) | .Send { .. } { s.turn = .Closing }
+    if bug == .SteerAndRun && plan == .Steered && event is .Steer(id) { s.queue.push(id) }
+    if bug == .StuckAfterEnd && event is .End(_) { s.turn = .Closing }
+    plan
+}
+
+fn fits(w: World, event: Event) -> bool {
+    match event {
+        .Send { id, .. } => w.fates[id.to_u64()] == .Unknown,
+        .Resend { id, .. } => w.fates[id.to_u64()] != .Unknown,
+        .Steer(id) | .Cancel(id) => w.fates[id.to_u64()] == .Queued,
+        .Move { id, before } => w.fates[id.to_u64()] == .Queued && (before is .None || before is .Some(b) && b != id && w.fates[b.to_u64()] == .Queued),
+        .Start => !w.order.is_empty(),
+        .NextCall => w.running.is_some() && w.calls < CALLS && w.s.turn == .Accepting,
+        .Hold => w.running.is_some() && w.s.turn == .Accepting,
+        .End(outcome) => w.running.is_some() && (outcome != .Completed || w.s.turn == .Closing),
+    }
+}
+
+fn World.read(mut w: World, id: u32) { w.reads[id.to_u64()] = std.num.min(w.reads[id.to_u64()] + 1, 2) }
+
+fn World.leave(mut w: World, id: u32) { if w.order.find_index({ held => held == id }) is .Some(at) { let _ = w.order.try_remove(at) } }
+
+fn World.steered(mut w: World, id: u32) {
+    w.leave(id)
+    w.fates[id.to_u64()] = .Steered
+    w.into[id.to_u64()] = w.running
+    w.steers = std.num.min(w.steers + 1, STEERS + 1)
+}
+
+fn advance(m: Queues, w: World, event: Event) -> Option<World> {
+    if !fits(w, event) { return .None }
+    let n = w.clone()
+    if event is .End(outcome) && w.running is .Some(id) {
+        n.fates[id.to_u64()] = if outcome == .Completed { .Completed } else { .Stopped }
+        n.running = .None
+        n.calls = 0
+        n.steers = 0
+    }
+    let plan = mutant(m.bug, mut n.s, event)
+    match plan {
+        .None => {
+            if event is .Send { id, .. } {
+                n.order.push(id)
+                n.fates[id.to_u64()] = .Queued
+            }
+            if event is .Move { id, before } {
+                n.leave(id)
+                let at = match before {
+                    .Some(b) => n.order.find_index({ held => held == b }) ?? 0,
+                    .None => n.order.len(),
+                }
+                let _ = try n.order.insert(at, id)
+            }
+        },
+        .Start(id) => {
+            if w.running.is_some() { n.broken = 1 }
+            if w.order[0] != id { n.broken = 2 }
+            if w.fates[id.to_u64()] == .Withdrawn { n.broken = 6 }
+            n.leave(id)
+            n.fates[id.to_u64()] = .Running
+            n.running = .Some(id)
+            n.calls = 1
+            n.steers = 0
+            n.read(id)
+        },
+        .Read(ids) => {
+            for id in ids { n.read(id) }
+            n.calls = std.num.min(n.calls + 1, CALLS)
+        },
+        .Steered => {
+            if event is .Send { id, .. } | .Steer(id) | .Resend { id, .. } { n.steered(id) }
+            // The host sees the request queued as the core does, so only its second read breaks a law.
+            if m.bug == .SteerAndRun && event is .Steer(id) { n.order.push(id) }
+        },
+        .Dequeued => {
+            if event is .Cancel(id) {
+                // A bug may leave a cancelled request in the core's queue, where the next start finds it.
+                n.fates[id.to_u64()] = .Withdrawn
+                if m.bug != .RunCancelled { n.leave(id) }
+            }
+        },
+        .Complete | .QueueFull | .NotQueued | .NotRunning => {},
+    }
+    if event == .NextCall && plan == .None { n.calls += 1 }
+    .Some(n)
+}
+
+impl verify.Model<World, Event> for Queues {
+    fn init(m: Self, mut out: Vec<World>) { out.push(World { s: State { limit: CAP, steer_limit: STEERS } }) }
+
+    fn actions(m: Self, w: World, mut out: Vec<Event>) {
+        let events: Vec<Event> = [.Start, .NextCall, .Hold, .End(.Completed), .End(.Failed), .End(.Cancelled)]
+        for id in 0..IDS {
+            for steer in [false, true] {
+                events.push(.Send { id, steer })
+                events.push(.Resend { id, steer })
+            }
+            events.push(.Steer(id))
+            events.push(.Cancel(id))
+            events.push(.Move { id, before: .None })
+            for b in 0..IDS { events.push(.Move { id, before: .Some(b) }) }
+        }
+        for e in events { if fits(w, e) { out.push(e) } }
+    }
+
+    fn step(m: Self, w: World, e: Event) -> Option<World> { advance(m, w, e) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.broken > 0 { broken.push(law(w.broken)) }
+        for i in 0..w.s.queue.len() {
+            for j in 0..i { if w.s.queue[i] == w.s.queue[j] { broken.push(law(3)) } }
+        }
+        for id in 0..IDS {
+            let i = id.to_u64()
+            if w.reads[i] > 1 { broken.push(law(4)) }
+            // Q5: a steer was read, waits in its turn, or its turn stopped.
+            if w.into[i] is .Some(turn) && w.reads[i] == 0 && w.fates[turn.to_u64()] != .Stopped {
+                if w.running != .Some(turn) || !w.s.steers.contains(id) { broken.push(law(5)) }
+            }
+        }
+        if w.s.queue.len() > CAP { broken.push(law(7)) }
+        if w.steers > STEERS { broken.push(law(9)) }
+        if w.broken == 0 && m.bug == .None && w.s.queue != w.order { broken.push(law(2)) }
+    }
+}
+
+impl verify.Named<Event> for Queues { fn action_name(m: Self, e: Event) -> str { "${e}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("queue", verify.FailureKind.Custom("Q${n}")) }
+
+/// The engine starts what is queued, and the running turn holds and ends.
+@derive(Copy, Eq)
+enum Fair { Start, Hold, End }
+
+@derive(Copy, Eq)
+enum Want { Open { id: u32 }, Ended { id: u32 } }
+
+impl verify.Temporal<World, Event, Want, Fair> for Queues {
+    fn holds(m: Self, p: Want, w: World) -> bool {
+        match p {
+            .Open(id) => w.fates[id.to_u64()] == .Queued || w.fates[id.to_u64()] == .Running,
+            .Ended(id) => w.fates[id.to_u64()] != .Queued && w.fates[id.to_u64()] != .Running,
+        }
+    }
+    fn law(m: Self, e: Event) -> Option<Fair> {
+        match e {
+            .Start => .Some(.Start),
+            .Hold => .Some(.Hold),
+            .End(outcome) => if outcome == .Completed { .Some(.End) } else { .None },
+            _ => .None,
+        }
+    }
+    fn law_bit(m: Self, f: Fair) -> u8 {
+        match f {
+            .Start => 0,
+            .Hold => 1,
+            .End => 2,
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Want>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        for id in 0..IDS { props.push(.LeadsTo { trigger: .Open(id), response: .Ended(id) }) }
+        fair.push(.Weak(.Start))
+        fair.push(.Weak(.Hold))
+        fair.push(.Weak(.End))
+    }
+}
+
+fn model(bug: Bug) -> verify.Spec<Queues, World, Event, verify.Exact<Queues, World>> {
+    verify.spec<Queues, World, Event>(Queues { bug })
+}
+
+test "the queue keeps its laws for 3 requests, a queue of 2 and a steer a turn" {
+    let sp = model(.None)
+    let found = sp.try_explore(.{ name: "queue" })
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    assert states == 818
+    // Q8: every request that the host sent ends.
+    sp.liveness(found.space, .{ name: "queue" })
+}
+
+fn caught(bug: Bug, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${bug}", model(bug).try_explore(.{ name: "queue" }).verdict, op: .Some("queue"), kind: .Some(verify.FailureKind.Custom("Q${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.StartWhileRunning, 1),
+        caught(.NewestFirst, 2),
+        caught(.ResendEnqueues, 3),
+        caught(.SteerAndRun, 4),
+        caught(.CompleteWithPending, 5),
+        caught(.SteerAfterClose, 5),
+        caught(.RunCancelled, 6),
+        caught(.NoCap, 7),
+        caught(.NoSteerCap, 9),
+    ])
+    let sp = model(.StuckAfterEnd)
+    let found = sp.try_explore(.{ name: "queue" })
+    verify.breaks("stuck after the end", sp.try_liveness(found.space, .{ name: "queue" }), .{}).assert_caught()
+}

@@ -1,45 +1,57 @@
 #!/bin/sh
 # tools/wasm/build.sh MODULE OUT - build one WebAssembly module of the JavaScript package.
 #
-# MODULE names a file of blood/capi, such as `mcp`, whose C half exports the module's functions. Run it
-# from anywhere. It needs the pinned `blood` (tools/toolchain.sh), `zig`, Clang 22 in BLOOD_CC,
+# MODULE names a file of blood/capi, such as `mcp`, whose C half exports the module's functions, or a
+# probe of tools/differential/probes, such as `probe_cores`, which no shipped module holds. Run it from
+# anywhere. It needs the pinned `blood` (tools/toolchain.sh), `zig`, Clang 22 in BLOOD_CC,
 # wasm-opt 133, and LLVM's tools in ZEPTOS_LLVM_BIN (/usr/lib/llvm-22/bin). ZEPTOS_RAW names a file that
-# receives the linked module with its symbol names.
+# receives the linked module with its symbol names. `workspace-counted` is `workspace` with counted task
+# ids, for the TypeScript suite alone.
 #
 # The program comes from a copy of the tree that keeps the module's own files of blood/capi, so
 # Blood compiles nothing for another module. The copy only hints at each inline that the native
 # build forces.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=${tools%/tools/wasm}
-module=$1
-[ -f "$root/blood/capi/$module.c" ] || { echo "build: no module $module" >&2; exit 1; }
+module=${1%-counted}
+from=$root/blood/capi
+[ -f "$from/$module.c" ] || from=$root/tools/differential/probes
+[ -f "$from/$module.c" ] || { echo "build: no module $module" >&2; exit 1; }
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 unset BLOOD_CPU
 
 # The path stays the same between runs, so Blood's cache holds.
-tree=${TMPDIR:-/tmp}/zeptos-wasm-$module
+tree=${TMPDIR:-/tmp}/zeptos-wasm-$1
 rm -rf "$tree"
 mkdir "$tree"
 work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$tree"
+[ "$from" = "$root/blood/capi" ] || cp "$from"/* "$tree/blood/capi"
 # A file belongs to the longest module that its name starts with, so `hand` leaves `hand_server` out.
+# The probes share `probe.blood` and those that no probe owns.
 for file in "$tree"/blood/capi/*.blood; do
   owner=${file##*/}
   owner=${owner%.blood}
-  while [ ! -f "$root/blood/capi/$owner.c" ]; do
+  while [ ! -f "$tree/blood/capi/$owner.c" ]; do
     case $owner in *_*) owner=${owner%_*} ;; *) break ;; esac
   done
-  case $owner in "$module" | package | shim) ;; *) rm "$file" ;; esac
+  case $owner in "$module" | package | probe | shim) ;; *) rm "$file" ;; esac
 done
 # A shell script that a C file embeds loses its comments and indentation.
 for file in "$tree"/blood/capi/*.sh.inc; do
   sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' "$file" >"$file.short"
   mv "$file.short" "$file"
 done
+if [ "$1" != "$module" ]; then
+  file="$tree/blood/capi/$module.blood"
+  grep -q '^const COUNTED_TASK_IDS: bool = false$' "$file" || { echo "build: $module counts nothing" >&2; exit 1; }
+  sed 's/^const COUNTED_TASK_IDS: bool = false$/const COUNTED_TASK_IDS: bool = true/' "$file" >"$file.counted"
+  mv "$file.counted" "$file"
+fi
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
   mv "$file.hint" "$file"

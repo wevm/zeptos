@@ -133,13 +133,11 @@ fn Meter.find(m: Meter, id: u64) -> Option<u64> {
 /// The last quote takes the place of the one that goes, which decides what the bound drops next.
 fn Meter.forget(mut m: Meter, id: u64) { if m.find(id) is .Some(at) { let _ = try m.quotes.swap_remove(at) } }
 
-fn contains(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }
-
 /// A refusal to send in place of running the request in `text`, whose document is `d`, or none to let it
 /// run. An ack forgets the quotes it names.
 pub fn Meter.screen(mut m: Meter, text: [u8], d: core.json.Doc) -> Option<Vec<u8>> {
-    let is_ack = contains(text, b"\"type\":\"ack\"")
-    if !is_ack && !contains(text, b"\"type\":\"request\"") { return .None }
+    let is_ack = core.text.contains(text, b"\"type\":\"ack\"")
+    if !is_ack && !core.text.contains(text, b"\"type\":\"request\"") { return .None }
     let top = core.json.ROOT
     if d.kind(top) != .Object { return .None }
     for name in ["id", "operation", "max_usd", "resumable", "ids"] { if (try d.member(top, name)).is_err() { return .None } }
@@ -227,8 +225,8 @@ pub fn Meter.stamp(mut m: Meter, text: [u8]) -> Vec<u8> {
     let cut = std.num.min(text.len(), HEAD_BYTES)
     while cut > 0 && cut < text.len() && text[cut] & 0xC0 == 0x80 { cut -= 1 }
     let head = text[..cut]
-    let is_reply = contains(head, b"\"type\":\"reply\"")
-    if !is_reply && !contains(head, b"\"type\":\"update\"") { return plain }
+    let is_reply = core.text.contains(head, b"\"type\":\"reply\"")
+    if !is_reply && !core.text.contains(head, b"\"type\":\"update\"") { return plain }
     let from = std.bytes.find(head, 0, head.len(), b"\"id\":") + 5
     if from > head.len() { return plain }
     let to = from

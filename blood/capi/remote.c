@@ -75,6 +75,9 @@ uint64_t FN(uploaded)(uint64_t device, uint64_t id);
 uint32_t FN(file)(uint64_t reply, BYTES(data));
 uint32_t FN(route)(uint64_t reply, BYTES(method), BYTES(path), BYTES(query));
 uint32_t FN(place)(uint64_t reply, BYTES(name), BYTES(scope));
+uint64_t FN(copy_length)(uint64_t device);
+uint32_t FN(files)(uint64_t reply, BYTES(command));
+uint64_t FN(route_session)(BYTES(method), BYTES(path), BYTES(query));
 uint64_t FN(may_read)(BYTES(session), BYTES(scope));
 uint64_t FN(may_append)(BYTES(session), BYTES(scope), BYTES(fence));
 
@@ -183,3 +186,22 @@ uint32_t EXPORT(zr_may_append)(const uint8_t *session, uint32_t session_len, con
   CHECK();
   return verdict;
 }
+
+#if !defined(__wasm__)
+// For a native host (bindings/zig/remote.zig).
+
+// The rows that the device's copy of the log holds.
+uint32_t zr_copy_length(const zr_device *device) { NUMBER(device, FN(copy_length)(device->box)); }
+
+// The files that a command names without their data: for each the 64 digits of its digest, then its size in
+// four bytes, the lowest first.
+zr_result *zr_files(const uint8_t *command, uint32_t len) {
+  if (!given(command, len)) return NULL;
+  RESULT(zr_result, FN(files)(REPLY, command, len));
+}
+
+// The length of the session in the text of `zr_route`, for a session or a name that holds a zero byte.
+uint32_t zr_route_session(const uint8_t *method, uint32_t method_len, const uint8_t *path, uint32_t path_len, const uint8_t *query, uint32_t query_len) {
+  NUMBER(given(method, method_len) && given(path, path_len) && given(query, query_len), FN(route_session)(method, method_len, path, path_len, query, query_len));
+}
+#endif

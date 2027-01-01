@@ -53,6 +53,10 @@ void zeptos_blood_result_free(struct zeptos_blood_result *r);
 // What a host holds of an object that lives between calls: the box of `std.hot` with the object.
 struct zeptos_blood_handle {
   uint64_t box;
+#if !defined(__wasm__)
+  // What a native host finds again when the library calls it.
+  void *host;
+#endif
 };
 
 // Returns NULL for no box. Returns the box of a handle that ends, or 0 for NULL.

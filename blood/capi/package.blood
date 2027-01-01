@@ -4,7 +4,21 @@
 Package {
     name: "capi"
     caps: []
-    deps: [Dep { name: "claude_code" }, Dep { name: "core" }, Dep { name: "hand" }, Dep { name: "inbox" }, Dep { name: "mcp" }, Dep { name: "remote" }, Dep { name: "voice" }]
+    deps: [
+        Dep { name: "cells" },
+        Dep { name: "claude_code" },
+        Dep { name: "core" },
+        Dep { name: "engine" },
+        Dep { name: "hand" },
+        Dep { name: "inbox" },
+        Dep { name: "mcp" },
+        Dep { name: "remote" },
+        Dep { name: "reply" },
+        Dep { name: "schema" },
+        Dep { name: "tree" },
+        Dep { name: "voice" },
+        Dep { name: "workspace" },
+    ]
     ffi: Ffi {
         symbols: ["zeptos_blood_*"]
     }

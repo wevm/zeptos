@@ -1,0 +1,35 @@
+// What the probes share: they read one JSON object, whose members a wrong call leaves out.
+namespace capi
+
+/// The member `key` of `n`, or nothing.
+fn text_in(d: core.json.Doc, n: u32, key: [u8]) -> [u8] from { d } { d.get_text(n, key) ?? "" }
+
+fn flag_in(d: core.json.Doc, n: u32, key: [u8]) -> bool {
+    let .Some(at) = d.get(n, key) else { return false }
+    d.kind(at) == .True
+}
+
+/// The number `key` of `n`, or `other` without one.
+fn number_in(d: core.json.Doc, n: u32, key: [u8], other: u64) -> u64 {
+    let .Some(at) = d.get(n, key) else { return other }
+    core.json.plain_uint(d.text(at), std.u64.MAX) ?? other
+}
+
+/// The items of the array `key` of `n`.
+fn items_in(d: core.json.Doc, n: u32, key: [u8]) -> Vec<u32> {
+    let items: Vec<u32> = []
+    let .Some(list) = d.get(n, key) else { return items }
+    let item = d.first(list)
+    while item is .Some(at) {
+        items.push(at)
+        item = d.next(list, at)
+    }
+    items
+}
+
+/// The strings of the array `key` of `n`.
+fn texts_in(d: core.json.Doc, n: u32, key: [u8]) -> Vec<Vec<u8>> {
+    let texts: Vec<Vec<u8>> = []
+    for at in items_in(d, n, key) { texts.push(d.text(at).to_vec()) }
+    texts
+}

@@ -1,0 +1,445 @@
+// The agent tree behind `zt_*` (tree.c). `raw` names the box that holds a table, and `host` the handle
+// that the host's callbacks take. A call lends the table out of its box, and no callback comes back.
+namespace capi
+
+extern service TreeShim {
+    fn post(host: u64, node: u32) -> u32 = "zeptos_blood_tree_post"
+    fn kick(host: u64, node: u32) = "zeptos_blood_tree_kick"
+    fn save(host: u64, row: [u8]) = "zeptos_blood_tree_save"
+}
+
+layer TreeHost(host: u64): tree.Hooks needs { TreeShim } {
+    fn post(node: u32) -> bool { TreeShim.post(host, node) != 0 }
+    fn kick(node: u32) { TreeShim.kick(host, node) }
+    fn save(row: [u8]) { TreeShim.save(host, row) }
+}
+
+/// The tag of a table's box, which the compiler folds.
+const TREE: std.hot.BoxKey<tree.Table> = std.hot.box_key<tree.Table>()
+
+/// Takes the table out of its box for one call, which `give_back` ends. A host that uses a closed handle
+/// stops here.
+fn lend(raw: u64) -> (std.hot.BoxLease<tree.Table>, tree.Table) {
+    loop {
+        if move std.hot.try_box_lease<tree.Table>(raw, TREE) is .Claimed((lease, t)) { return (move lease, move t) }
+        assert false
+    }
+}
+
+/// Opens a tree, and returns its box or 0. `policy` is empty or holds `max_up` and `max_down` of each
+/// action.
+@export("zeptos_blood_tree_open")
+pub fn tree_open(max_depth: u32, max_nodes: u32, policy: [u8], flags: u32, labels: [u8]) -> u64 {
+    let chosen = core.tree.Policy {}
+    if policy.len() == 8 {
+        chosen.delegate = core.tree.Rule { max_up: policy[0], max_down: policy[1] }
+        chosen.interrupt = core.tree.Rule { max_up: policy[2], max_down: policy[3] }
+        chosen.close = core.tree.Rule { max_up: policy[4], max_down: policy[5] }
+        chosen.budget = core.tree.Rule { max_up: policy[6], max_down: policy[7] }
+    } else if !policy.is_empty() {
+        return 0
+    }
+    let harness = (flags >> 1).to_u64()
+    if max_depth > 255 || max_nodes == 0 || harness >= tree.HARNESSES.len() { return 0 }
+    let .Some(listed) = labels_of(labels) else { return 0 }
+    let config = tree.Config {
+        max_depth: max_depth.to_u8(),
+        policy: chosen,
+        max_nodes,
+        relative: flags & 1 != 0,
+        harness: tree.HARNESSES[harness].1,
+        labels: listed,
+    }
+    std.hot.box_new_shared<tree.Table>(tree.Table.new(config))
+}
+
+/// The labels in `bytes`, a JSON array of strings or nothing.
+fn labels_of(bytes: [u8]) -> Option<Vec<Vec<u8>>> {
+    let labels: Vec<Vec<u8>> = []
+    if bytes.is_empty() { return .Some(labels) }
+    let .Ok(d) = try core.json.parse(bytes) else { return .None }
+    if d.repeats(core.json.ROOT) || d.kind(core.json.ROOT) != .Array { return .None }
+    let next = d.first(core.json.ROOT)
+    while next is .Some(at) {
+        if d.kind(at) != .String { return .None }
+        labels.push(d.text(at).to_vec())
+        next = d.next(core.json.ROOT, at)
+    }
+    .Some(labels)
+}
+
+@export("zeptos_blood_tree_close")
+pub fn tree_close(raw: u64) {
+    let (lease, _) = lend(raw)
+    std.hot.box_retire(move lease)
+}
+
+@export("zeptos_blood_tree_call")
+pub fn tree_call(reply: u64, raw: u64, host: u64, caller: u32, name: [u8], input: [u8], model: [u8], effort: [u8], random: [u8], hand: [u8], place: [u8]) -> u32 needs { Shim, TreeShim } {
+    let .Some(placed) = place_of(place) else { return 0 }
+    let context = tree.Context { model: model.to_vec(), effort: effort.to_vec(), hand: hand.to_vec(), session: session_of(random), place: placed }
+    let (lease, t) = lend(raw)
+    let outcome: Option<tree.Outcome> = if t.has(caller) {
+        provide { TreeHost(host) } { .Some(t.call(caller, name, input, context)) }
+    } else {
+        .None
+    }
+    std.hot.box_restore(move lease, move t)
+    match outcome {
+        .Some(.Answer { text, error }) => {
+            Reply { error: if error { 1 } else { 0 }, text }.fill(reply)
+        },
+        .Some(.Interrupt(id)) => {
+            Reply { kind: 1, value: id }.fill(reply)
+        },
+        // The host's stops come first, and a close has its answer only after them.
+        .Some(.Close) => CLOSES,
+        .Some(.Abandon(text)) => if (Reply { error: 1, text }.fill(reply)) == 0 { 0 } else { CLOSES },
+        .None => 0,
+    }
+}
+
+/// What `zeptos_blood_tree_call` returns when tree.c stops nodes before the host gets the result.
+const CLOSES: u32 = 2
+
+/// The next node of a close whose session stops, or `core.tree.NONE` at its end.
+@export("zeptos_blood_tree_next_stop")
+pub fn tree_next_stop(raw: u64, host: u64) -> u32 needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    let node = provide { TreeHost(host) } { t.next_stop() }
+    std.hot.box_restore(move lease, move t)
+    node ?? core.tree.NONE
+}
+
+@export("zeptos_blood_tree_stopped")
+pub fn tree_stopped(raw: u64, host: u64, node: u32) needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    provide { TreeHost(host) } { t.stopped(node) }
+    std.hot.box_restore(move lease, move t)
+}
+
+/// The answer to `close_agent`, whose nodes `stopped` holds as u32 in the order that they stopped.
+@export("zeptos_blood_tree_closed")
+pub fn tree_closed(reply: u64, raw: u64, caller: u32, stopped: [u8]) -> u32 needs { Shim } {
+    let ids: Vec<u32> = []
+    for i in 0..stopped.len() / 4 { ids.push(std.bytes.load_u32_le(stopped, i * 4)) }
+    let (lease, t) = lend(raw)
+    let text = t.closed(caller, ids)
+    std.hot.box_restore(move lease, move t)
+    Shim.give(reply, text)
+}
+
+const DIGITS: [u8; 16] = b"0123456789abcdef"
+
+/// The session id that the host's 16 random bytes give.
+fn session_of(random: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in random {
+        out.push(DIGITS[(b >> 4).to_u64()])
+        out.push(DIGITS[(b & 15).to_u64()])
+    }
+    out
+}
+
+/// Where the host puts the child of a `spawn_agent` call: the name of a `tree.Place` in `kind`, with the
+/// `provider` of `other` and `elsewhere`, and the `harness` of `other`. Nothing is the parent's provider.
+/// None when the host wrote another form.
+fn place_of(bytes: [u8]) -> Option<tree.Place> {
+    if bytes.is_empty() { return .Some(.Parent) }
+    let .Ok(d) = try core.json.parse(bytes) else { return .None }
+    let top = core.json.ROOT
+    if d.repeats(top) { return .None }
+    let kind = d.get_text(top, "kind")?
+    if kind == b"parent" { return .Some(.Parent) }
+    if kind == b"unknown" { return .Some(.Unknown) }
+    if kind == b"no_model" { return .Some(.NoModel) }
+    if kind == b"unserved" { return .Some(.Unserved) }
+    if kind == b"elsewhere" { return .Some(.Elsewhere(d.get_text(top, "provider")?.to_vec())) }
+    if kind == b"other" { return .Some(.Other(placement_of(d)?)) }
+    .None
+}
+
+fn placement_of(d: core.json.Doc) -> Option<tree.Placement> {
+    let provider = d.get_text(core.json.ROOT, "provider")?
+    let harness = tree.harness_of(d.get_text(core.json.ROOT, "harness")?)?
+    .Some(tree.Placement { provider: provider.to_vec(), harness })
+}
+
+/// The id of the child, or a negative code: -1 for a conflict, -2 for a wrong argument, -3 for an
+/// unknown parent or recipient, and -4 minus the tag of a refusal. `ABANDONED` asks tree.c to stop nodes.
+@export("zeptos_blood_tree_create_child")
+pub fn tree_create_child(raw: u64, host: u64, parent: u32, input: [u8], model: [u8], effort: [u8], random: [u8], hand: [u8]) -> i32 needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    let made = if !t.has(parent) { -3 } else if child_of(input) is .Some(child) {
+        let context = tree.Context { model: model.to_vec(), effort: effort.to_vec(), hand: hand.to_vec(), session: session_of(random) }
+        provide { TreeHost(host) } { create(mut t, parent, child, context) }
+    } else {
+        -2
+    }
+    std.hot.box_restore(move lease, move t)
+    made
+}
+
+const ABANDONED: i32 = -100
+
+fn create(mut t: tree.Table, parent: u32, child: tree.Child, context: tree.Context) -> i32 needs { tree.Hooks } {
+    let made = t.create_child(parent, child.clone(), context) catch {
+        tree.CreateError.Conflict => { return -1 },
+        tree.CreateError.Invalid => { return -2 },
+        tree.CreateError.Unknown => { return -3 },
+    }
+    match made {
+        .Created(id) => id.to_i32(),
+        .Refused(reason) => -4 - reason.tag().to_i32(),
+        .Failed => ABANDONED,
+    }
+}
+
+fn child_of(input: [u8]) -> Option<tree.Child> {
+    let .Ok(d) = try core.json.parse(input) else { return .None }
+    let top = core.json.ROOT
+    if d.repeats(top) { return .None }
+    let child = tree.Child { key: d.get_text(top, "request_id")?.to_vec(), prompt: d.get_text(top, "prompt")?.to_vec() }
+    if d.get(top, "model").is_some() { child.model = .Some(filled(d, "model")?) }
+    if d.get(top, "hand").is_some() { child.hand = .Some(filled(d, "hand")?) }
+    if d.get(top, "provider").is_some() { child.placement = .Some(placement_of(d)?) }
+    if d.get(top, "mode").is_some() {
+        let mode = d.get_text(top, "mode")?
+        child.foreground = mode == b"foreground"
+        if !child.foreground && mode != b"background" { return .None }
+    }
+    if d.get(top, "completion") is .Some(at) { child.completion = .Some(tree.targets_of(d, at)?) }
+    .Some(child)
+}
+
+/// The string member `name`, which is not empty.
+fn filled(d: core.json.Doc, name: [u8]) -> Option<Vec<u8>> {
+    let text = d.get_text(core.json.ROOT, name)?
+    if text.is_empty() { .None } else { .Some(text.to_vec()) }
+}
+
+@export("zeptos_blood_tree_retain")
+pub fn tree_retain(raw: u64, host: u64, node: u32) -> u32 needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    let done = provide { TreeHost(host) } { t.retain(node) }
+    std.hot.box_restore(move lease, move t)
+    done
+}
+
+@export("zeptos_blood_tree_report")
+pub fn tree_report(reply: u64, raw: u64, caller: u32, node: u32) -> u32 needs { Shim } {
+    let (lease, t) = lend(raw)
+    let done = if t.has(caller) && t.has(node) { Shim.give(reply, t.report(caller, node)) } else { 0 }
+    std.hot.box_restore(move lease, move t)
+    done
+}
+
+@export("zeptos_blood_tree_serve")
+pub fn tree_serve(reply: u64, raw: u64, host: u64, node: u32, idle: u32) -> u32 needs { Shim, TreeShim } {
+    let (lease, t) = lend(raw)
+    let done: u32 = if t.has(node) {
+        let mail = provide { TreeHost(host) } { t.serve(node, idle != 0) }
+        let out: Vec<u8> = []
+        for command in mail.commands {
+            out.push_bytes(command)
+            out.push(0)
+        }
+        Reply { kind: if mail.cancel { 1 } else { 0 }, text: out }.fill(reply)
+    } else {
+        0
+    }
+    std.hot.box_restore(move lease, move t)
+    done
+}
+
+@export("zeptos_blood_tree_run")
+pub fn tree_run(raw: u64, host: u64, node: u32, event: [u8]) needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    if t.has(node) {
+        provide { TreeHost(host) } { if node == core.tree.ROOT { t.on_turn(node, event) } else { t.on_run(node, event) } }
+    }
+    std.hot.box_restore(move lease, move t)
+}
+
+@export("zeptos_blood_tree_fail")
+pub fn tree_fail(raw: u64, host: u64, node: u32, text: [u8]) needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    if node != core.tree.ROOT && t.has(node) { provide { TreeHost(host) } { t.fail_node(node, text) } }
+    std.hot.box_restore(move lease, move t)
+}
+
+@export("zeptos_blood_tree_settings")
+pub fn tree_settings(reply: u64, raw: u64, node: u32, root: [u8]) -> u32 needs { Shim } {
+    let (lease, t) = lend(raw)
+    let done = if t.has(node) { Shim.give(reply, t.settings(node, root)) } else { 0 }
+    std.hot.box_restore(move lease, move t)
+    done
+}
+
+/// Returns 0 when the tree is restored, and 1 when the log is corrupt.
+@export("zeptos_blood_tree_restore")
+pub fn tree_restore(raw: u64, host: u64, rows: [u8], journals: [u8]) -> u32 needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    let done = provide { TreeHost(host) } { try restore(mut t, rows, journals) }
+    std.hot.box_restore(move lease, move t)
+    if done.is_ok() { 0 } else { 1 }
+}
+
+fn restore(mut t: tree.Table, rows: [u8], journals: [u8]) needs { tree.Hooks } fails { tree.Corrupt } {
+    t.restore_rows(rows)?
+    t.restore_mail(journals)?
+}
+
+@export("zeptos_blood_tree_retask")
+pub fn tree_retask(raw: u64, node: u32) -> u32 {
+    let (lease, t) = lend(raw)
+    let held = node != core.tree.ROOT && t.has(node)
+    if held { t.retask(node) }
+    std.hot.box_restore(move lease, move t)
+    if held { 0 } else { 1 }
+}
+
+@export("zeptos_blood_tree_resumed")
+pub fn tree_resumed(raw: u64, host: u64, node: u32) needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    if node != core.tree.ROOT && t.has(node) { provide { TreeHost(host) } { t.on_resumed(node) } }
+    std.hot.box_restore(move lease, move t)
+}
+
+/// What a host reads of a refusal: 0 for none, else 1 plus its tag.
+fn code_of(refused: Option<core.tree.Refusal>) -> u32 {
+    match refused {
+        .Some(reason) => 1 + reason.tag().to_u32(),
+        .None => 0,
+    }
+}
+
+/// Begins a close for the host, which tree.c goes on with when this returns 0.
+@export("zeptos_blood_tree_close_node")
+pub fn tree_close_node(raw: u64, node: u32) -> u32 {
+    if node == core.tree.ROOT { return code_of(.Some(.Itself)) }
+    let (lease, t) = lend(raw)
+    let begun = try t.begin_close(core.tree.HOST, node)
+    std.hot.box_restore(move lease, move t)
+    match begun {
+        .Ok(_) => 0,
+        .Err(reason) => code_of(.Some(reason)),
+    }
+}
+
+/// Sends the host's prompt. `named` tells that `request` names it, and `completion` is the JSON of its
+/// recipients or nothing.
+@export("zeptos_blood_tree_submit")
+pub fn tree_submit(raw: u64, host: u64, node: u32, prompt: [u8], steer: u32, named: u32, request: [u8], completion: [u8]) -> u32 needs { TreeShim } {
+    let targets: Vec<tree.Target> = []
+    if !completion.is_empty() {
+        let .Ok(d) = try core.json.parse(completion) else { return 1 }
+        if d.repeats(core.json.ROOT) { return 1 }
+        let .Some(listed) = tree.targets_of(d, core.json.ROOT) else { return 1 }
+        targets = listed
+    }
+    let (lease, t) = lend(raw)
+    let refused: Option<core.tree.Refusal> = if named != 0 && !t.has(node) { .Some(core.tree.Refusal.Unknown) } else {
+        provide { TreeHost(host) } { t.submit(node, prompt, steer == 1, if named != 0 { .Some(request) } else { .None }, targets) }
+    }
+    std.hot.box_restore(move lease, move t)
+    code_of(refused)
+}
+
+@export("zeptos_blood_tree_withdraw")
+pub fn tree_withdraw(raw: u64, host: u64, node: u32, request: [u8]) -> u32 needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    let found = t.has(node) && provide { TreeHost(host) } { t.withdraw(node, request) }
+    std.hot.box_restore(move lease, move t)
+    if found { 1 } else { 0 }
+}
+
+@export("zeptos_blood_tree_status")
+pub fn tree_status(raw: u64, node: u32) -> u32 {
+    let (lease, t) = lend(raw)
+    let status = if t.has(node) { t.status(node) } else { core.tree.Status.Closed }
+    std.hot.box_restore(move lease, move t)
+    status.tag().to_u32()
+}
+
+@export("zeptos_blood_tree_interrupting")
+pub fn tree_interrupting(raw: u64, caller: u32, node: u32) -> u32 {
+    let (lease, t) = lend(raw)
+    let waits = t.has(node) && t.has(caller) && t.interrupting(caller, node)
+    std.hot.box_restore(move lease, move t)
+    if waits { 1 } else { 0 }
+}
+
+@export("zeptos_blood_tree_page")
+pub fn tree_page(reply: u64, raw: u64, start: u32, limit: u32, depth: u32) -> u32 needs { Shim } {
+    let (lease, t) = lend(raw)
+    let done = Shim.give(reply, t.page(start, limit, depth))
+    std.hot.box_restore(move lease, move t)
+    done
+}
+
+// What follows is for a native host only (tree.c), and no Wasm module holds it.
+
+@export("zeptos_blood_tree_view")
+pub fn tree_view(reply: u64, raw: u64) -> u32 needs { Shim } {
+    let (lease, t) = lend(raw)
+    let out: Vec<u8> = []
+    t.push_view(mut out)
+    std.hot.box_restore(move lease, move t)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_tree_record")
+pub fn tree_record(reply: u64, raw: u64, node: u32) -> u32 needs { Shim } {
+    let (lease, t) = lend(raw)
+    let out: Vec<u8> = []
+    t.push_record(node, mut out)
+    std.hot.box_restore(move lease, move t)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_tree_restore_rows")
+pub fn tree_restore_rows(raw: u64, rows: [u8]) -> u32 {
+    let (lease, t) = lend(raw)
+    let done = try t.restore_rows(rows)
+    std.hot.box_restore(move lease, move t)
+    if done.is_ok() { 0 } else { 1 }
+}
+
+@export("zeptos_blood_tree_wanted")
+pub fn tree_wanted(reply: u64, raw: u64) -> u32 needs { Shim } {
+    let (lease, t) = lend(raw)
+    let out: Vec<u8> = []
+    for id in t.wanted() { out.push_u32_le(id) }
+    std.hot.box_restore(move lease, move t)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_tree_restore_mail")
+pub fn tree_restore_mail(raw: u64, host: u64, journals: [u8]) -> u32 needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    let done = provide { TreeHost(host) } { try t.restore_mail(journals) }
+    std.hot.box_restore(move lease, move t)
+    if done.is_ok() { 0 } else { 1 }
+}
+
+@export("zeptos_blood_tree_tell")
+pub fn tree_tell(raw: u64, host: u64, node: u32, command: [u8]) needs { TreeShim } {
+    let (lease, t) = lend(raw)
+    provide { TreeHost(host) } { t.tell(node, command) }
+    std.hot.box_restore(move lease, move t)
+}
+
+@export("zeptos_blood_tree_lose")
+pub fn tree_lose(raw: u64, node: u32) {
+    let (lease, t) = lend(raw)
+    t.lose(node)
+    std.hot.box_restore(move lease, move t)
+}
+
+@export("zeptos_blood_tree_limit_unread")
+pub fn tree_limit_unread(raw: u64, unread: u32) {
+    let (lease, t) = lend(raw)
+    t.limit_unread(unread)
+    std.hot.box_restore(move lease, move t)
+}

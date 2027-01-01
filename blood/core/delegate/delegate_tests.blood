@@ -1,0 +1,323 @@
+// The model of specs/012-delegate/tla/Delegate.tla, which `verify` explores whole, and the host that
+// carries out the plans of the shipped `State.step` in the model's world. G6 is a law of the record of a
+// command's files, which this core does not hold.
+namespace core.delegate
+
+/// What the brain and the journal do. `Stuck` is no phase of the core: only a planted bug reaches it.
+@derive(Copy, Eq, Ord, Hash)
+priv enum Place { Idle, Based, Sent, Ran, Saved, Landed, Unknown, Stuck }
+
+@derive(Copy, Eq, Hash)
+priv enum Read { Nothing, Success, Conflict, Unknown }
+
+@derive(Copy, Eq, Hash)
+priv enum Record { None, Intent, Result, Interrupted }
+
+@derive(Copy, Eq, Hash)
+priv enum Keep { Base, Newer, Hand }
+
+/// The sandbox: a file of the base, whether the cell edited it, whether the hand's changes are in, and
+/// what the cell read.
+@derive(Copy, Eq, Hash)
+priv struct Files { keep: Keep = .Base, edited: bool = false, hand: bool = false, settled: bool = false, read: Read = .Nothing }
+
+@derive(Copy, Eq, Hash)
+priv struct World {
+    place: Place = .Idle
+    read: Read = .Nothing
+    record: Record = .None
+    runs: u8 = 0
+    /// The hand holds the request and has not run it.
+    inflight: bool = false
+    files: Files = Files {}
+    /// The files of the latest stored checkpoint.
+    snap: Files = Files {}
+    crashes: u8 = 0
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Base, Intent, Run, Save, Edit, Mark, Land, Crash }
+
+@derive(Copy, Eq)
+priv enum Bug { None, Resend, AckUnsaved, Partial, Rebase, StallThaw }
+
+/// `touch` tells that the command also writes the file that the cell edits.
+@derive(Copy)
+priv struct Call { touch: bool, crashes: u8 = 2, bug: Bug = .None }
+
+@derive(Copy, Eq)
+priv enum Settled { Yes }
+
+priv const ACTS: [Act; 8] = [.Base, .Intent, .Run, .Save, .Edit, .Mark, .Land, .Crash]
+
+/// The cell runs on once the call is out.
+priv fn is_out(w: World) -> bool { w.place != .Idle && w.place != .Based && w.place != .Stuck }
+
+priv fn landed(c: Call, w: World) -> World {
+    let n = w
+    n.place = .Landed
+    n.files.settled = true
+    if c.touch && w.files.keep != .Base && c.bug != .Rebase {
+        n.read = .Conflict
+        n.files.hand = c.bug == .Partial
+    } else {
+        n.read = .Success
+        n.files.hand = true
+        if c.touch || c.bug == .Rebase { n.files.keep = .Hand }
+    }
+    n.files.read = n.read
+    n
+}
+
+priv fn restarted(c: Call, w: World) -> World {
+    let n = w
+    n.crashes += 1
+    n.files = w.snap
+    n.read = .Nothing
+    match w.record {
+        .None => { n.place = .Idle },
+        .Intent if c.bug == .Resend => { n.place = .Based },
+        .Intent | .Interrupted => {
+            n.place = .Unknown
+            n.read = .Unknown
+            n.record = .Interrupted
+        },
+        .Result if w.snap.settled => {
+            n.place = .Landed
+            n.read = w.snap.read
+        },
+        .Result => { n.place = if c.bug == .StallThaw && w.snap.edited { .Stuck } else { .Saved } },
+    }
+    n
+}
+
+impl verify.Named<Act> for Call {
+    fn action_name(_c: Self, a: Act) -> str { "$a" }
+}
+
+impl verify.Model<World, Act> for Call {
+    fn init(_c: Self, mut out: Vec<World>) { out.push(World {}) }
+
+    // Every action, so `conform` also asks the code to refuse those that the model does not enable.
+    fn actions(_c: Self, _w: World, mut out: Vec<Act>) { for a in ACTS { out.push(a) } }
+
+    fn step(c: Self, w: World, a: Act) -> Option<World> {
+        let n = w
+        match a {
+            .Base if w.place == .Idle => { n.place = .Based },
+            .Intent if w.place == .Based => {
+                n.place = .Sent
+                n.record = .Intent
+                n.snap = w.files
+                n.inflight = true
+            },
+            .Run if w.inflight => {
+                n.inflight = false
+                n.runs += 1
+                if w.place == .Sent { n.place = .Ran }
+            },
+            .Save if w.place == .Ran => {
+                n.place = .Saved
+                n.record = .Result
+            },
+            .Edit if is_out(w) && !w.files.edited => {
+                n.files.keep = .Newer
+                n.files.edited = true
+            },
+            .Mark if is_out(w) && w.snap != w.files => { n.snap = w.files },
+            .Land if w.place == .Saved || (c.bug == .AckUnsaved && w.place == .Ran) => { n = landed(c, w) },
+            .Crash if w.crashes < c.crashes && w.place != .Stuck => { n = restarted(c, w) },
+            .Base | .Intent | .Run | .Save | .Edit | .Mark | .Land | .Crash => { return .None },
+        }
+        .Some(n)
+    }
+
+    fn check(_c: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.runs > 1 { broken.push(law("G1")) }
+        let saved = match w.read {
+            .Nothing => true,
+            .Success | .Conflict => w.record == .Result,
+            .Unknown => w.record == .Interrupted,
+        }
+        if !saved { broken.push(law("G2")) }
+        if w.files.hand != (w.read == .Success) { broken.push(law("G3")) }
+        if w.files.edited && w.files.keep != .Newer { broken.push(law("G4")) }
+    }
+}
+
+priv fn law(name: str) -> verify.FailureId { verify.FailureId.invariant(name, .Custom("law")) }
+
+/// G5: every call ends, if the brain and the hand each take the steps they can.
+impl verify.Temporal<World, Act, Settled, Act> for Call {
+    fn holds(_c: Self, _p: Settled, w: World) -> bool { w.place == .Landed || w.place == .Unknown }
+
+    fn law(_c: Self, a: Act) -> Option<Act> {
+        match a {
+            .Base | .Intent | .Run | .Save | .Land => .Some(a),
+            .Edit | .Mark | .Crash => .None,
+        }
+    }
+
+    fn law_bit(_c: Self, a: Act) -> u8 {
+        for i in 0..ACTS.len() { if ACTS[i] == a { return i.to_u8() } }
+        0
+    }
+
+    fn properties(_c: Self, mut props: Vec<verify.Property<Settled>>, mut fair: Vec<verify.Fairness<Act>>) {
+        props.push(.Eventually { pred: .Yes })
+        for a in [Act.Base, Act.Intent, Act.Run, Act.Save, Act.Land] { fair.push(.Weak { law: a }) }
+    }
+}
+
+/// A host's likely mistake with the core.
+@derive(Copy, Eq)
+priv enum Slip {
+    None
+    /// G1: the host sends the call of a stored intent again.
+    SendAgain
+    /// G2: the host answers the cell before the result is stored.
+    AnswerEarly
+    /// G3: the host reports a conflict as a landing.
+    HideConflict
+    /// G4: the host lands against the files of now.
+    Rebase
+    /// G5: the host does not land a saved result again.
+    KeepWaiting
+}
+
+/// A brain and a hand around the shipped core.
+@derive(Copy)
+priv struct Brain { touch: bool, crashes: u8 = 2, slip: Slip = .None, core: State = State {}, world: World = World {} }
+
+impl verify.Sut<World, Act> for Brain {
+    fn reset(mut b: Self) {
+        b.core = State {}
+        b.world = World {}
+    }
+
+    fn apply(mut b: Self, a: Act) fails { verify.Refused } {
+        let phase = b.core.phase
+        let out = phase >= .Sent
+        match a {
+            .Base => { if b.core.step(.Pass) != .WriteBase { fail verify.Refused {} } },
+            .Intent => {
+                if b.core.step(.StoredIntent) != .Send { fail verify.Refused {} }
+                b.world.snap = b.world.files
+                b.world.inflight = true
+            },
+            .Run => {
+                if !b.world.inflight { fail verify.Refused {} }
+                b.world.inflight = false
+                b.world.runs += 1
+                let plan = b.core.step(.Replied)
+                assert plan == (if phase == .Sent { Plan.Save } else { Plan.Nothing })
+                if b.slip == .AnswerEarly && plan == .Save { b.core.phase = .Saved }
+            },
+            .Save => { if b.core.step(.StoredResult) != .Answer { fail verify.Refused {} } },
+            .Edit => {
+                if !out || b.world.files.edited { fail verify.Refused {} }
+                b.world.files.keep = .Newer
+                b.world.files.edited = true
+            },
+            .Mark => {
+                if !out || b.world.snap == b.world.files { fail verify.Refused {} }
+                b.world.snap = b.world.files
+            },
+            .Land => {
+                if b.core.step(.Answered) != .Apply { fail verify.Refused {} }
+                let clash = b.touch && b.world.files.keep != .Base && b.slip != .Rebase
+                let plan = b.core.step(.Applied { conflict: clash && b.slip != .HideConflict })
+                if !clash {
+                    b.world.files.hand = true
+                    if b.touch || b.slip == .Rebase { b.world.files.keep = .Hand }
+                }
+                b.world.files.settled = true
+                b.world.files.read = read_of(b.core.outcome)
+                assert plan == Plan.Settle(b.core.outcome)
+            },
+            .Crash => {
+                if b.world.crashes == b.crashes { fail verify.Refused {} }
+                b.world.crashes += 1
+                b.world.files = b.world.snap
+                if b.slip == .SendAgain && b.core.stored == .Intent { b.core.stored = .Nothing }
+                let first = b.core.stored == .Intent
+                let settled: Outcome = match b.world.snap.read {
+                    .Success => .Success,
+                    .Conflict => .Conflict,
+                    .Nothing | .Unknown => .Pending,
+                }
+                let plan = b.core.step(.Restarted { settled })
+                // A restart stores the interrupted record once, before the cell reads it.
+                assert (plan == .Interrupt) == first
+                assert (plan == .Answer) == (b.core.phase == .Saved)
+                if b.slip == .KeepWaiting && plan == .Answer { b.core.phase = .Ran }
+            },
+        }
+    }
+
+    fn observe(b: Self) -> World {
+        let w = b.world
+        w.read = read_of(b.core.outcome)
+        w.place = match b.core.phase {
+            .Idle => .Idle,
+            .Based => .Based,
+            .Sent => .Sent,
+            .Ran => .Ran,
+            .Saved => .Saved,
+            .Landed => .Landed,
+            .Unknown => .Unknown,
+        }
+        w.record = match b.core.stored {
+            .Nothing => .None,
+            .Intent => .Intent,
+            .Result => .Result,
+            .Interrupted => .Interrupted,
+        }
+        w
+    }
+}
+
+priv fn read_of(o: Outcome) -> Read {
+    match o {
+        .Pending => .Nothing,
+        .Success => .Success,
+        .Conflict => .Conflict,
+        .Unknown => .Unknown,
+    }
+}
+
+test "G1 to G5 hold over two crashes, and the core takes each step of the model" {
+    // The counts are those that TLC reports in specs/012-delegate/README.md.
+    for touch in [false, true] {
+        let sp = verify.spec<Call, World, Act>(Call { touch })
+        let found = sp.try_explore(.{ name: "delegate" })
+        found.verdict.assert_proved()
+        assert found.space.states_len() == (if touch { 69 } else { 63 })
+        sp.liveness(found.space, .{ name: "delegate" })
+        let brain = Brain { touch }
+        sp.conform(found.space, mut brain, .{ name: "delegate" })
+    }
+}
+
+test "the model finds a planted bug for each law" {
+    let planted: [(str, bool, Bug); 4] = [("G1", false, .Resend), ("G2", false, .AckUnsaved), ("G3", true, .Partial), ("G4", false, .Rebase)]
+    for (name, touch, bug) in planted {
+        let found = verify.spec<Call, World, Act>(Call { touch, bug }).try_explore(.{ name: "delegate" })
+        verify.breaks("$name", found.verdict, .{ op: .Some("$name") }).assert_caught()
+    }
+    let sp = verify.spec<Call, World, Act>(Call { touch: false, bug: .StallThaw })
+    let found = sp.try_explore(.{ name: "delegate" })
+    verify.breaks("G5", sp.try_liveness(found.space, .{ name: "delegate" }), .{ kind: .Some(.Liveness) }).assert_caught()
+}
+
+test "the walk of the core finds a host's slip for each law" {
+    let slips: [(str, bool, Slip); 5] = [
+        ("G1", false, .SendAgain), ("G2", false, .AnswerEarly), ("G3", true, .HideConflict), ("G4", false, .Rebase), ("G5", false, .KeepWaiting),
+    ]
+    for (name, touch, slip) in slips {
+        let sp = verify.spec<Call, World, Act>(Call { touch })
+        let space = sp.explore(.{ name: "delegate" })
+        let brain = Brain { touch, slip }
+        verify.breaks("$name", sp.try_conform(space, mut brain, .{ name: "delegate" }), .{}).assert_caught()
+    }
+}

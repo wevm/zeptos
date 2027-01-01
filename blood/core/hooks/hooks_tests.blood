@@ -1,0 +1,70 @@
+// K7 of specs/015-hooks and the merge that specs/015-hooks/lean proves, over every list of up to three
+// answers out of the ones below. The other laws of the packet belong to the engine.
+namespace core.hooks
+
+/// Answers to PreToolUse: one or two for each stance, and the last five fail.
+const POOL: [str; 12] = [
+    "{}"
+    "{\"decision\":\"approve\",\"reason\":\"a\"}"
+    "{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"b\"}}"
+    "{\"decision\":\"block\",\"reason\":\"c\"}"
+    "{\"decision\":\"block\",\"hookSpecificOutput\":{\"permissionDecision\":\"allow\",\"additionalContext\":\"d\"}}"
+    "{\"hookSpecificOutput\":{\"updatedInput\":{\"n\":1},\"additionalContext\":\"e\"}}"
+    "{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"updatedInput\":{\"n\":2}}}"
+    "null"
+    "[]"
+    "{\"decision\":1}"
+    "{\"decision\":\"block\",\"hookSpecificOutput\":{\"hookEventName\":\"Stop\"}}"
+    "{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"additionalContext\":1}}"
+]
+const SOUND: u64 = 7
+
+/// What each sound answer says alone, by hand.
+const STANCES: [(Decision, str); 7] = [(.Proceed, ""), (.Allow, "a"), (.Ask, "b"), (.Deny, "c"), (.Allow, ""), (.Proceed, ""), (.Deny, "")]
+
+fn merged(list: [u64]) -> Outcome {
+    let out: Vec<u8> = ['[']
+    for i in 0..list.len() {
+        if i > 0 { out.push(',') }
+        out.push_str(POOL[list[i]])
+    }
+    out.push(']')
+    merge(.PreToolUse, out)
+}
+
+/// The outcome by the rules of the packet.
+fn want(list: [u64]) -> Outcome {
+    let o = Outcome {}
+    for i in list {
+        if i >= SOUND { continue }
+        let (decision, reason) = STANCES[i]
+        if decision > o.decision {
+            o.decision = decision
+            o.reason = std.bytes.of_str(reason)
+        }
+        if i == 4 { o.contexts.push(b"d".to_vec()) }
+        if i == 5 { o.contexts.push(b"e".to_vec()) }
+        if o.updated_input.is_none() && (i == 5 || i == 6) { o.updated_input = .Some(std.bytes.of_str(if i == 5 { "{\"n\":1}" } else { "{\"n\":2}" })) }
+    }
+    if o.decision == .Deny { o.updated_input = .None }
+    o
+}
+
+test "K7: the strictest answer wins, and a failed one changes nothing" {
+    let n = POOL.len()
+    for a in 0..n {
+        assert merged([a]) == want([a])
+        for b in 0..n {
+            assert merged([a, b]) == want([a, b])
+            for c in 0..n { assert merged([a, b, c]) == want([a, b, c]) }
+        }
+    }
+}
+
+test "fuzz: an answer of any bytes merges, and only an array adds" (seed: u64, mut t: std.Tape) {
+    let bytes = t.bytes(200)
+    for event in EVENTS {
+        let o = merge(event, bytes)
+        assert o == Outcome {} || bytes.contains('[')
+    }
+}

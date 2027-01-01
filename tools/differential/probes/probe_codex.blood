@@ -1,0 +1,244 @@
+// The codex, generic, grok and gemini harnesses for the differential calls. The input names its members as
+// the Zig does.
+namespace capi
+
+fn codex_env(d: core.json.Doc, o: u32) -> core.harness.codex.shared.Environment from { d } {
+    let env = d.get(o, "env") ?? o
+    core.harness.codex.shared.Environment {
+        workdir: text_in(d, env, "workdir"),
+        shell: text_in(d, env, "shell"),
+        date: text_in(d, env, "date"),
+        timezone: text_in(d, env, "timezone"),
+    }
+}
+
+fn agents_in(d: core.json.Doc, o: u32) -> Option<core.harness.agents.Offer> from { d } {
+    if flag_in(d, o, "agents") { .Some(offer_in(d, o)) } else { .None }
+}
+
+fn tools_in(d: core.json.Doc, o: u32) -> bool { d.get(o, "tools") is .None || flag_in(d, o, "tools") }
+
+fn limit_in(d: core.json.Doc, o: u32) -> Option<u32> {
+    let n = number_in(d, o, "max_tokens", 0)
+    if n == 0 { .None } else { .Some(n.to_u32()) }
+}
+
+fn codex_options(d: core.json.Doc, o: u32, history: [Vec<u8>]) -> core.harness.codex.Options from { d } {
+    let summary: Option<core.harness.codex.Summary> = match d.get(o, "summary") {
+        .Some(s) => .Some(core.harness.codex.Summary { remote: flag_in(d, s, "remote"), manual: flag_in(d, s, "manual"), pre_turn: flag_in(d, s, "pre_turn"), switched: flag_in(d, s, "switched") }),
+        .None => .None,
+    }
+    core.harness.codex.Options {
+        model: text_in(d, o, "model"),
+        effort: text_in(d, o, "effort"),
+        env: codex_env(d, o),
+        session_id: text_in(d, o, "session_id"),
+        turn: number_in(d, o, "turn", 1).to_u32(),
+        host_tools: text_in(d, o, "host_tools"),
+        host_nested: text_in(d, o, "host_nested"),
+        hands: text_in(d, o, "hands"),
+        skills: text_in(d, o, "skills"),
+        instructions: text_in(d, o, "instructions"),
+        sent: if flag_in(d, 0, "reopened") { .Some(core.harness.codex.sent_rules(history)) } else { .None },
+        hand_switched: flag_in(d, o, "hand_switched"),
+        code_mode: flag_in(d, o, "code_mode"),
+        output_schema: text_in(d, o, "output_schema"),
+        agents: agents_in(d, o),
+        summary,
+        system: text_in(d, o, "system"),
+        tools: tools_in(d, o),
+        session_context: text_in(d, o, "session_context"),
+        prompt_context: text_in(d, o, "prompt_context"),
+        interrupted: flag_in(d, o, "interrupted"),
+    }
+}
+
+@export("zeptos_blood_probe_codex")
+pub fn probe_codex(reply: u64, kind: u32, input: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(input) else { return 0 }
+    let options = d.get(0, "options") ?? 0
+    let history = texts_in(d, 0, "history")
+    let o = codex_options(d, options, history)
+    let a = text_in(d, 0, "a")
+    let b = text_in(d, 0, "b")
+    let yes = flag_in(d, 0, "yes")
+    let n = number_in(d, 0, "n", 0)
+    let out: Vec<u8> = []
+    match kind {
+        0 => {
+            for _ in 0..number_in(d, 0, "times", 1) {
+                out.truncate(0)
+                core.harness.codex.push_body(mut out, o, history, a)
+            }
+        },
+        1 => core.harness.codex.push_head(mut out, o),
+        2 => core.harness.codex.push_prompt(mut out, o, n, a, files_in(d), yes),
+        3 => core.harness.codex.push_steer(mut out, o.session_id, n, a, files_in(d)),
+        4 => core.harness.codex.push_summary(mut out, o, n, history, yes, a, b),
+        5 => core.harness.codex.push_summary_request(mut out, yes),
+        6 => core.harness.codex.push_hook_messages(mut out, o.session_id, n, 3, yes, a),
+        7 => core.harness.codex.push_stop(mut out, a),
+        8 => core.harness.codex.push_denied(mut out, a, b),
+        9 => {
+            let hands: Vec<core.harness.codex.Hand> = []
+            for at in items_in(d, 0, "hands") {
+                let place = d.get_text(at, "workspace")
+                hands.push(core.harness.codex.Hand { name: text_in(d, at, "name").to_vec(), workspace: if place is .Some(p) { .Some(p.to_vec()) } else { .None }, tools: number_in(d, at, "tools", 0).to_u32() })
+            }
+            core.harness.codex.push_hands(mut out, hands)
+        },
+        10 => {
+            match core.harness.codex.known(a) {
+                .Some(k) => { out.push_bytes("${k.name} ${k.lite}") },
+                .None => { out.push_bytes("null") },
+            }
+            out.push_bytes(" ${core.harness.codex.default_effort(a)} ${core.harness.codex.comp_hash(a) ?? "null"}")
+        },
+        11 => {
+            let text: Vec<u8> = []
+            for _ in 0..n { text.push_bytes(b) }
+            let .Some(c) = core.harness.codex.history_cut(a, text) else { return 0 }
+            out.push_bytes("${c.head} ${c.tail} ${c.removed} ${c.chars}")
+        },
+        12 => {
+            let catalog: core.harness.codex.Catalog = if flag_in(d, 0, "also") { .CodeMode } else if yes { .Known } else { .Direct }
+            let .Some(effect) = core.harness.codex.effect(a, catalog) else { return 0 }
+            push_effect(mut out, effect)
+        },
+        13 => core.harness.codex.push_output_id(mut out, if yes { "fco_" } else { "ctco_" }, a, n, 7),
+        14 => push_truth(mut out, core.harness.hooks.is_marked(a, core.harness.codex.STOP_MARKER)),
+        _ => { return 0 },
+    }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_generic")
+pub fn probe_generic(reply: u64, kind: u32, input: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(input) else { return 0 }
+    let o = d.get(0, "options") ?? 0
+    let history = texts_in(d, 0, "history")
+    let a = text_in(d, 0, "a")
+    let out: Vec<u8> = []
+    match kind {
+        0 => {
+            core.harness.generic.push_body(mut out, core.harness.generic.Options {
+                model: text_in(d, o, "model"),
+                reader: text_in(d, o, "reader"),
+                env: codex_env(d, o),
+                ask: flag_in(d, o, "ask"),
+                host_tools: text_in(d, o, "host_tools"),
+                instructions: text_in(d, o, "instructions"),
+                skills: text_in(d, o, "skills"),
+                system: text_in(d, o, "system"),
+                tools: tools_in(d, o),
+                agents: agents_in(d, o),
+                effort: text_in(d, o, "effort"),
+            }, history, a)
+        },
+        1 => core.harness.generic.push_prompt(mut out, around_in(d, o), a, files_in(d)),
+        2 => { if flag_in(d, 0, "yes") { core.harness.hooks.push_stop(mut out, a) } else { core.harness.hooks.push_context(mut out, a) } },
+        3 => core.harness.hooks.push_denied(mut out, a, text_in(d, 0, "b")),
+        4 => push_truth(mut out, core.harness.hooks.holds_text(history, a)),
+        5 => push_truth(mut out, core.harness.hooks.is_marked(a, core.harness.hooks.STOP_MARKER)),
+        6 => {
+            let .Some(effect) = core.harness.generic.effect(a) else { return 0 }
+            push_effect(mut out, effect)
+        },
+        _ => { return 0 },
+    }
+    Shim.give(reply, out)
+}
+
+fn around_in(d: core.json.Doc, o: u32) -> core.harness.generic.Around from { d } {
+    core.harness.generic.Around {
+        interrupted: flag_in(d, o, "interrupted"),
+        session_context: text_in(d, o, "session_context"),
+        prompt_context: text_in(d, o, "prompt_context"),
+    }
+}
+
+@export("zeptos_blood_probe_grok")
+pub fn probe_grok(reply: u64, kind: u32, input: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(input) else { return 0 }
+    let at = d.get(0, "options") ?? 0
+    let history = texts_in(d, 0, "history")
+    let servers = servers_in(d, at)
+    let o = core.harness.grok.Options {
+        model: text_in(d, at, "model"),
+        effort: text_in(d, at, "effort"),
+        max_tokens: limit_in(d, at),
+        env: codex_env(d, at),
+        session_id: text_in(d, at, "session_id"),
+        host_tools: text_in(d, at, "host_tools"),
+        mcp_servers: servers,
+        output_schema: text_in(d, at, "output_schema"),
+        instructions: text_in(d, at, "instructions"),
+        skills: text_in(d, at, "skills"),
+        system: text_in(d, at, "system"),
+        tools: tools_in(d, at),
+        agents: agents_in(d, at),
+        summary: flag_in(d, 0, "yes"),
+    }
+    let a = text_in(d, 0, "a")
+    let out: Vec<u8> = []
+    match kind {
+        0 => {
+            core.harness.grok.push_head(mut out)
+            core.harness.grok.push_body(mut out, o, history, a)
+        },
+        1 => core.harness.grok.push_prompt(mut out, o, core.harness.grok.Around {
+            moved: flag_in(d, 0, "yes"),
+            interrupted: flag_in(d, at, "interrupted"),
+            session_context: text_in(d, at, "session_context"),
+            prompt_context: text_in(d, at, "prompt_context"),
+        }, a, files_in(d)),
+        2 => core.harness.grok.push_summary(mut out, o, history, a),
+        3 => core.harness.grok.push_summary_request(mut out),
+        4 => {
+            let name: [u8] = core.harness.grok.workspace_tool(a) ?? ""
+            let .Some(effect) = core.harness.grok.effect(if name.is_empty() { a } else { name }) else { return 0 }
+            push_effect(mut out, effect)
+            out.push_bytes(name)
+        },
+        _ => { return 0 },
+    }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_gemini")
+pub fn probe_gemini(reply: u64, kind: u32, input: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(input) else { return 0 }
+    let o = d.get(0, "options") ?? 0
+    let history = texts_in(d, 0, "history")
+    let a = text_in(d, 0, "a")
+    let out: Vec<u8> = []
+    match kind {
+        0 => {
+            core.harness.gemini.push_body(mut out, core.harness.gemini.Options {
+                model: text_in(d, o, "model"),
+                reader: text_in(d, o, "reader"),
+                env: codex_env(d, o),
+                ask: flag_in(d, o, "ask"),
+                host_tools: text_in(d, o, "host_tools"),
+                instructions: text_in(d, o, "instructions"),
+                skills: text_in(d, o, "skills"),
+                system: text_in(d, o, "system"),
+                tools: tools_in(d, o),
+                agents: agents_in(d, o),
+                effort: text_in(d, o, "effort"),
+                max_tokens: limit_in(d, o),
+                summary: flag_in(d, 0, "yes"),
+            }, history, a)
+        },
+        1 => core.harness.gemini.push_prompt(mut out, around_in(d, o), a, files_in(d)),
+        2 => core.harness.gemini.push_summary(mut out, history, a),
+        3 => core.harness.gemini.push_summary_request(mut out),
+        4 => core.harness.gemini.push_notice(mut out, a),
+        5 => {
+            push_truth(mut out, core.harness.gemini.known_model(a))
+            if core.harness.gemini.effect(a) is .Some(effect) { push_effect(mut out, effect) }
+        },
+        _ => { return 0 },
+    }
+    Shim.give(reply, out)
+}

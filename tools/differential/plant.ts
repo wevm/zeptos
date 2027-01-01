@@ -27,7 +27,7 @@ try {
     if (only && plant.name !== only) continue
 
     const tree = Path.join(work, plant.name)
-    for (const part of ['blood', 'tools/wasm', 'workspace.blood', 'package.lock'])
+    for (const part of ['blood', 'tools/differential/probes', 'tools/wasm', 'workspace.blood', 'package.lock'])
       Fs.cpSync(Path.join(root, part), Path.join(tree, part), { recursive: true })
     const file = Path.join(tree, plant.file)
     const parts = Fs.readFileSync(file, 'utf8').split(plant.find)

@@ -1,0 +1,52 @@
+// The `<environment_context>` of Codex CLI, which the `generic` harness sends too. Each value is escaped
+// for XML and then for JSON.
+namespace core.harness.codex.shared
+
+/// The machine and the workspace as the model reads them.
+@derive(Copy)
+pub struct Environment {
+    pub workdir: [u8]
+    pub shell: [u8]
+    pub date: [u8]
+    /// An IANA name, such as `Etc/UTC`.
+    pub timezone: [u8]
+}
+
+pub const ENVIRONMENT_HEAD: str = "<environment_context>"
+
+/// Appends the environment of an unrestricted session, escaped.
+pub fn push_environment(mut out: Vec<u8>, env: Environment) {
+    out.push_bytes(ENVIRONMENT_HEAD)
+    out.push_bytes(r"\n  <cwd>")
+    push_xml(mut out, env.workdir)
+    out.push_bytes(r"</cwd>\n  <shell>")
+    push_xml(mut out, env.shell)
+    out.push_bytes(r"</shell>\n  <current_date>")
+    push_xml(mut out, env.date)
+    out.push_bytes(r"</current_date>\n  <timezone>")
+    push_xml(mut out, env.timezone)
+    out.push_bytes(r"</timezone>\n  <filesystem><workspace_roots><root>")
+    push_xml(mut out, env.workdir)
+    out.push_bytes(r#"</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>"#)
+}
+
+fn push_xml(mut out: Vec<u8>, text: [u8]) {
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let entity = match text[i] {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&apos;",
+            _ => { continue },
+        }
+        core.json.push_escaped(mut out, text[from..i])
+        out.push_bytes(entity)
+        from = i + 1
+    }
+    core.json.push_escaped(mut out, text[from..])
+}
+
+/// Appends the text `text` of this package.
+pub fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }

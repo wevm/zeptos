@@ -1,0 +1,642 @@
+// The model of specs/010-tree/tla/Tree.tla, which `verify` explores whole at the bounds of its configs,
+// and a host that carries out the plans of the shipped `State.step` in the model's world. Nodes count
+// from 0 here, as the core numbers them.
+namespace core.tree
+
+/// The most nodes and messages of a config.
+priv const MAX_NODES: u64 = 4
+priv const MAX_SENT: u64 = 2
+
+@derive(Copy, Eq, Hash)
+priv enum At { Absent, Pending, Running, Completed, Closing, Closed }
+
+/// The route that the host carries for a finished node.
+@derive(Copy, Eq, Hash)
+priv enum Flight { None, Route, Delivered }
+
+@derive(Copy, Eq, Hash)
+priv struct Spot {
+    at: At = .Absent
+    /// `MAX_NODES` for the root and for a node that is absent.
+    parent: u8 = 4
+    depth: u8 = 0
+    grant: u8 = 0
+    spent: u8 = 0
+    held: u8 = 0
+    revision: u8 = 0
+    routed: u8 = 0
+    flight: Flight = .None
+    /// The last revision whose key the parent's journal holds.
+    known: u8 = 0
+    /// How often the parent admitted a completion.
+    admits: u8 = 0
+    /// The newest message that the node read, which counts from 1.
+    last_read: u8 = 0
+    /// How often the id was handed out.
+    made: u8 = 0
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Letter { Unsent, Queued, Read, Refused, Dropped }
+
+@derive(Copy, Eq, Hash)
+priv struct Sent { to: u8 = 4, state: Letter = .Unsent }
+
+@derive(Copy, Eq, Hash)
+priv struct World {
+    nodes: [Spot; 4]
+    sent: [Sent; 2] = [Sent {}; 2]
+    /// The messages sent, and the ids used.
+    clock: u8 = 0
+    next: u8 = 1
+    /// A caller that the policy does not allow closed a node, or a message reached a node that had not
+    /// started or was closing.
+    breach: bool = false
+    /// A node closed one that is not below it, which only a policy past the default allows.
+    side_close: bool = false
+    spends: u8 = 0
+    crashes: u8 = 0
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act {
+    Spawn { caller: u8, grant: u8 }
+    HostSpawn { parent: u8, grant: u8 }
+    Start { node: u8 }
+    Send { source: u8, target: u8 }
+    Read { node: u8 }
+    Finish { node: u8 }
+    Deliver { node: u8 }
+    Confirm { node: u8 }
+    Recover { node: u8 }
+    Spend { node: u8 }
+    /// The caller `MAX_NODES` is the host.
+    Close { caller: u8, node: u8 }
+    Stop
+    Crash
+}
+
+@derive(Copy, Eq, Show)
+priv enum Bug {
+    None, IgnoreDepth, ReuseId, NoCap, NewestFirst, AdmitAgain, NoRecover, ConfirmLatest, AnyCaller, MessageClosing,
+    ParentFirst, KeepUnread, HostSpawnClosed, Overspend,
+}
+
+/// The constants of a config. `kin` is `max_up` of every rule.
+@derive(Copy)
+priv struct Config {
+    nodes: u8 = 3
+    depth: u8 = 2
+    cap: u8 = 1
+    budget: u8 = 2
+    /// Each grant is at least 1.
+    max_grant: u8 = 1
+    spends: u8 = 0
+    messages: u8 = 0
+    crashes: u8 = 0
+    revisions: u8 = 1
+    kin: u8 = 0
+    bug: Bug = .None
+}
+
+priv const HOST_ID: u8 = 4
+
+priv fn Spot.is_open(n: Spot) -> bool { n.at == .Pending || n.at == .Running || n.at == .Completed }
+priv fn Spot.is_started(n: Spot) -> bool { n.at == .Running || n.at == .Completed }
+
+priv fn World.get(w: World, id: u8) -> Spot { w.nodes[id.to_u64()] }
+
+/// Whether `a` is `b` or an ancestor of it.
+priv fn World.above(w: World, a: u8, b: u8) -> bool {
+    let at = b
+    while at != 4 {
+        if at == a { return true }
+        at = w.get(at).parent
+    }
+    false
+}
+
+/// E4 as the chapter states it: the caller is at most `kin` steps below the deepest common ancestor, and
+/// the target is neither the caller nor above it.
+priv fn World.allowed(w: World, c: Config, caller: u8, target: u8) -> bool {
+    if w.above(target, caller) { return false }
+    let top = caller
+    while !w.above(top, target) { top = w.get(top).parent }
+    w.get(caller).depth - w.get(top).depth <= c.kin
+}
+
+priv fn World.queued(w: World, id: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..MAX_SENT { if w.sent[i].to == id && w.sent[i].state == .Queued { out.push(i.to_u8() + 1) } }
+    out
+}
+
+priv fn World.open_children(w: World, id: u8) -> u8 {
+    let count: u8 = 0
+    for n in w.nodes { if n.parent == id && n.at != .Closed { count += 1 } }
+    count
+}
+
+priv fn World.spawn(w: World, c: Config, parent: u8, grant: u8) -> Option<World> {
+    let above = w.get(parent)
+    if above.depth >= c.depth && c.bug != .IgnoreDepth { return .None }
+    if above.spent + above.held + grant > above.grant { return .None }
+    let id = w.next
+    if c.bug == .ReuseId { for i in 0..MAX_NODES { if w.nodes[i].at == .Closed { id = i.to_u8() } } }
+    if id >= c.nodes { return .None }
+    let n = w
+    let made = w.get(id).made + 1
+    n.nodes[id.to_u64()].at = .Pending
+    n.nodes[id.to_u64()].parent = parent
+    n.nodes[id.to_u64()].depth = above.depth + 1
+    n.nodes[id.to_u64()].grant = grant
+    n.nodes[id.to_u64()].spent = 0
+    n.nodes[id.to_u64()].held = 0
+    n.nodes[id.to_u64()].made = made
+    n.nodes[parent.to_u64()].held += grant
+    if id == w.next { n.next += 1 }
+    .Some(n)
+}
+
+priv fn World.stop(w: World, c: Config) -> Option<World> {
+    for i in 0..MAX_NODES {
+        let s = w.nodes[i]
+        let id = i.to_u8()
+        if s.at != .Closing || (w.open_children(id) != 0 && c.bug != .ParentFirst) { continue }
+        let n = w
+        n.nodes[i].at = .Closed
+        if c.bug != .KeepUnread { for m in w.queued(id) { n.sent[(m - 1).to_u64()].state = .Dropped } }
+        n.nodes[s.parent.to_u64()].held -= s.grant
+        n.nodes[s.parent.to_u64()].spent += s.spent
+        return .Some(n)
+    }
+    .None
+}
+
+impl verify.Named<Act> for Config {
+    fn action_name(_c: Self, a: Act) -> str { "$a" }
+}
+
+impl verify.Model<World, Act> for Config {
+    fn init(c: Self, mut out: Vec<World>) {
+        let w = World { nodes: [Spot {}; 4] }
+        w.nodes[0] = Spot { at: .Running, grant: c.budget, made: 1 }
+        out.push(w)
+    }
+
+    // Every action of each node, so `conform` also asks the core to refuse those that the model does not
+    // enable. The bounds of a config are no rule of the core, so an action past one is left out.
+    fn actions(c: Self, w: World, mut out: Vec<Act>) {
+        for i in 0..w.next {
+            let s = w.get(i)
+            for grant in 1..c.max_grant + 1 {
+                out.push(.Spawn { caller: i, grant })
+                out.push(.HostSpawn { parent: i, grant })
+            }
+            out.push(.Start { node: i })
+            if w.clock < c.messages { for target in 0..c.nodes { out.push(.Send { source: i, target }) } }
+            out.push(.Read { node: i })
+            if i != 0 && s.revision < c.revisions { out.push(.Finish { node: i }) }
+            out.push(.Deliver { node: i })
+            out.push(.Confirm { node: i })
+            out.push(.Recover { node: i })
+            if w.spends < c.spends { out.push(.Spend { node: i }) }
+            // No node closes the root, and its host closes it with the session, not with a step.
+            if i != 0 { out.push(.Close { caller: HOST_ID, node: i }) }
+            for caller in 0..w.next { out.push(.Close { caller, node: i }) }
+        }
+        out.push(.Stop)
+        if w.crashes < c.crashes { out.push(.Crash) }
+    }
+
+    fn step(c: Self, w: World, a: Act) -> Option<World> {
+        let n = w
+        match a {
+            .Spawn { caller, grant } => {
+                if w.get(caller).at != .Running { return .None }
+                return w.spawn(c, caller, grant)
+            },
+            // D-10: the host spawns for a node in a conversation, a turn that the tree does not count.
+            .HostSpawn { parent, grant } => {
+                if !w.get(parent).is_started() && c.bug != .HostSpawnClosed { return .None }
+                return w.spawn(c, parent, grant)
+            },
+            .Start(id) => {
+                if w.get(id).at != .Pending { return .None }
+                n.nodes[id.to_u64()].at = .Running
+            },
+            .Send { source, target } => {
+                if w.get(source).at != .Running || source == target { return .None }
+                let live = w.get(target).is_started()
+                let reached = live || (c.bug == .MessageClosing && w.get(target).at == .Closing)
+                let room = w.queued(target).len() < c.cap.to_u64() || c.bug == .NoCap
+                n.sent[w.clock.to_u64()] = Sent { to: target, state: if reached && room { .Queued } else { .Refused } }
+                if reached && room && !live { n.breach = true }
+                n.clock += 1
+            },
+            .Read(id) => {
+                let queue = w.queued(id)
+                if !w.get(id).is_started() || queue.is_empty() { return .None }
+                let m = if c.bug == .NewestFirst { queue[queue.len() - 1] } else { queue[0] }
+                n.sent[(m - 1).to_u64()].state = .Read
+                n.nodes[id.to_u64()].last_read = m
+                n.nodes[id.to_u64()].at = .Running
+            },
+            .Finish(id) => {
+                let s = w.get(id)
+                if s.at != .Running { return .None }
+                n.nodes[id.to_u64()].at = .Completed
+                n.nodes[id.to_u64()].revision += 1
+                // A route that was delivered is confirmed first.
+                if s.flight != .Delivered { n.nodes[id.to_u64()].flight = .Route }
+            },
+            .Deliver(id) => {
+                let s = w.get(id)
+                if s.flight != .Route || !w.get(s.parent).is_open() { return .None }
+                if s.known != s.revision || c.bug == .AdmitAgain { n.nodes[id.to_u64()].admits += 1 }
+                n.nodes[id.to_u64()].known = s.revision
+                n.nodes[id.to_u64()].flight = .Delivered
+            },
+            .Confirm(id) => {
+                let s = w.get(id)
+                if s.flight != .Delivered { return .None }
+                let routed = if c.bug == .ConfirmLatest { s.revision } else { s.known }
+                n.nodes[id.to_u64()].routed = routed
+                n.nodes[id.to_u64()].flight = if routed < s.revision { .Route } else { .None }
+            },
+            .Recover(id) => {
+                let s = w.get(id)
+                if s.flight != .None || s.routed >= s.revision || c.bug == .NoRecover { return .None }
+                n.nodes[id.to_u64()].flight = .Route
+            },
+            .Spend(id) => {
+                let s = w.get(id)
+                let held: u8 = if c.bug == .Overspend { 0 } else { s.held }
+                if s.at != .Running || s.spent + held >= s.grant { return .None }
+                n.nodes[id.to_u64()].spent += 1
+                n.spends += 1
+            },
+            .Close { caller, node } => {
+                if !w.get(node).is_open() { return .None }
+                if caller != HOST_ID {
+                    let may = w.allowed(c, caller, node)
+                    if w.get(caller).at != .Running || caller == node { return .None }
+                    if !may && (c.bug != .AnyCaller || node == 0) { return .None }
+                    if !may { n.breach = true }
+                    if !w.above(caller, node) { n.side_close = true }
+                }
+                for i in 0..MAX_NODES { if w.nodes[i].is_open() && w.above(node, i.to_u8()) { n.nodes[i].at = .Closing } }
+            },
+            .Stop => { return w.stop(c) },
+            // The routes that the host carried are lost, and the tree stays as its log has it.
+            .Crash => {
+                let lost = false
+                for i in 0..MAX_NODES {
+                    if w.nodes[i].flight != .None { lost = true }
+                    n.nodes[i].flight = .None
+                }
+                if !lost { return .None }
+                n.crashes += 1
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(c: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        for i in 0..MAX_NODES {
+            let s = w.nodes[i]
+            let id = i.to_u8()
+            if s.made > 1 { broken.push(law("E1")) }
+            if i != 0 && s.at != .Absent {
+                if s.parent >= id || s.depth != w.get(s.parent).depth + 1 || s.depth > c.depth { broken.push(law("E1")) }
+            }
+            let queue = w.queued(id)
+            if queue.len() > c.cap.to_u64() { broken.push(law("E2")) }
+            for m in queue { if m <= s.last_read { broken.push(law("E2")) } }
+            if s.admits > s.known || s.routed > s.known { broken.push(law("E3")) }
+            if s.at == .Closed && (w.open_children(id) != 0 || !queue.is_empty()) { broken.push(law("E5")) }
+            let grants: u8 = 0
+            for child in w.nodes { if child.parent == id && child.at != .Closed { grants += child.grant } }
+            if s.spent + s.held > s.grant || s.held != grants { broken.push(law("E6")) }
+        }
+        if w.breach { broken.push(law("E4")) }
+    }
+}
+
+priv fn law(name: str) -> verify.FailureId { verify.FailureId.invariant(name, .Custom("law")) }
+
+/// What the progress of E3 reads: a revision that is not confirmed, and the end of its route.
+@derive(Copy, Eq)
+priv enum Route { Owed { node: u8 }, Ended { node: u8 } }
+
+impl verify.Temporal<World, Act, Route, u8> for Config {
+    fn holds(_c: Self, r: Route, w: World) -> bool {
+        match r {
+            .Owed(id) => w.get(id).revision > w.get(id).routed,
+            .Ended(id) => {
+                let s = w.get(id)
+                s.routed == s.revision || (s.parent != 4 && !w.get(s.parent).is_open())
+            },
+        }
+    }
+
+    // The host keeps delivering, confirming, recovering and stopping.
+    fn law(_c: Self, a: Act) -> Option<u8> {
+        match a {
+            .Stop => .Some(0),
+            .Deliver(id) => .Some(1 + 3 * id),
+            .Confirm(id) => .Some(2 + 3 * id),
+            .Recover(id) => .Some(3 + 3 * id),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_c: Self, bit: u8) -> u8 { bit }
+
+    fn properties(c: Self, mut props: Vec<verify.Property<Route>>, mut fair: Vec<verify.Fairness<u8>>) {
+        for id in 1..c.nodes { props.push(.LeadsTo { trigger: .Owed(id), response: .Ended(id) }) }
+        for bit in 0..3 * c.nodes + 1 { fair.push(.Weak { law: bit }) }
+    }
+}
+
+/// A host's likely mistake, or a rule that the core lost, as the host sees it.
+@derive(Copy, Eq, Show)
+priv enum Slip {
+    None
+    /// E1: the depth limit is one too deep.
+    Deeper
+    /// E2: the limit of unread messages is one too high.
+    NoCap
+    /// E3: the parent's journal is not asked.
+    AdmitAgain
+    /// E4: a node closes as the host.
+    AsHost
+    /// E5: a parent stops before its children.
+    ParentFirst
+    /// E6: a spend forgets the grants.
+    Overspend
+}
+
+/// A host around the shipped core. `world` holds what the core does not: the journals, the routes and
+/// the messages.
+priv struct Lab { config: Config, slip: Slip = .None, core: State, world: World }
+
+priv fn Lab.new(c: Config, slip: Slip) -> Lab {
+    let lab = Lab { config: c, slip, core: State.new(1, Limits {}, Policy {}, 0), world: World { nodes: [Spot {}; 4] } }
+    verify.Sut.reset(mut lab)
+    lab
+}
+
+priv fn Lab.created(mut lab: Lab, caller: u32, parent: u8, grant: u8) fails { verify.Refused } {
+    let .Created(id) = lab.core.step(.Spawn { caller, parent: parent.to_u32(), grant: grant.to_u64() }) else { fail verify.Refused {} }
+    lab.world.nodes[id.to_u64()].made += 1
+}
+
+impl verify.Sut<World, Act> for Lab {
+    fn reset(mut lab: Self) {
+        let c = lab.config
+        let rule = Rule { max_up: c.kin }
+        let deeper: u8 = if lab.slip == .Deeper { 1 } else { 0 }
+        let more: u8 = if lab.slip == .NoCap { 1 } else { 0 }
+        let limits = Limits { max_depth: c.depth + deeper, unread: (c.cap + more).to_u32() }
+        let policy = Policy { delegate: rule, interrupt: rule, close: rule, budget: rule }
+        lab.core = State.new(c.nodes.to_u32(), limits, policy, c.budget.to_u64())
+        lab.world = World { nodes: [Spot {}; 4] }
+        lab.world.nodes[0].made = 1
+    }
+
+    fn apply(mut lab: Self, a: Act) fails { verify.Refused } {
+        match a {
+            .Spawn { caller, grant } => { lab.created(caller.to_u32(), caller, grant)? },
+            .HostSpawn { parent, grant } => { lab.created(HOST, parent, grant)? },
+            .Start(id) => { if lab.core.step(.Start { node: id.to_u32() }) != .Nothing { fail verify.Refused {} } },
+            .Send { source, target } => {
+                // The model refuses a message whose sender cannot send, and stores the other refusals.
+                let state: Letter = match lab.core.step(.Message { source: source.to_u32(), target: target.to_u32() }) {
+                    .Admit => .Queued,
+                    .Refused(.NotRunning) | .Refused(.Itself) => fail verify.Refused {},
+                    _ => .Refused,
+                }
+                lab.world.sent[lab.world.clock.to_u64()] = Sent { to: target, state }
+                lab.world.clock += 1
+            },
+            .Read(id) => {
+                // The host lists its unread messages in no order of its own.
+                let pending: Vec<u64> = []
+                for m in lab.world.queued(id) { pending.push(m.to_u64()) }
+                pending.reverse()
+                let .Take(seq) = lab.core.step(.Read { node: id.to_u32(), pending }) else { fail verify.Refused {} }
+                lab.world.sent[seq - 1].state = .Read
+                lab.world.nodes[id.to_u64()].last_read = seq.to_u8()
+            },
+            .Finish(id) => {
+                if !(lab.core.step(.Finish { node: id.to_u32(), outcome: .Completed }) is .Route(_)) { fail verify.Refused {} }
+                if lab.world.get(id).flight != .Delivered { lab.world.nodes[id.to_u64()].flight = .Route }
+            },
+            .Deliver(id) => {
+                if lab.world.get(id).flight != .Route { fail verify.Refused {} }
+                let revision = lab.core.node(id.to_u32()).revision.to_u8()
+                let known = lab.world.get(id).known == revision && lab.slip != .AdmitAgain
+                match lab.core.step(.Deliver { node: id.to_u32(), known }) {
+                    .Admit => { lab.world.nodes[id.to_u64()].admits += 1 },
+                    .Existing => {},
+                    _ => fail verify.Refused {},
+                }
+                lab.world.nodes[id.to_u64()].known = revision
+                lab.world.nodes[id.to_u64()].flight = .Delivered
+            },
+            .Confirm(id) => {
+                let s = lab.world.get(id)
+                if s.flight != .Delivered { fail verify.Refused {} }
+                lab.core.step(.Routed { node: id.to_u32(), revision: s.known.to_u32() })
+                let owed = lab.core.step(.Recover { node: id.to_u32() }) is .Route(_)
+                lab.world.nodes[id.to_u64()].flight = if owed { .Route } else { .None }
+            },
+            .Recover(id) => {
+                if lab.world.get(id).flight != .None { fail verify.Refused {} }
+                if !(lab.core.step(.Recover { node: id.to_u32() }) is .Route(_)) { fail verify.Refused {} }
+                lab.world.nodes[id.to_u64()].flight = .Route
+            },
+            .Spend(id) => {
+                let held = lab.core.nodes[id.to_u64()].held
+                if lab.slip == .Overspend { lab.core.nodes[id.to_u64()].held = 0 }
+                let plan = lab.core.step(.Spend { node: id.to_u32(), units: 1 })
+                lab.core.nodes[id.to_u64()].held = held
+                if plan != .Nothing { fail verify.Refused {} }
+                lab.world.spends += 1
+            },
+            .Close { caller, node } => {
+                let source = if caller == HOST_ID || lab.slip == .AsHost { HOST } else { caller.to_u32() }
+                if lab.core.step(.Close { caller: source, node: node.to_u32() }) != .Close { fail verify.Refused {} }
+                if caller != HOST_ID && !lab.core.is_ancestor(caller.to_u32(), node.to_u32()) { lab.world.side_close = true }
+            },
+            .Stop => {
+                let next = lab.core.step(.StopNext)
+                if lab.slip == .ParentFirst {
+                    for i in 0..lab.core.nodes.len() {
+                        if lab.core.nodes[i].status == .Closing {
+                            lab.core.nodes[i].live = 0
+                            next = .Stop(i.to_u32())
+                            break
+                        }
+                    }
+                }
+                let .Stop(id) = next else { fail verify.Refused {} }
+                let queue = lab.world.queued(id.to_u8())
+                if lab.core.step(.Stopped { node: id }) != Plan.Dropped(queue.len().to_u32()) { fail verify.Refused {} }
+                for m in queue { lab.world.sent[(m - 1).to_u64()].state = .Dropped }
+            },
+            .Crash => {
+                let lost = false
+                for i in 0..MAX_NODES {
+                    if lab.world.nodes[i].flight != .None { lost = true }
+                    lab.world.nodes[i].flight = .None
+                }
+                if !lost { fail verify.Refused {} }
+                lab.world.crashes += 1
+            },
+        }
+    }
+
+    fn observe(lab: Self) -> World {
+        let w = lab.world
+        w.next = lab.core.count().to_u8()
+        for i in 0..lab.core.nodes.len() {
+            let n = lab.core.nodes[i]
+            w.nodes[i].at = match n.status {
+                .Pending => .Pending,
+                .Running => .Running,
+                .Completed => .Completed,
+                .Closing => .Closing,
+                .Closed => .Closed,
+                .Interrupted | .Failed => .Absent,
+            }
+            w.nodes[i].parent = if n.parent == NONE { 4 } else { n.parent.to_u8() }
+            w.nodes[i].depth = n.depth
+            w.nodes[i].grant = n.grant.to_u8()
+            w.nodes[i].spent = n.spent.to_u8()
+            w.nodes[i].held = n.held.to_u8()
+            w.nodes[i].revision = n.revision.to_u8()
+            w.nodes[i].routed = n.routed.to_u8()
+            // The core counts what the host lists.
+            if n.unread.to_u64() != lab.world.queued(i.to_u8()).len() { w.breach = true }
+        }
+        w
+    }
+}
+
+priv const DESIGN: Config = Config { nodes: 4, budget: 3, spends: 1 }
+priv const CRASHY: Config = Config { spends: 1, messages: 1, crashes: 1 }
+priv const MESSAGES: Config = Config { cap: 2, messages: 2 }
+priv const BUDGET: Config = Config { budget: 3, max_grant: 2, spends: 2 }
+priv const AGAIN: Config = Config { messages: 1, crashes: 1, revisions: 2 }
+priv const KIN: Config = Config { nodes: 4, budget: 3, spends: 1, kin: 2 }
+
+/// Explores the config, whose state count is the one that TLC reports in specs/010-tree/README.md, and
+/// walks the core along each edge.
+priv fn prove(c: Config, states: u64) needs { std.test.Asserts } {
+    let sp = verify.spec<Config, World, Act>(c)
+    let found = sp.try_explore(.{ name: "tree" })
+    found.verdict.assert_proved()
+    assert found.space.states_len() == states
+    sp.liveness(found.space, .{ name: "tree" })
+    let lab = Lab.new(c, .None)
+    sp.conform(found.space, mut lab, .{ name: "tree" })
+}
+
+test "the laws hold and the core follows the model: tree.cfg" { prove(DESIGN, 29_175) }
+test "the laws hold and the core follows the model: tree-crashy.cfg" { prove(CRASHY, 34_156) }
+test "the laws hold and the core follows the model: tree-messages.cfg" { prove(MESSAGES, 19_709) }
+test "the laws hold and the core follows the model: tree-budget.cfg" { prove(BUDGET, 5_848) }
+test "the laws hold and the core follows the model: tree-again.cfg" { prove(AGAIN, 14_355) }
+test "the laws hold and the core follows the model: tree-kin.cfg" { prove(KIN, 54_023) }
+
+test "the model finds each planted bug by its law" {
+    let small = Config { nodes: 3, depth: 1, budget: 2 }
+    let planted: [(str, Config); 12] = [
+        ("E1", Config { bug: .IgnoreDepth, ..small }),
+        ("E1", Config { bug: .ReuseId, ..small }),
+        ("E2", Config { bug: .NoCap, messages: 2, ..small }),
+        ("E2", Config { bug: .NewestFirst, messages: 2, cap: 2, ..small }),
+        ("E3", Config { bug: .AdmitAgain, crashes: 1, ..small }),
+        ("E3", Config { bug: .ConfirmLatest, messages: 1, revisions: 2, ..small }),
+        ("E4", Config { bug: .AnyCaller, ..small }),
+        ("E4", Config { bug: .MessageClosing, messages: 1, ..small }),
+        ("E5", Config { bug: .ParentFirst }),
+        ("E5", Config { bug: .KeepUnread, messages: 1, ..small }),
+        ("E5", Config { bug: .HostSpawnClosed }),
+        ("E6", Config { bug: .Overspend, spends: 2, ..small }),
+    ]
+    for (name, c) in planted {
+        let found = verify.spec<Config, World, Act>(c).try_explore(.{ name: "tree" })
+        verify.breaks("$name ${c.bug}", found.verdict, .{ op: .Some("$name") }).assert_caught()
+    }
+    let sp = verify.spec<Config, World, Act>(Config { bug: .NoRecover, crashes: 1, ..small })
+    let found = sp.try_explore(.{ name: "tree" })
+    verify.breaks("E3 NoRecover", sp.try_liveness(found.space, .{ name: "tree" }), .{ kind: .Some(.Liveness) }).assert_caught()
+}
+
+test "the walk of the core finds a lost rule of each law" {
+    let slips: [(Slip, Config); 6] = [
+        (.Deeper, Config { depth: 1 }), (.NoCap, Config { messages: 2 }), (.AdmitAgain, Config { crashes: 1 }),
+        (.AsHost, Config {}), (.ParentFirst, Config {}), (.Overspend, Config { spends: 2 }),
+    ]
+    for (slip, c) in slips {
+        let sp = verify.spec<Config, World, Act>(c)
+        let space = sp.explore(.{ name: "tree" })
+        let lab = Lab.new(c, slip)
+        verify.breaks("$slip", sp.try_conform(space, mut lab, .{ name: "tree" }), .{}).assert_caught()
+    }
+}
+
+/// A tree of `nodes` nodes, each under one of those before it.
+priv fn grown(mut t: std.Tape, nodes: u32, budget: u64) -> State {
+    let s = State.new(nodes, Limits { max_depth: 8, max_concurrent: nodes }, Policy {}, budget)
+    for id in 1..nodes {
+        s.step(.Spawn { caller: HOST, parent: t.pick(id.to_u64()).to_u32(), grant: 0 })
+        if s.has(id) { s.step(.Start { node: id }) }
+    }
+    s
+}
+
+test "E4: the relation counts the steps to the deepest common ancestor" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        let s = grown(mut t, 12, 0)
+        let a = t.pick(s.count().to_u64()).to_u32()
+        let b = t.pick(s.count().to_u64()).to_u32()
+        // Each ancestor of `a` or `a` itself, from the deepest.
+        let top = a
+        let up: u8 = 0
+        while top != b && !s.is_ancestor(top, b) {
+            top = s.node(top).parent
+            up += 1
+        }
+        let down = s.node(b).depth - s.node(top).depth
+        // Nothing manages itself or a node above it, whatever the policy.
+        let rule = Rule { max_up: 255 }
+        s.policy = Policy { delegate: rule, interrupt: rule, close: rule, budget: rule }
+        let may = a != b && !s.is_ancestor(b, a)
+        s.relation(a, b) == Relation { up, down } && s.allows(.Interrupt, a, b) == may
+    }
+}
+
+// The TLA+ model sets no budget after a spawn.
+test "E6: a changed budget covers what a node spent and granted" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        let s = grown(mut t, 6, 40)
+        for _ in 0..30 {
+            let node = t.pick(s.count().to_u64()).to_u32()
+            let caller = if t.bool() { HOST } else { t.pick(s.count().to_u64()).to_u32() }
+            let units = t.pick(50)
+            if t.bool() { s.step(.Budget { caller, node, grant: units }) } else { s.step(.Spend { node, units }) }
+        }
+        let held: Vec<u64> = std.Vec.filled<u64>(s.nodes.len(), 0)
+        for n in s.nodes { if n.parent != NONE { held[n.parent.to_u64()] += n.grant } }
+        let kept = true
+        for i in 0..s.nodes.len() {
+            let n = s.nodes[i]
+            if n.held != held[i] || n.spent + n.held > n.grant { kept = false }
+        }
+        kept
+    }
+}

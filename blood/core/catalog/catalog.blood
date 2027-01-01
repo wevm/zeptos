@@ -1,0 +1,280 @@
+// The provider catalog: each model vendor as data, with its base URL, the wire protocols it serves, the
+// variables that hold its key, and its models' context windows and prices. Ports src/core/catalog.zig at
+// 1ae7751b. Its laws are in specs/014-providers. The engine never reads it. A host does, to choose the
+// harness, the base URL and the credential it sends.
+//
+// The list is a text, providers.inc, which `zig build providers` writes. A host links it with `#embed` and
+// passes it in, since a package without I/O has no file to read (list.blood).
+//
+// The routing rule: a model runs over the protocol that its definition lists for it, or else the
+// provider's own, and the protocol picks the harness. A harness that the caller names picks the protocol
+// instead, so a provider that does not serve it has no route. An unknown model has a route, since a
+// provider may add models at any time.
+namespace core.catalog
+
+@derive(Copy, Eq, Show)
+pub enum Protocol { AnthropicMessages, OpenaiResponses, OpenaiChatCompletions, GeminiInteractions }
+
+const PROTOCOLS: [Protocol; 4] = [
+    .AnthropicMessages, .OpenaiResponses, .OpenaiChatCompletions, .GeminiInteractions,
+]
+
+/// The protocol's name in a host's options and files.
+pub fn Protocol.name(p: Protocol) -> [u8] {
+    match p {
+        .AnthropicMessages => b"anthropic-messages",
+        .OpenaiResponses => b"openai-responses",
+        .OpenaiChatCompletions => b"openai-chat-completions",
+        .GeminiInteractions => b"gemini-interactions",
+    }
+}
+
+/// The word that stands for the protocol in the list and in a model's line.
+pub fn Protocol.word(p: Protocol) -> [u8] {
+    match p {
+        .AnthropicMessages => b"messages",
+        .OpenaiResponses => b"responses",
+        .OpenaiChatCompletions => b"chat",
+        .GeminiInteractions => b"interactions",
+    }
+}
+
+pub fn parse_protocol(name: [u8]) -> Option<Protocol> {
+    for p in PROTOCOLS { if p.name() == name { return .Some(p) } }
+    .None
+}
+
+fn protocol_of(word: [u8]) -> Option<Protocol> {
+    for p in PROTOCOLS { if p.word() == word { return .Some(p) } }
+    .None
+}
+
+/// Whether the key goes as `authorization: Bearer KEY`, not in `key_header`.
+pub fn Protocol.bearer(p: Protocol) -> bool { p == .OpenaiResponses || p == .OpenaiChatCompletions }
+
+/// The header that carries a key which is no bearer token.
+pub fn Protocol.key_header(p: Protocol) -> [u8] {
+    if p == .GeminiInteractions { b"x-goog-api-key" } else { b"x-api-key" }
+}
+
+/// The harnesses that a session runs a model on. `Plain` sends Messages without tools of its own, and
+/// runs only when the caller names it.
+@derive(Copy, Eq, Show)
+pub enum Harness { Claude, Codex, Generic, Grok, Plain, Gemini }
+
+const HARNESSES: [Harness; 6] = [.Claude, .Codex, .Generic, .Grok, .Plain, .Gemini]
+
+pub fn Harness.name(h: Harness) -> [u8] {
+    match h {
+        .Claude => b"claude",
+        .Codex => b"codex",
+        .Generic => b"generic",
+        .Grok => b"grok",
+        .Plain => b"plain",
+        .Gemini => b"gemini",
+    }
+}
+
+pub fn parse_harness(name: [u8]) -> Option<Harness> {
+    for h in HARNESSES { if h.name() == name { return .Some(h) } }
+    .None
+}
+
+/// The protocol that the harness speaks.
+pub fn Harness.protocol(h: Harness) -> Protocol {
+    match h {
+        .Claude | .Plain => .AnthropicMessages,
+        .Codex | .Grok => .OpenaiResponses,
+        .Generic => .OpenaiChatCompletions,
+        .Gemini => .GeminiInteractions,
+    }
+}
+
+/// How far zeptos has checked a provider.
+@derive(Copy, Eq, Show)
+pub enum Checked {
+    /// The definition exists.
+    Listed
+    /// Zeptos reads replies that another client recorded there (tests/fixtures/providers).
+    Replies
+    /// Zeptos completed a turn there, which replays from a recording.
+    Turn
+}
+
+/// A protocol that a provider serves beside its own.
+@derive(Eq, Show)
+pub struct Endpoint {
+    pub protocol: Protocol
+    /// The URL that the engine's request path follows.
+    pub base_url: Vec<u8>
+}
+
+/// What a definition knows of one model.
+@derive(Eq, Show)
+pub struct Model {
+    pub id: Vec<u8>
+    /// The context window in tokens, or 0 when it is unknown.
+    pub context_window: u32 = 0
+    /// The protocol that the model answers on, or none for the provider's own.
+    pub protocol: Option<Protocol> = .None
+    /// Dollars for a million tokens, as `core.price.parse` reads them, or empty when it is unknown.
+    pub price: Vec<u8> = []
+}
+
+/// A model vendor. `find` reads one from the list, and a host makes one from a user's own file.
+pub struct Definition {
+    /// The name that a session picks the provider by.
+    pub id: Vec<u8>
+    /// The vendor's name in prose. An empty one reads as `id`.
+    pub name: Vec<u8> = []
+    /// The page that documents the vendor's models.
+    pub docs: Vec<u8> = []
+    /// The URL that the engine's request path follows. A `${NAME}` in it stands for a value of the
+    /// caller's account.
+    pub base_url: Vec<u8>
+    /// The protocol that `base_url` serves.
+    pub protocol: Protocol = .OpenaiChatCompletions
+    pub endpoints: Vec<Endpoint> = []
+    /// The harness whose requests the provider's Responses API takes: `Codex`, or `Grok` for xAI, whose
+    /// schema leaves out the freeform and namespaced tools of Codex CLI.
+    pub responses_harness: Harness = .Codex
+    /// The variables that usually hold the key. The first one set counts.
+    pub key_env: Vec<Vec<u8>> = []
+    /// The vendor's own variable that replaces the base URL, or empty.
+    pub base_url_env: Vec<u8> = []
+    pub checked: Checked = .Listed
+    pub models: Vec<Model> = []
+    /// More models, one a line, as `read_model` reads them.
+    pub model_lines: [u8] = b""
+}
+
+/// The base URL that serves `protocol`, or none when the provider does not serve it.
+pub fn Definition.base_url_of(d: Definition, protocol: Protocol) -> Option<[u8]> from { d } {
+    if d.protocol == protocol { return .Some(d.base_url) }
+    for i in 0..d.endpoints.len() {
+        if d.endpoints[i].protocol == protocol { return .Some(d.endpoints[i].base_url) }
+    }
+    .None
+}
+
+/// What the definition knows of the model `id`.
+pub fn Definition.model(d: Definition, id: [u8]) -> Option<Model> {
+    for m in d.models { if m.id == id { return .Some(m.clone()) } }
+    let rest: Option<[u8]> = .Some(d.model_lines)
+    while rest is .Some(lines) {
+        // The id ends at the space, so a longer id does not match.
+        if lines.len() > id.len() && lines[id.len()] == ' ' && lines.starts_with(id) {
+            let (line, _) = core.text.cut(lines, '\n')
+            return read_model(line)
+        }
+        let (_, after) = core.text.cut(lines, '\n')
+        rest = after
+    }
+    .None
+}
+
+/// The ids of the known models in the order of their bytes.
+pub fn Definition.list(d: Definition) -> Vec<Vec<u8>> {
+    let ids: Vec<Vec<u8>> = []
+    for m in d.models { ids.push(m.id.clone()) }
+    let rest: Option<[u8]> = .Some(d.model_lines)
+    while rest is .Some(lines) {
+        let (line, after) = core.text.cut(lines, '\n')
+        if !line.is_empty() {
+            let (id, _) = core.text.cut(line, ' ')
+            ids.push(id.to_vec())
+        }
+        rest = after
+    }
+    ids.sort_by { a, b => std.bytes.cmp(a, b) }
+    ids
+}
+
+/// Where a session sends a model's requests.
+@derive(Eq, Show)
+pub struct Route {
+    pub base_url: Vec<u8>
+    /// Follows `base_url`, before the engine's request path. `rebase` sets it.
+    pub path: Vec<u8> = []
+    /// The model's context window in tokens, or 0 when it is unknown.
+    pub context_window: u32
+    pub harness: Harness
+}
+
+/// Where a session sends the model `id`, on `harness` when the caller names one. None when the provider
+/// does not serve the harness's protocol, or serves it to another harness.
+pub fn Definition.route(d: Definition, id: [u8], harness: Option<Harness>) -> Option<Route> {
+    assert d.responses_harness.protocol() == .OpenaiResponses
+    let known = d.model(id)
+    let protocol = match harness {
+        .Some(h) => h.protocol(),
+        .None => match known {
+            .Some(m) => m.protocol ?? d.protocol,
+            .None => d.protocol,
+        },
+    }
+    if harness is .Some(h) && protocol == .OpenaiResponses && h != d.responses_harness { return .None }
+    .Some(Route {
+        base_url: d.base_url_of(protocol)?.to_vec(),
+        context_window: match known {
+            .Some(m) => m.context_window,
+            .None => 0,
+        },
+        harness: harness ?? match protocol {
+            .AnthropicMessages => .Claude,
+            .OpenaiResponses => d.responses_harness,
+            .OpenaiChatCompletions => .Generic,
+            .GeminiInteractions => .Gemini,
+        },
+    })
+}
+
+/// Sends the requests to `own` in place of the vendor's servers. `own` replaces the URL that `d` has for
+/// its own protocol, so where the vendor serves the route's protocol at another path, that path moves too:
+/// with `https://api.example/v1` and `https://api.example/anthropic`, `http://proxy/v1` serves Messages at
+/// `http://proxy/anthropic`. A URL of another shape serves every protocol.
+pub fn Route.rebase(mut r: Route, d: Definition, own: [u8]) {
+    assert r.path.is_empty()
+    let shared = common(d.base_url, r.base_url)
+    let ending = d.base_url[shared..]
+    if own.ends_with(ending) {
+        r.path = r.base_url[shared..].to_vec()
+        r.base_url = own[..own.len() - ending.len()].to_vec()
+    } else {
+        r.base_url = own.to_vec()
+    }
+}
+
+/// The length of the path segments that two URLs both start with.
+fn common(a: [u8], b: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < a.len() && at < b.len() && a[at] == b[at] { at += 1 }
+    // A segment ends where each URL ends or goes on with a slash.
+    while at > 0 {
+        if (at == a.len() || a[at] == '/') && (at == b.len() || b[at] == '/') { break }
+        at -= 1
+    }
+    at
+}
+
+/// Reads a model's line: its id, its window, the `word` of its protocol when that is not the provider's
+/// own, and its price when it is known. None for a line of another form.
+pub fn read_model(line: [u8]) -> Option<Model> {
+    let (id, after_id) = core.text.cut(line, ' ')
+    let (window, after_window) = core.text.cut(after_id?, ' ')
+    if id.is_empty() { return .None }
+    let m = Model { id: id.to_vec(), context_window: (try core.text.parse_uint(window, std.u32.MAX.to_u64())).ok()?.to_u32() }
+    let .Some(rest) = after_window else { return .Some(m) }
+    let (next, after) = core.text.cut(rest, ' ')
+    let price: Option<[u8]> = .Some(rest)
+    if protocol_of(next) is .Some(p) {
+        m.protocol = .Some(p)
+        price = after
+    }
+    if price is .Some(text) {
+        // Only a price holds a slash, and it ends the line.
+        if !core.text.holds(text, '/') || core.text.holds(text, ' ') { return .None }
+        m.price = text.to_vec()
+    }
+    .Some(m)
+}

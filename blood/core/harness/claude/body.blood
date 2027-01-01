@@ -1,0 +1,230 @@
+// The request: its head, and the body in the field order of Claude Code's captured request.
+namespace core.harness.claude
+
+/// Appends the request line and the headers, up to the blank line. `arch` is the machine's, which a
+/// subscription request names.
+pub fn push_head(mut out: Vec<u8>, o: Options, arch: [u8]) {
+    if o.plan {
+        push_plan_head(mut out, o.env.platform, arch, o.session_id)
+    } else {
+        out.push_bytes("POST /v1/messages\ncontent-type: application/json\naccept: text/event-stream\nanthropic-version: 2023-06-01\n")
+    }
+    out.push_bytes("anthropic-beta: ")
+    push_betas(mut out, o)
+    out.push_bytes("\n\n")
+}
+
+/// Appends the betas that the body needs, in the order that Claude Code sends them.
+pub fn push_betas(mut out: Vec<u8>, o: Options) {
+    let compacted = o.head == .Compacted
+    if o.plan {
+        out.push_bytes("claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,effort-2025-11-24,fallback-credit-2026-06-01,")
+    } else if !o.summarize {
+        out.push_bytes("context-management-2025-06-27,")
+    }
+    out.push_bytes("thinking-binding-controls-2026-08-01")
+    if o.summarize || compacted { out.push_bytes(",compact-2026-09-04") }
+    if !o.plan && !o.summarize && updates_effort(o.model) { out.push_bytes(",mid-conversation-output-config-2026-07-01") }
+}
+
+/// More than the fixed texts of a request hold, with the agent tools.
+const FIXED_BYTES: u64 = 56 * 1024
+
+/// Appends the body. The segments of `history` hold messages, comma-joined, and `last` is one more
+/// segment, such as the request for a summary, or empty. The history is copied once, into room that is
+/// reserved for the whole body.
+pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    let texts = o.system.len() + o.instructions.len() + o.skills.len()
+    let tools = o.host_tools.len() + o.host_nested.len() + o.output_schema.len()
+    out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + tools + FIXED_BYTES)
+    let start = out.len()
+    push_settings(mut out, o)
+    out.push_bytes(",\"system\":[")
+    let system = out.len()
+    let fingerprint = if o.plan { push_billing(mut out) } else { 0 }
+    push_system(mut out, o)
+    if o.plan { order_members(mut out, system) }
+    out.push_bytes("],\"messages\":[")
+    let messages = out.len()
+    push_messages(mut out, o.head == .Projected, history, last)
+    if o.plan {
+        order_members(mut out, messages)
+        set_fingerprint(mut out, fingerprint, messages)
+        mark_tail(mut out, messages)
+    }
+    out.push_bytes("],\"tools\":[")
+    let list = out.len()
+    push_tools(mut out, o)
+    if o.plan {
+        order_members(mut out, list)
+        out.push_bytes("],\"stream\":true,")
+        push_plan_metadata(mut out, o.session_id)
+        out.push('}')
+        set_checksum(mut out, start, fingerprint)
+        return
+    }
+    // The id is a JSON string that holds JSON, so its values are escaped twice.
+    out.push_bytes("],\"metadata\":{\"user_id\":\"{\\\"device_id\\\":\\\"")
+    core.json.push_escaped_twice(mut out, o.device_id)
+    out.push_bytes("\\\",\\\"account_uuid\\\":\\\"\\\",\\\"session_id\\\":\\\"")
+    core.json.push_escaped_twice(mut out, o.session_id)
+    out.push_bytes("\\\"}\"},\"stream\":true}")
+}
+
+/// Appends the fields before the system blocks.
+fn push_settings(mut out: Vec<u8>, o: Options) {
+    out.push_bytes("{\"model\":")
+    core.json.push_string(mut out, o.model)
+    out.push_bytes(",\"max_tokens\":")
+    core.json.push_uint(mut out, o.max_tokens.to_u64())
+    // A subscription marks the last message instead.
+    if !o.plan { out.push_bytes(MARKER) }
+    if !o.effort.is_empty() {
+        out.push_bytes(",\"output_config\":{\"effort\":")
+        core.json.push_string(mut out, o.effort)
+        out.push('}')
+    }
+    if o.force_text { out.push_bytes(",\"tool_choice\":{\"type\":\"none\"}") }
+    out.push_bytes(",\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}")
+    out.push_bytes(if o.summarize {
+        ",\"compaction\":{\"type\":\"summarize\"}"
+    } else {
+        ",\"context_management\":{\"edits\":[{\"type\":\"clear_thinking_20251015\",\"keep\":\"all\"}]}"
+    })
+}
+
+/// Appends the system blocks. Code Mode adds its own after Claude Code's, and moves the last marker to
+/// the last block that stays the same between requests.
+fn push_system(mut out: Vec<u8>, o: Options) {
+    if o.system.is_empty() {
+        push(mut out, SYSTEM)
+        if is_dated(o.model, "claude-opus-5-5") { push(mut out, GAMES) }
+        if reads_tokens_left(o.model) { out.push_bytes("\\n\\n$TOKENS_LEFT") }
+    } else {
+        out.push_bytes("{\"type\":\"text\",\"text\":\"")
+        core.json.push_escaped(mut out, o.system)
+    }
+    if o.code_mode && o.tools {
+        out.push_bytes("\"},{\"type\":\"text\",\"text\":\"")
+        push(mut out, CODE_MODE)
+        if steer_of(o.model) is .Some(steer) {
+            out.push_bytes("\"},{\"type\":\"text\",\"text\":\"")
+            push(mut out, steer)
+        }
+        out.push_bytes("\"$MARKER},{\"type\":\"text\",\"text\":\"")
+        push_machine(mut out, o.env)
+        out.push_bytes(r"\nToday's date: ")
+        core.json.push_escaped(mut out, o.env.date)
+        out.push_bytes("\"}")
+    } else {
+        out.push_bytes("\"$MARKER}")
+    }
+    if !o.instructions.is_empty() {
+        out.push(',')
+        push_block(mut out, o.instructions)
+    }
+    if !o.skills.is_empty() {
+        out.push(',')
+        push_block(mut out, o.skills)
+    }
+}
+
+/// Appends the tools: the harness's own, the agent tree's, and the host's.
+fn push_tools(mut out: Vec<u8>, o: Options) {
+    let structured = !o.output_schema.is_empty()
+    if o.code_mode {
+        out.push_bytes("{\"name\":\"exec\",\"description\":\"")
+        push(mut out, if !o.tools { EXEC_BARE } else if steer_of(o.model).is_some() { EXEC_STEERED } else { EXEC })
+        // A cell reaches the agent tools as it reaches the catalog, and the host's tools last.
+        if o.agents is .Some(offer) { core.harness.agents.push_nested(mut out, offer) }
+        out.push_bytes(o.host_nested)
+        push(mut out, EXEC_REST)
+        if structured {
+            out.push(',')
+            push_structured(mut out, o.output_schema)
+        }
+        return
+    }
+    let list = out.len()
+    if o.tools {
+        push(mut out, if steer_of(o.model).is_some() { TOOLS_STEERED } else { TOOLS })
+        out.push(',')
+        if structured {
+            push_structured(mut out, o.output_schema)
+            out.push(',')
+        }
+        push(mut out, TOOLS_REST)
+        if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Messages) }
+    } else if structured {
+        push_structured(mut out, o.output_schema)
+    }
+    if !o.host_tools.is_empty() {
+        if out.len() > list { out.push(',') }
+        out.push_bytes(o.host_tools)
+    }
+}
+
+fn push_structured(mut out: Vec<u8>, schema: [u8]) {
+    push(mut out, STRUCTURED_OUTPUT)
+    out.push_bytes(schema)
+    out.push('}')
+}
+
+/// Appends the messages. The API answers 400 when a user message follows a system one, and a turn that
+/// ends without a reply leaves the next prompt there. So the system messages between two replies go
+/// after the user messages there, where Claude Code sends them. `projected` turns the first segment's
+/// `compaction` block into text.
+fn push_messages(mut out: Vec<u8>, projected: bool, history: [Vec<u8>], last: [u8]) {
+    let total = history.len() + if last.is_empty() { 0 } else { 1 }
+    let start = out.len()
+    let i: u64 = 0
+    while i < total {
+        // The run up to the next reply, and its last segment with a user message.
+        let to = i
+        let end = i
+        while end < total {
+            let segment = segment_at(history, last, end)
+            if segment.starts_with(b"{\"role\":\"assistant\"") { break }
+            if segment.starts_with(b"{\"role\":\"user\"") { to = end }
+            end += 1
+        }
+        // Only a user message after the first segment can follow a system one.
+        let moves = to > i
+        for k in i..to + 1 {
+            let segment = segment_at(history, last, k)
+            let users = segment
+            if moves && trailing_system(segment) is .Some(at) { users = segment[..if at > 0 { at - 1 } else { 0 }] }
+            if users.is_empty() { continue }
+            if out.len() != start { out.push(',') }
+            if k == 0 && projected { push_projected(mut out, users) } else { out.push_bytes(users) }
+        }
+        if moves {
+            for k in i..to + 1 {
+                let segment = segment_at(history, last, k)
+                let .Some(at) = trailing_system(segment) else { continue }
+                out.push(',')
+                out.push_bytes(segment[at..])
+            }
+        }
+        i = to + 1
+    }
+}
+
+@inline
+fn segment_at(history: [Vec<u8>], last: [u8], i: u64) -> [u8] from { history, last } {
+    if i < history.len() { history[i][..] } else { last }
+}
+
+/// Where the system messages that end a segment start, or none when it ends with another role. A quote
+/// inside a string is escaped, so `},{"role":` can only stand between two messages.
+fn trailing_system(segment: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    if !segment.starts_with(b"{\"role\":\"system\",\"content\":[") {
+        let boundary = std.bytes.find(segment, 0, segment.len(), "},{\"role\":\"system\",\"content\":[")
+        if boundary == segment.len() { return .None }
+        at = boundary + 2
+    }
+    if std.bytes.find(segment, at, segment.len(), "},{\"role\":\"user\"") != segment.len() { return .None }
+    if std.bytes.find(segment, at, segment.len(), "},{\"role\":\"assistant\"") != segment.len() { return .None }
+    .Some(at)
+}

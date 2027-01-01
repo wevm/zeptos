@@ -1,0 +1,176 @@
+// The compaction texts of the generic harness: the request for notes, asked after the conversation that it
+// covers, and the message that the history keeps in place of that conversation. Ports src/summary.zig at
+// 1ae7751b.
+//
+// Both read the turns of the Chat Completions messages before the cut. A user message after a final reply
+// starts a turn, one after a tool round joins it, and every call takes the next number from T1.
+//
+// - The message keeps the notes as the model wrote them, after the turns. A note that is left out is not
+//   asked for again.
+// - The turn in progress is cut at its current round, which stays after the summary.
+// - An earlier summary is a turn's user message.
+namespace reply
+
+/// The most turns and calls that a request lists.
+const MAX_TURNS: u64 = 256
+const MAX_TOOLS: u64 = 1024
+
+@derive(Copy)
+struct Tool {
+    name: core.text.Range
+    arguments: core.text.Range
+}
+
+@derive(Copy)
+struct Turn {
+    /// Its messages in `users`, and its calls in `tools`. The last one of each comes after the range.
+    first_user: u64
+    last_user: u64
+    first_tool: u64
+    last_tool: u64
+    final: core.text.Range = core.text.Range {}
+}
+
+/// The turns of a history, whose texts are ranges of `texts`.
+struct Turns {
+    texts: Vec<u8> = []
+    users: Vec<core.text.Range> = []
+    tools: Vec<Tool> = []
+    turns: Vec<Turn> = []
+    /// The last turn has no final reply yet.
+    open: bool = false
+    /// The segment that is read now, as a JSON array.
+    list: Vec<u8> = []
+}
+
+/// Appends the user message that asks for notes on the turns of `history`, which are its segments before the
+/// cut. A history fails that holds no user message, too many turns or calls, or a segment that is no list
+/// of Chat messages.
+pub fn push_summary_request(mut out: Vec<u8>, history: [Vec<u8>]) fails { Corrupt } { turns_of(history)?.push_request(mut out) }
+
+/// Appends the message that takes the place of the segments `before`: the messages of each turn word for
+/// word, and the model's `notes` after them.
+pub fn push_summary_message(mut out: Vec<u8>, before: [Vec<u8>], notes: [u8]) fails { Corrupt } { turns_of(before)?.push_message(mut out, notes) }
+
+fn turns_of(history: [Vec<u8>]) -> Turns fails { Corrupt } {
+    let t = Turns {}
+    for i in 0..history.len() { t.add(history[i])? }
+    if t.turns.is_empty() { fail Corrupt {} }
+    t
+}
+
+fn Turns.add(mut t: Turns, segment: [u8]) fails { Corrupt } {
+    let list = std.mem.take(mut t.list)
+    list.clear()
+    list.push('[')
+    core.protocol.chat.push_segment(mut list, segment, .None)
+    list.push(']')
+    let read: Option<()> = try t.read(list)
+    t.list = move list
+    if read.is_none() { fail Corrupt {} }
+}
+
+fn Turns.read(mut t: Turns, list: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(list, 0)
+    r.array()?
+    while r.item()? { t.read_message(mut r)? }
+    r.end()?
+}
+
+fn Turns.read_message(mut t: Turns, mut r: core.json.Reader) fails { core.json.Malformed, core.json.Unexpected } {
+    let role: Option<core.text.Range> = .None
+    let content = core.text.Range {}
+    let first_tool = t.tools.len()
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut t.texts, ["role", "content", "tool_calls"], mut seen)? is .Some(n) {
+        match n {
+            0 => { role = .Some(r.text(mut t.texts)?) },
+            1 => { content = r.nullable_text(mut t.texts)? ?? core.text.Range {} },
+            _ => {
+                if r.null()? { continue }
+                r.array()?
+                while r.item()? { t.tools.push(read_call(mut t.texts, mut r)?) }
+            },
+        }
+    }
+    let .Some(who) = role else { fail core.json.Unexpected {} }
+    let last = t.turns.len()
+    if who.of(t.texts).eq("user") {
+        t.tools.truncate(first_tool)
+        if !t.open || last == 0 {
+            if last == MAX_TURNS { fail core.json.Unexpected {} }
+            let at = t.users.len()
+            t.turns.push(Turn { first_user: at, last_user: at, first_tool, last_tool: first_tool })
+            last += 1
+        }
+        t.users.push(content)
+        t.turns[last - 1].last_user = t.users.len()
+        t.open = true
+    } else if who.of(t.texts).eq("assistant") && last > 0 {
+        if t.tools.len() > MAX_TOOLS { fail core.json.Unexpected {} }
+        t.open = t.tools.len() > first_tool
+        t.turns[last - 1].last_tool = t.tools.len()
+        if !t.open { t.turns[last - 1].final = content }
+    } else {
+        t.tools.truncate(first_tool)
+    }
+}
+
+fn read_call(mut texts: Vec<u8>, mut r: core.json.Reader) -> Tool fails { core.json.Malformed, core.json.Unexpected } {
+    let call: Option<Tool> = .None
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, ["function"], mut seen)?.is_some() {
+        let found: [Option<core.text.Range>; 2] = [.None; 2]
+        r.object()?
+        let within: u32 = 0
+        while r.member(mut texts, ["name", "arguments"], mut within)? is .Some(n) { found[n] = .Some(r.text(mut texts)?) }
+        let (.Some(name), .Some(arguments)) = (found[0], found[1]) else { fail core.json.Unexpected {} }
+        call = .Some(Tool { name, arguments })
+    }
+    let .Some(tool) = call else { fail core.json.Unexpected {} }
+    tool
+}
+
+/// The number of the turn `i`, or none for the one in progress.
+fn Turns.number(t: Turns, i: u64) -> Option<u64> { if t.open && i + 1 == t.turns.len() { .None } else { .Some(i + 1) } }
+
+fn Turns.push_message(t: Turns, mut out: Vec<u8>, notes: [u8]) {
+    let text: Vec<u8> = b"<compacted_conversation>\nThis is the earlier part of this conversation, compacted. The user's messages and the assistant's final replies shown here are exact. What the assistant did in between is summarized, and each tool call has a line saying what it was and what it showed.\n\n"
+    for i in 0..t.turns.len() {
+        let turn = t.turns[i]
+        let number = t.number(i)
+        if number is .Some(n) {
+            text.push_bytes("Turn ")
+            core.json.push_uint(mut text, n)
+            text.push('\n')
+        }
+        for u in turn.first_user..turn.last_user {
+            push_label(mut text, "User", number)
+            if u > turn.first_user { text.push_bytes(", added while the assistant worked") }
+            push_quoted(mut text, t.users[u].of(t.texts))
+        }
+        if !turn.final.is_empty() {
+            push_label(mut text, "Assistant", number)
+            text.push_bytes(", final reply")
+            push_quoted(mut text, turn.final.of(t.texts))
+        }
+    }
+    text.push_bytes(core.text.trim(notes, b" \t\r\n"))
+    text.push_bytes("\n</compacted_conversation>\n")
+    core.protocol.chat.push_text_message(mut out, .User, text)
+}
+
+fn push_label(mut text: Vec<u8>, who: str, number: Option<u64>) {
+    text.push_bytes(who)
+    let .Some(n) = number else { return }
+    text.push(' ')
+    core.json.push_uint(mut text, n)
+}
+
+fn push_quoted(mut text: Vec<u8>, message: [u8]) {
+    text.push_bytes(":\n")
+    text.push_bytes(message)
+    text.push_bytes("\n\n")
+}

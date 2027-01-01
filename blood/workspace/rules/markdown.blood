@@ -1,0 +1,274 @@
+// The parts of a rules file: its YAML front matter, its code blocks, its comments and the files that it
+// imports with `@path`.
+namespace workspace.rules
+
+struct Front { head: Option<[u8]>, body: [u8] }
+
+fn is_mark(line: [u8]) -> bool {
+    let end = line.len()
+    while end > 0 && core.text.holds(b" \t\r", line[end - 1]) { end -= 1 }
+    line[..end] == b"---"
+}
+
+/// Splits a file at its front matter, which `---` lines at its very start enclose.
+fn front_matter(file: [u8]) -> Front from { file } {
+    let start = std.bytes.find_byte(file, 0, file.len(), '\n') + 1
+    if start > file.len() || !is_mark(file[..start - 1]) { return Front { head: .None, body: file } }
+    let at = start
+    while at <= file.len() {
+        let end = std.bytes.find_byte(file, at, file.len(), '\n')
+        if is_mark(file[at..end]) {
+            // The newline before a mark that ends the file is not in the head.
+            return if end == file.len() {
+                Front { head: .Some(file[start..std.num.max(start, at - 1)]), body: file[end..] }
+            } else {
+                Front { head: .Some(file[start..at]), body: file[end + 1..] }
+            }
+        }
+        at = end + 1
+    }
+    Front { head: .None, body: file }
+}
+
+/// The value of a top-level key of front matter on one line: a plain or quoted scalar with the lines that
+/// continue it, or a `>` or `|` block. None without the key, and empty for a list or a map.
+fn value(head: [u8], key: [u8]) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let first: [u8] = head[..0]
+    while true {
+        if at > head.len() { return .None }
+        let end = std.bytes.find_byte(head, at, head.len(), '\n')
+        let line: [u8] = head[at..end]
+        at = end + 1
+        if std.bytes.starts_with(line, key) && line.len() > key.len() && line[key.len()] == ':' {
+            first = trimmed(line[key.len() + 1..])
+            break
+        }
+    }
+    let mark: u8 = if first.is_empty() { 0 } else { first[0] }
+    let block = mark == '>' || mark == '|'
+    let quoted = mark == '"' || mark == '\''
+    let out: Vec<u8> = []
+    if !block { out.push_bytes(if quoted { first } else { without_note(first) }) }
+    while at <= head.len() {
+        let end = std.bytes.find_byte(head, at, head.len(), '\n')
+        let line: [u8] = head[at..end]
+        at = end + 1
+        let part = trimmed(line)
+        if part.is_empty() { continue }
+        // An indented list or map under a bare key is no scalar.
+        if (line[0] != ' ' && line[0] != '\t') || (!block && first.is_empty()) { break }
+        if !out.is_empty() { out.push(' ') }
+        out.push_bytes(if block || quoted { part } else { without_note(part) })
+    }
+    .Some(if quoted { unquoted(out) } else { out })
+}
+
+/// A line of a plain scalar without its comment.
+fn without_note(line: [u8]) -> [u8] from { line } {
+    if std.bytes.starts_with(line, "#") { return line[..0] }
+    let end = std.bytes.find(line, 0, line.len(), " #")
+    if end == line.len() { line } else { trimmed(line[..end]) }
+}
+
+/// The text of a quoted scalar up to its closing quote. A single quote doubles to escape itself, and a
+/// backslash escapes a character between double quotes.
+fn unquoted(text: [u8]) -> Vec<u8> {
+    let mark = text[0]
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i < text.len() {
+        let c = text[i]
+        let next: u8 = if i + 1 < text.len() { text[i + 1] } else { 0 }
+        let escape = (mark == '"' && c == '\\') || (mark == '\'' && next == '\'')
+        if c == mark && !escape { break }
+        if !escape || (c != '\\' && c != mark) || next == 0 {
+            out.push(c)
+            i += 1
+            continue
+        }
+        out.push(if mark == '"' && (next == 'n' || next == 't') { ' ' } else { next })
+        i += 2
+    }
+    out
+}
+
+/// Whether the `paths` of a rule's front matter, a scalar or a list, name less than everything.
+fn names_some_paths(head: [u8]) -> bool {
+    let at: u64 = 0
+    while !std.bytes.starts_with(head[at..], "paths:") {
+        at = std.bytes.find_byte(head, at, head.len(), '\n') + 1
+        if at > head.len() { return false }
+    }
+    at += 6
+    while true {
+        let end = std.bytes.find_byte(head, at, head.len(), '\n')
+        let line: [u8] = head[at..end]
+        if !std.bytes.starts_with(trimmed(line), "#") {
+            let text: [u8] = line[..std.bytes.find(line, 0, line.len(), " #")]
+            let from: u64 = 0
+            while from <= text.len() {
+                let to = std.bytes.find_byte(text, from, text.len(), ',')
+                // The marks of a list and of a string, and YAML's null.
+                let path = core.text.trim(text[from..to], b" \t\r-[]\"'~")
+                let base: [u8] = if std.bytes.ends_with(path, "/**") { path[..path.len() - 3] } else { path }
+                if !base.is_empty() && base != b"**" { return true }
+                from = to + 1
+            }
+        }
+        at = end + 1
+        if at > head.len() || std.bytes.starts_with(head[at..], "---") { return false }
+        if at < head.len() && head[at] != '\n' && !core.text.holds(b" \t\r-#", head[at]) { return false }
+    }
+    false
+}
+
+/// Markdown's code blocks, fenced and indented, followed line by line.
+struct Fence {
+    mark: u8 = 0
+    /// The marks that opened the fence. Fewer do not close it.
+    length: u64 = 0
+    /// The last line was blank, or inside an indented block.
+    open: bool = true
+    /// The last line without an indent starts a list item, whose content is indented too.
+    list: bool = false
+}
+
+/// Whether `line` is inside a code block, or opens or closes one.
+fn Fence.code(mut f: Fence, line: [u8]) -> bool {
+    let text = core.text.trim(line, b" \t\r")
+    let mark: u8 = if !text.is_empty() && (text[0] == '`' || text[0] == '~') { text[0] } else { 0 }
+    let length: u64 = 0
+    while length < text.len() && text[length] == mark { length += 1 }
+    if f.mark != 0 {
+        if mark == f.mark && length >= f.length && length == text.len() { f.mark = 0 }
+        return true
+    }
+    if text.is_empty() {
+        f.open = true
+        return false
+    }
+    if (std.bytes.starts_with(line, "    ") || line[0] == '\t') && f.open && !f.list { return true }
+    f.open = false
+    if line[0] != ' ' && line[0] != '\t' { f.list = is_list_item(line) }
+    // A backtick after the marks makes them a code span.
+    if length < 3 || mark == 0 || (mark == '`' && core.text.holds(text[length..], '`')) { return false }
+    f.mark = mark
+    f.length = length
+    true
+}
+
+fn is_list_item(line: [u8]) -> bool {
+    let end: u64 = 0
+    while end < line.len() && core.json.is_digit(line[end]) { end += 1 }
+    if end + 1 >= line.len() || line[end + 1] != ' ' { return false }
+    core.text.holds(if end == 0 { "-*+" } else { ".)" }, line[end])
+}
+
+/// The index of the first byte of `text` at or after `from` that `skip` lacks, or its length.
+fn pass(text: [u8], from: u64, skip: [u8]) -> u64 {
+    let at = from
+    while at < text.len() && core.text.holds(skip, text[at]) { at += 1 }
+    at
+}
+
+/// `text` without the HTML comments that start a line, and without the blank lines after one. A comment
+/// inside a line or a fence stays.
+fn without_comments(text: [u8]) -> Vec<u8> {
+    let size = text.len()
+    if std.bytes.find(text, 0, size, "<!--") == size { return text.to_vec() }
+    let out: Vec<u8> = []
+    let fence = Fence {}
+    let at: u64 = 0
+    while at < size {
+        let end = std.bytes.find_byte(text, at, size, '\n')
+        let code = fence.code(text[at..end])
+        let start = pass(text[..end], at, b" ")
+        let close = if !code && std.bytes.starts_with(text[start..end], "<!--") { std.bytes.find(text, start, size, "-->") } else { size }
+        if close < size {
+            let stop = pass(text, close + 3, b" \t\r")
+            at = if stop == size || text[stop] == '\n' { pass(text, stop, b"\r\n") } else { close + 3 }
+            continue
+        }
+        let next = std.num.min(end + 1, size)
+        out.push_bytes(text[at..next])
+        at = next
+    }
+    out
+}
+
+/// The files that `body` imports with `@path`, in order, as absolute paths. A project's file imports only
+/// from inside the working folder.
+fn imports_of(mut r: Reader, path: [u8], body: [u8], anywhere: bool) -> Vec<Vec<u8>> needs { workspace.fs.Files } {
+    let found: Vec<Vec<u8>> = []
+    let .Some(folder) = parent_of(path) else { return found }
+    let fence = Fence {}
+    let at: u64 = 0
+    while at <= body.len() {
+        let end = std.bytes.find_byte(body, at, body.len(), '\n')
+        let line: [u8] = body[at..end]
+        at = end + 1
+        if fence.code(line) { continue }
+        let i: u64 = 0
+        while i < line.len() {
+            let c = line[i]
+            if c == '`' {
+                i = span_end(line, i)
+                continue
+            }
+            i += 1
+            if c != '@' || (i > 1 && !core.text.holds(b" \t*_", line[i - 2])) { continue }
+            // An `@` inside a name starts no other, so the names of a line together fit in it.
+            let token = import_token(line[i..])
+            i += token.len()
+            let name = import_name(token)
+            if name.is_empty() || found.len() >= MAX_FILES { continue }
+            if r.names_left == 0 { break }
+            r.names_left -= 1
+            let at_home = std.bytes.starts_with(name, "~/")
+            if at_home && r.home.is_empty() { continue }
+            let target = if at_home { under(r.home, name[2..]) } else { workspace.paths.resolve(folder, name) }
+            // The real path, so a link in a repository names no file outside it.
+            let .Ok(real) = try workspace.fs.Files.real_path(target) else { continue }
+            if !anywhere && !(is_inside(r.root, target) && is_inside(r.root, real)) { continue }
+            if target.len() > r.left { break }
+            r.left -= target.len()
+            found.push(target)
+        }
+    }
+    found
+}
+
+/// Where the code span that opens with the backticks at `start` ends. Backticks that no run of the same
+/// length closes on the line open none, so the end is the end of the run itself.
+fn span_end(line: [u8], start: u64) -> u64 {
+    let open = pass(line, start, b"`")
+    let at = open
+    while true {
+        let run = std.bytes.find_byte(line, at, line.len(), '`')
+        if run == line.len() { return open }
+        at = pass(line, run, b"`")
+        if at - run == open - start { return at }
+    }
+    open
+}
+
+/// The start of `rest`, up to a backtick or a white space that no backslash escapes.
+fn import_token(rest: [u8]) -> [u8] from { rest } {
+    for i in 0..rest.len() {
+        let c = rest[i]
+        let space = c == ' ' || (c >= 9 && c <= 13)
+        if c == '`' || (space && !(i > 0 && rest[i - 1] == '\\')) { return rest[..i] }
+    }
+    rest
+}
+
+/// The path that an `@` names: its token without the escapes of spaces and without marks of emphasis.
+fn import_name(token: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..token.len() {
+        if !(token[i] == '\\' && i + 1 < token.len() && token[i + 1] == ' ') { out.push(token[i]) }
+    }
+    while !out.is_empty() && core.text.holds(b"*_", out[out.len() - 1]) { out.truncate(out.len() - 1) }
+    out
+}

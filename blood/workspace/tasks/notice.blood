@@ -1,0 +1,237 @@
+// The texts of the Bash tasks: the started message, the `<task-notification>` of a task that ended or
+// waits at a prompt, the exit line of a task file, and the answers of TaskStop.
+namespace workspace.tasks
+
+const DEADLINE_NOTE: str = "\n<note>If the work in progress still needs it, start it again with `run_in_background` and a longer `timeout`. If it already had the longest `timeout` allowed, do not restart it. Either way, report that it was stopped.</note>"
+/// TaskStop without a task id.
+pub const MISSING_ID: str = "<tool_use_error>Missing required parameter: task_id</tool_use_error>"
+
+fn signed(n: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    core.json.push_int(mut out, n.to_i64())
+    out
+}
+
+/// The answer of a call that started a background task. `requested_ms` is its `timeout` before clamping.
+pub fn started(id: [u8], output: Option<Vec<u8>>, requested_ms: u64) -> Vec<u8> {
+    let out = core.text.concat(["Command running in background with ID: ", id, "."])
+    push_written(mut out, output)
+    out.push_bytes(" You will be notified when it completes.")
+    push_check(mut out, output)
+    if requested_ms > MAX_BACKGROUND_MS {
+        out.push_bytes(core.text.concat([
+            " The call asked for a timeout of ", core.text.decimal(requested_ms), " ms, more than the maximum of ", core.text.decimal(MAX_BACKGROUND_MS)
+            " ms, so the command had the maximum."
+        ]))
+    }
+    out
+}
+
+/// The answer of a command that moved to the background at its timeout.
+pub fn moved(id: [u8], output: Option<Vec<u8>>, timeout_ms: u64) -> Vec<u8> {
+    let seconds = std.num.max(1, (timeout_ms + 500) / 1000)
+    let out = core.text.concat([
+        "Command did not complete within its ", core.text.decimal(seconds), "s timeout and was moved to the background (ID: ", id, ")."
+    ])
+    push_written(mut out, output)
+    out.push_bytes(core.text.concat([
+        " You will be notified when it completes. If it is still running after ", core.text.decimal(MOVED_LIMIT_MS / 60_000)
+        "m in the background, it will be stopped and you will be notified."
+    ]))
+    push_check(mut out, output)
+    out
+}
+
+fn push_written(mut out: Vec<u8>, output: Option<Vec<u8>>) {
+    if output is .Some(path) { out.push_bytes(core.text.concat([" Output is being written to: ", path, "."])) }
+}
+
+fn push_check(mut out: Vec<u8>, output: Option<Vec<u8>>) {
+    if output is .Some(_) { out.push_bytes(" To check interim output, use Read on that file path.") }
+}
+
+/// Appends one tag of a notice. A tag without a value is left out.
+fn push_tag(mut out: Vec<u8>, name: str, value: [u8]) {
+    if !value.is_empty() { out.push_bytes(core.text.concat(["\n<", name, ">", value, "</", name, ">"])) }
+}
+
+fn notification(id: [u8], b: Background, status: str, summary: [u8], body: str, trailing: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = b"<task-notification>"
+    push_tag(mut out, "task-id", id)
+    push_tag(mut out, "tool-use-id", b.call_id)
+    push_tag(mut out, "output-file", b.output ?? b"")
+    push_tag(mut out, "status", status)
+    out.push_bytes("\n<summary>Background command \"")
+    for c in b.label {
+        match c {
+            '&' => out.push_bytes("&amp;"),
+            '<' => out.push_bytes("&lt;"),
+            '>' => out.push_bytes("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out.push_bytes(core.text.concat(["\" ", summary, "</summary>", body, "\n</task-notification>", trailing]))
+    out
+}
+
+/// The end of a task file: how long the file is, and its last `TAIL_BYTES`.
+pub struct Tail { pub size: u64, pub bytes: Vec<u8> }
+
+/// The notice of a task that ended. A stopped task has none.
+pub fn completion(id: [u8], b: Background, end: End, tail: Option<Tail>) -> Vec<u8> {
+    let trailing = ending(end, tail)
+    match end {
+        .Expired | .Stopped => notification(id, b, "killed", "was stopped after reaching its background time limit", DEADLINE_NOTE, trailing),
+        .Capped => notification(id, b, "killed", "was stopped", "", trailing),
+        .Failed => notification(id, b, "failed", "failed", "", trailing),
+        .Exited(0) => notification(id, b, "completed", "completed (exit code 0)", "", trailing),
+        .Exited(code) => {
+            let summary = core.text.concat(["failed with exit code ", signed(code)])
+            if signal_of(code) is .Some(signal) {
+                summary.push_bytes(core.text.concat([", a shell's status for a command that ", signal, " ended"]))
+            }
+            notification(id, b, "failed", summary, "", trailing)
+        },
+    }
+}
+
+/// The notice of a quiet task whose output ends in a prompt. Its completion notice still follows.
+pub fn stall(id: [u8], b: Background, tail: [u8]) -> Vec<u8> {
+    let trailing = core.text.concat([
+        "\nLast output:\n", core.text.trim_end(tail)
+        "\n\nThe command is likely blocked on an interactive prompt. Stop this task and re-run with piped input (e.g., `echo y | command`) or a non-interactive flag if one exists."
+    ])
+    notification(id, b, "", "appears to be waiting for interactive input", "", trailing)
+}
+
+/// The line that a task file ends with.
+pub fn exit_line(end: End) -> Vec<u8> {
+    match end {
+        .Exited(code) => core.text.concat(["\n[exited with code ", signed(code), "]\n"]),
+        .Failed => b"\n[exited with code unknown]\n",
+        .Expired | .Capped | .Stopped => b"\n[killed]\n",
+    }
+}
+
+/// The signal that a shell's status of 128 + n names.
+fn signal_of(code: i32) -> Option<str> {
+    if code < 128 { return .None }
+    let name = match code - 128 {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        6 => "SIGABRT",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        14 => "SIGALRM",
+        15 => "SIGTERM",
+        _ => { return .None },
+    }
+    .Some(name)
+}
+
+/// What follows a notice: a note on a SIGKILL, and the last output.
+fn ending(end: End, tail: Option<Tail>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if end == .Exited(137) {
+        // No host reads the kill counts of its memory group.
+        out.push_bytes("\nThe kernel also sends SIGKILL to a process when memory runs out; this machine's memory events cannot be read, so whether that happened here is a guess.")
+    }
+    let .Some(file) = tail else { return out }
+    let text = without_escapes(core.text.lossy(file.bytes))
+    let closing = exit_line(end)
+    let size = file.size
+    if std.bytes.ends_with(text, closing) {
+        text.truncate(text.len() - closing.len())
+        size = size.saturating_sub(closing.len())
+    }
+    // The cut is measured on the whole file, its exit line included.
+    let cut = file.size > TAIL_BYTES
+    let newline = std.bytes.find_byte(text, 0, text.len(), '\n')
+    let lines: [u8] = if cut && newline < text.len() { text[newline + 1..] } else { text[..] }
+    if core.text.trim_space(lines).is_empty() {
+        out.push_bytes("\nThe command printed nothing.")
+    } else {
+        if cut {
+            out.push_bytes(core.text.concat(["\nLast output (the end of ", core.text.decimal(size), " bytes, all in the output file):\n"]))
+        } else {
+            out.push_bytes("\nOutput:\n")
+        }
+        out.push_bytes(core.text.trim_end(lines))
+    }
+    out
+}
+
+/// `text` without each ESC, and without the sequence that an ESC and `[` start, through its final byte.
+pub fn without_escapes(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text[at]
+        at += 1
+        if c != 0x1B {
+            out.push(c)
+            continue
+        }
+        if at < text.len() && text[at] == '[' {
+            at += 1
+            while at < text.len() && !(text[at] >= '@' && text[at] <= '~') { at += 1 }
+            at = std.num.min(at + 1, text.len())
+        }
+    }
+    out
+}
+
+const QUESTIONS: [str; 5] = ["do you", "would you", "shall i", "are you sure", "ready to"]
+const PROMPTS: [str; 7] = ["(y/n)", "[y/n]", "(yes/no)", "press any key", "press enter", "continue?", "overwrite?"]
+
+/// Whether the last line of a task file looks like a question to a person.
+pub fn is_prompt(tail: [u8]) -> bool {
+    let text = core.text.trim_end(tail)
+    let line = core.text.to_lower(match std.bytes.rfind_byte(text, '\n') { .Some(at) => text[at + 1..], .None => text })
+    if std.bytes.ends_with(line, "?") {
+        for phrase in QUESTIONS { if holds_words(line, phrase) { return true } }
+    }
+    for p in PROMPTS { if std.bytes.find(line, 0, line.len(), p) < line.len() { return true } }
+    false
+}
+
+/// Whether `phrase` stands in `line` with no letter or digit beside it. A byte of another alphabet counts
+/// as a letter.
+fn holds_words(line: [u8], phrase: [u8]) -> bool {
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find(line, at, line.len(), phrase)
+        if at == line.len() { return false }
+        let end = at + phrase.len()
+        if !(at > 0 && is_letter(line[at - 1])) && !(end < line.len() && is_letter(line[end])) { return true }
+        at += 1
+    }
+    false
+}
+
+fn is_letter(b: u8) -> bool { b >= 0x80 || core.text.is_alphanumeric(b) }
+
+/// TaskStop's answer after it stopped a task.
+pub fn stopped(id: [u8], command: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"message\":"
+    core.json.push_string(mut out, core.text.concat(["Successfully stopped task: ", id, " (", command, ")"]))
+    out.push_bytes(",\"task_id\":")
+    core.json.push_string(mut out, id)
+    out.push_bytes(",\"task_type\":\"local_bash\",\"command\":")
+    core.json.push_string(mut out, command)
+    out.push('}')
+    out
+}
+
+/// TaskStop on a task that does not run.
+pub fn not_running(id: [u8], end: End) -> Vec<u8> {
+    let status = match end { .Expired | .Capped | .Stopped => "killed", .Exited(0) => "completed", .Exited(_) | .Failed => "failed" }
+    core.text.concat(["Task ", id, " is not running (status: ", status, ")"])
+}
+
+/// TaskStop on an id that no task has.
+pub fn no_task(id: [u8]) -> Vec<u8> { core.text.concat(["<tool_use_error>No task found with ID: ", id, "</tool_use_error>"]) }

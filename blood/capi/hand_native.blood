@@ -86,15 +86,15 @@ pub fn hand_native_read(reply: u64, text: [u8]) -> u32 needs { Shim } {
     let out: Vec<u8> = []
     match frame {
         .Reply { id, answer: .Ok(value) } => {
-            Shim.mark(reply, 1, 0, id)
+            Shim.mark(reply, 1, 0, 0, id)
             Shim.give(reply, d.raw(value))
         },
         .Reply { id, answer: .Err(message) } => {
-            Shim.mark(reply, 2, if message == std.bytes.of_str(core.hands.NOT_RECEIVED) { 1 } else { 0 }, id)
+            Shim.mark(reply, 2, if message == std.bytes.of_str(core.hands.NOT_RECEIVED) { 1 } else { 0 }, 0, id)
             Shim.give(reply, message)
         },
         .Callback { id, name, input, context } => {
-            Shim.mark(reply, 3, 0, id)
+            Shim.mark(reply, 3, 0, 0, id)
             out.push('{')
             core.json.push_text(mut out, "name", name)
             core.json.push_text(mut out, "input", d.raw(input))
@@ -105,7 +105,7 @@ pub fn hand_native_read(reply: u64, text: [u8]) -> u32 needs { Shim } {
         },
         .Catalog(catalog) => {
             if d.kind(catalog.definitions) != .Array { return give_kind(reply, 5) }
-            Shim.mark(reply, 4, 0, 0)
+            Shim.mark(reply, 4, 0, 0, 0)
             out.push('{')
             if catalog.name is .Some(name) { core.json.push_text(mut out, "name", name) }
             if catalog.workspace is .Some(workspace) { core.json.push_text(mut out, "workspace", workspace) }
@@ -172,7 +172,7 @@ pub fn hand_native_socket_next(reply: u64, raw: u64) -> u32 needs { Shim } {
         if Shim.give_extra(reply, frame.payload) == 0 { given = 0 }
     }
     std.hot.box_restore(move lease, move reader)
-    Shim.mark(reply, kind, owed, 0)
+    Shim.mark(reply, kind, owed, 0, 0)
     given
 }
 

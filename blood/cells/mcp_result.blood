@@ -1,0 +1,286 @@
+// The result of an MCP tool as the model or a cell receives it. Ports src/cells/mcp_result.zig at
+// 1ae7751b.
+//
+// The host answers a call with an envelope, `{"result":<CallToolResult>,"wall_us":N}`: the server's result
+// as it arrived and the call's wall time in microseconds. A resumed turn frames the journaled envelope
+// again, so both give the same bytes. The shapes come from tests/oracle/claude-code/mcp.json and
+// tests/oracle/codex/mcp.json (Claude Code 2.1.337 and Codex CLI 0.174.0):
+// - Claude: an error is its texts joined by line feeds, and structured content is its JSON, each one string.
+//   Otherwise texts and images stay blocks, and a resource becomes a text.
+// - Codex, direct: a header with the wall time, then an item for each block. Structured content makes the
+//   whole output one string.
+// - In a cell: the `CallToolResult` with each block in the field order of rmcp, without unknown fields.
+//
+// Differences from the oracles: Claude Code names a file where it saves an image, and zeptos saves none.
+// A block of an unknown type is its JSON. The claude form leaves out a text of white space, which the
+// Messages API refuses, and an image that no provider reads becomes zeptos's own text.
+namespace cells
+
+/// The result of an MCP call whose answer is no envelope, zeptos's own text.
+pub const INVALID_MCP: str = "The MCP server returned a result zeptos cannot read."
+
+@derive(Copy, Eq)
+enum Form { Claude, Codex, Cell }
+
+pub struct Framed {
+    /// The value to send as it is.
+    pub json: Vec<u8>
+    pub is_error: bool
+}
+
+/// The answer is no envelope.
+@derive(Copy)
+pub struct InvalidResult {}
+
+/// The envelope `bytes` of `server`'s tool as the result of a direct call.
+pub fn frame_mcp_result(claude: bool, server: [u8], bytes: [u8]) -> Framed fails { InvalidResult } {
+    frame(if claude { .Claude } else { .Codex }, server, bytes)?
+}
+
+fn frame(form: Form, server: [u8], envelope: [u8]) -> Framed fails { InvalidResult } {
+    let .Ok(d) = try core.json.parse(envelope) else { fail InvalidResult {} }
+    if d.repeats(core.json.ROOT) { fail InvalidResult {} }
+    let .Some(result) = d.get(core.json.ROOT, "result") else { fail InvalidResult {} }
+    if d.kind(result) != .Object { fail InvalidResult {} }
+    let blocks: Vec<u32> = []
+    if d.get(result, "content") is .Some(list) {
+        if d.kind(list) != .Array { fail InvalidResult {} }
+        let next = d.first(list)
+        while next is .Some(at) {
+            blocks.push(at)
+            next = d.next(list, at)
+        }
+    }
+    let wall_us: u64 = 0
+    if d.get(core.json.ROOT, "wall_us") is .Some(at) {
+        if d.kind(at) != .Number { fail InvalidResult {} }
+        let .Ok(n) = try core.text.parse_uint(d.text(at), std.u64.MAX) else { fail InvalidResult {} }
+        wall_us = n
+    }
+    let is_error = d.get(result, "isError") is .Some(at) && d.kind(at) == .True
+    // A `null` counts as absent, as rmcp reads it.
+    let structured: Option<u32> = match d.get(result, "structuredContent") {
+        .Some(at) if d.kind(at) != .Null => .Some(at),
+        _ => .None,
+    }
+    let out: Vec<u8> = []
+    match form {
+        .Claude => push_claude(mut out, d, blocks, if is_error { .None } else { structured }, is_error, server),
+        .Codex => push_codex(mut out, d, blocks, structured, wall_us),
+        .Cell => push_cell(mut out, d, blocks, structured, is_error),
+    }
+    Framed { json: move out, is_error }
+}
+
+fn type_of(d: core.json.Doc, block: u32) -> [u8] from { d } { d.get_text(block, "type") ?? "" }
+
+/// The text of a text block.
+fn text_of(d: core.json.Doc, block: u32) -> Option<[u8]> from { d } {
+    if type_of(d, block) == b"text" { d.get_text(block, "text") } else { .None }
+}
+
+/// Appends the value `n`, escaped and without quotes.
+fn push_json(mut out: Vec<u8>, d: core.json.Doc, n: u32) {
+    let text: Vec<u8> = []
+    core.json.push_value(mut text, d, n)
+    core.json.push_escaped(mut out, text)
+}
+
+fn push_claude(mut out: Vec<u8>, d: core.json.Doc, blocks: [u32], structured: Option<u32>, is_error: bool, server: [u8]) {
+    if is_error {
+        out.push('"')
+        let first = true
+        for block in blocks {
+            let .Some(text) = text_of(d, block) else { continue }
+            if !first { out.push_bytes("\\n") }
+            first = false
+            core.json.push_escaped(mut out, text)
+        }
+        out.push('"')
+        return
+    }
+    if structured is .Some(at) {
+        out.push('"')
+        push_json(mut out, d, at)
+        out.push('"')
+        return
+    }
+    out.push('[')
+    for block in blocks {
+        let kind = type_of(d, block)
+        if kind == b"text" && is_blank(text_of(d, block) ?? "") { continue }
+        if out.len() > 1 { out.push(',') }
+        if kind == b"image" && readable(d, block) {
+            out.push_bytes("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"")
+            out.push_bytes(d.get_text(block, "mimeType") ?? "")
+            out.push_bytes("\",\"data\":\"")
+            out.push_bytes(d.get_text(block, "data") ?? "")
+            out.push_bytes("\"}}")
+            continue
+        }
+        out.push_bytes("{\"type\":\"text\",\"text\":\"")
+        if kind == b"text" {
+            core.json.push_escaped(mut out, text_of(d, block) ?? "")
+        } else if kind == b"resource_link" {
+            fill(mut out, core.harness.claude.MCP_RESOURCE_LINK, d, block, server)
+        } else if kind == b"resource" {
+            fill(mut out, core.harness.claude.MCP_RESOURCE, d, d.get(block, "resource") ?? block, server)
+        } else if kind == b"image" {
+            push_unreadable(mut out, d, block)
+        } else {
+            push_json(mut out, d, block)
+        }
+        out.push_bytes("\"}")
+    }
+    out.push(']')
+}
+
+fn push_codex(mut out: Vec<u8>, d: core.json.Doc, blocks: [u32], structured: Option<u32>, wall_us: u64) {
+    if structured is .Some(at) {
+        out.push('"')
+        push_header(mut out, wall_us)
+        out.push_bytes("\\n")
+        push_json(mut out, d, at)
+        out.push('"')
+        return
+    }
+    out.push_bytes("[{\"type\":\"input_text\",\"text\":\"")
+    push_header(mut out, wall_us)
+    out.push_bytes("\"}")
+    for block in blocks {
+        let image = type_of(d, block) == b"image"
+        if image && readable(d, block) {
+            out.push_bytes(",{\"type\":\"input_image\",\"image_url\":\"data:")
+            out.push_bytes(d.get_text(block, "mimeType") ?? "")
+            out.push_bytes(";base64,")
+            out.push_bytes(d.get_text(block, "data") ?? "")
+            out.push_bytes("\",\"detail\":\"")
+            out.push_bytes(image_detail(d, block))
+            out.push_bytes("\"}")
+            continue
+        }
+        out.push_bytes(",{\"type\":\"input_text\",\"text\":\"")
+        if image {
+            push_unreadable(mut out, d, block)
+        } else if text_of(d, block) is .Some(text) {
+            core.json.push_escaped(mut out, text)
+        } else {
+            let ordered: Vec<u8> = []
+            push_block(mut ordered, d, block)
+            core.json.push_escaped(mut out, ordered)
+        }
+        out.push_bytes("\"}")
+    }
+    out.push(']')
+}
+
+/// Appends `Wall time: N seconds\nOutput:`, escaped, with the seconds to four places.
+fn push_header(mut out: Vec<u8>, wall_us: u64) {
+    let text: [u8] = core.harness.codex.MCP_OUTPUT
+    let mark = b"{seconds}"
+    let at = std.bytes.find(text, 0, text.len(), mark)
+    out.push_bytes(text[..at])
+    let tenths = wall_us / 100
+    core.json.push_uint(mut out, tenths / 10_000)
+    out.push('.')
+    let place: u64 = 1_000
+    while place > 0 {
+        out.push((tenths / place % 10).to_u8() + '0')
+        place /= 10
+    }
+    out.push_bytes(text[at + mark.len()..])
+}
+
+fn push_cell(mut out: Vec<u8>, d: core.json.Doc, blocks: [u32], structured: Option<u32>, is_error: bool) {
+    out.push_bytes("{\"content\":[")
+    for i in 0..blocks.len() {
+        if i > 0 { out.push(',') }
+        push_block(mut out, d, blocks[i])
+    }
+    out.push(']')
+    if structured is .Some(at) {
+        out.push_bytes(",\"structuredContent\":")
+        core.json.push_value(mut out, d, at)
+    }
+    if is_error { out.push_bytes(",\"isError\":true") }
+    out.push('}')
+}
+
+/// The fields of a block in rmcp's order (modelcontextprotocol/rust-sdk `b11a40d8`, content.rs and
+/// resource.rs of crates/rmcp/src/model).
+const TEXT_FIELDS: [str; 4] = ["type", "text", "_meta", "annotations"]
+const MEDIA_FIELDS: [str; 5] = ["type", "data", "mimeType", "_meta", "annotations"]
+const EMBED_FIELDS: [str; 4] = ["type", "resource", "_meta", "annotations"]
+const LINK_FIELDS: [str; 10] = ["type", "uri", "name", "title", "description", "mimeType", "size", "icons", "_meta", "annotations"]
+const RESOURCE_FIELDS: [str; 5] = ["uri", "mimeType", "text", "blob", "_meta"]
+
+/// Appends a block as rmcp writes it. A block of an unknown type stays as it arrived.
+fn push_block(mut out: Vec<u8>, d: core.json.Doc, block: u32) {
+    let kind = type_of(d, block)
+    if kind == b"text" {
+        push_fields(mut out, d, block, TEXT_FIELDS)
+    } else if kind == b"image" || kind == b"audio" {
+        push_fields(mut out, d, block, MEDIA_FIELDS)
+    } else if kind == b"resource" {
+        push_fields(mut out, d, block, EMBED_FIELDS)
+    } else if kind == b"resource_link" {
+        push_fields(mut out, d, block, LINK_FIELDS)
+    } else {
+        core.json.push_value(mut out, d, block)
+    }
+}
+
+/// Appends the members `names` of the object `n`, in that order.
+fn push_fields(mut out: Vec<u8>, d: core.json.Doc, n: u32, names: [str]) {
+    if d.kind(n) != .Object {
+        core.json.push_value(mut out, d, n)
+        return
+    }
+    out.push('{')
+    for name in names {
+        let .Some(at) = d.get(n, name) else { continue }
+        core.json.push_key(mut out, name)
+        // Only a block has a member `resource`, so this nests once.
+        if name == "resource" { push_fields(mut out, d, at, RESOURCE_FIELDS) } else { core.json.push_value(mut out, d, at) }
+    }
+    out.push('}')
+}
+
+/// Appends an escaped template with each `{name}` replaced by that text of `source`, or by the server's
+/// name.
+fn fill(mut out: Vec<u8>, template: [u8], d: core.json.Doc, source: u32, server: [u8]) {
+    let from: u64 = 0
+    while true {
+        let open = std.bytes.find_byte(template, from, template.len(), '{')
+        let close = std.bytes.find_byte(template, open, template.len(), '}')
+        if close == template.len() { break }
+        out.push_bytes(template[from..open])
+        let name = template[open + 1..close]
+        core.json.push_escaped(mut out, if name == b"server" { server } else { d.get_text(source, name) ?? "" })
+        from = close + 1
+    }
+    out.push_bytes(template[from..])
+}
+
+/// Whether the providers read an image block.
+fn readable(d: core.json.Doc, block: u32) -> bool {
+    let .Some(kind) = core.attachments.kind_of(d.get_text(block, "mimeType") ?? "") else { return false }
+    kind.is_image() && core.attachments.valid_base64(d.get_text(block, "data") ?? "")
+}
+
+/// Appends the text in place of an image that the providers do not read, zeptos's own.
+fn push_unreadable(mut out: Vec<u8>, d: core.json.Doc, block: u32) {
+    out.push_bytes(r#"The tool returned an image that the model cannot read. Its type is \""#)
+    core.json.push_escaped(mut out, d.get_text(block, "mimeType") ?? "")
+    out.push_bytes(r#"\"."#)
+}
+
+const DETAILS: [str; 4] = ["auto", "low", "high", "original"]
+
+/// The detail that Codex CLI sends for an image: the one its `_meta` names, or `high`
+/// (`from_mcp_content_block`, codex-rs/protocol/src/models/mcp_content.rs).
+fn image_detail(d: core.json.Doc, block: u32) -> [u8] from { d } {
+    let .Some(meta) = d.get(block, "_meta") else { return "high" }
+    let detail = d.get_text(meta, "codex/imageDetail") ?? "high"
+    if core.harness.has(DETAILS, detail) { detail } else { "high" }
+}

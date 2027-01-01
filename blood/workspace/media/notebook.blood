@@ -1,0 +1,171 @@
+// A Jupyter notebook as Read shows it: the source of each cell with its outputs.
+namespace workspace.media
+
+/// The most outputs of one cell, in bytes of text and base64.
+const MAX_OUTPUTS: u64 = 10_000
+
+const NOT_JSON: str = "Notebook file is not valid JSON (it may be truncated, corrupted, or still being written)."
+const NOT_NOTEBOOK: str = "Notebook file is not a valid Jupyter notebook (top-level \"cells\" must be an array of cell objects, each with a string or string-array \"source\")."
+
+/// Why a file is no notebook.
+pub struct Unreadable { pub text: str }
+
+/// The result of a notebook, or none for one without cells.
+pub fn notebook(bytes: [u8]) -> Option<Vec<u8>> fails { Unreadable } {
+    let d = (core.json.parse(bytes) catch { core.json.Malformed => fail Unreadable { text: NOT_JSON } })
+    if d.repeats(core.json.ROOT) { fail Unreadable { text: NOT_JSON } }
+    let .Some(cells) = d.get(core.json.ROOT, "cells") else { fail Unreadable { text: NOT_NOTEBOOK } }
+    if d.kind(cells) != .Array { fail Unreadable { text: NOT_NOTEBOOK } }
+    if d.count(cells) == 0 { return .None }
+    let w = Writer { language: language_of(d) ?? b"python" }
+    let index: u64 = 0
+    let next = d.first(cells)
+    while next is .Some(at) {
+        if !w.cell(d, at, index) { fail Unreadable { text: NOT_NOTEBOOK } }
+        index += 1
+        next = d.next(cells, at)
+    }
+    w.flush()
+    .Some(w.items.finish())
+}
+
+fn language_of(d: core.json.Doc) -> Option<Vec<u8>> {
+    let info = d.get(d.get(core.json.ROOT, "metadata")?, "language_info")?
+    let name = d.get_text(info, "name")?
+    .Some(name.to_vec())
+}
+
+/// One output of a cell. An image has its format and its base64.
+struct Output { text: Vec<u8> = [], image: Option<Format> = .None, data: Vec<u8> = [] }
+
+/// Joins a notebook's texts with newlines, and ends the text item at each image.
+struct Writer { items: Items = Items {}, text: Vec<u8> = [], language: Vec<u8> }
+
+fn Writer.flush(mut w: Writer) {
+    if !w.text.is_empty() { w.items.text(w.text) }
+    w.text.clear()
+}
+
+/// Starts a part of the text, after a newline when one is there.
+fn Writer.part(mut w: Writer) { if !w.text.is_empty() { w.text.push('\n') } }
+
+/// Writes one cell and its outputs. False for a value that is no cell.
+fn Writer.cell(mut w: Writer, d: core.json.Doc, n: u32, index: u64) -> bool {
+    let .Some(from) = d.get(n, "source") else { return false }
+    let .Some(source) = joined(d, from) else { return false }
+    let kind = text_or(d, n, "cell_type", "code")
+    let id = text_or(d, n, "id", core.text.concat(["cell-", core.text.decimal(index)]))
+    let code = kind == b"code"
+    w.part()
+    w.text.push_bytes(core.text.concat(["<cell id=\"", id, "\">"]))
+    if !code { w.text.push_bytes(core.text.concat(["<cell_type>", kind, "</cell_type>"])) }
+    if code && w.language != b"python" { w.text.push_bytes(core.text.concat(["<language>", w.language, "</language>"])) }
+    w.text.push_bytes(source)
+    w.text.push_bytes(core.text.concat(["</cell id=\"", id, "\">"]))
+    if code && d.get(n, "outputs") is .Some(list) && d.kind(list) == .Array { w.outputs(d, list, index) }
+    true
+}
+
+fn Writer.outputs(mut w: Writer, d: core.json.Doc, list: u32, index: u64) {
+    let outputs: Vec<Output> = []
+    let size: u64 = 0
+    let next = d.first(list)
+    while next is .Some(at) {
+        let o = output_of(d, at)
+        size += o.text.len() + o.data.len()
+        outputs.push(o)
+        next = d.next(list, at)
+    }
+    if size > MAX_OUTPUTS {
+        w.part()
+        w.text.push_bytes(core.text.concat([
+            "\nOutputs are too large to include. Use Bash with: cat <notebook_path> | jq '.cells[", core.text.decimal(index), "].outputs'"
+        ]))
+        return
+    }
+    for o in outputs {
+        if !o.text.is_empty() {
+            w.part()
+            w.text.push('\n')
+            w.text.push_bytes(o.text)
+        }
+        if o.image is .Some(f) {
+            w.flush()
+            w.items.encoded(f, o.data)
+        }
+    }
+}
+
+/// What one output shows. HTML and other rich forms show nothing, since their text form is beside them.
+fn output_of(d: core.json.Doc, n: u32) -> Output {
+    let kind = text_or(d, n, "output_type", "")
+    if kind == b"stream" { return Output { text: text_of(d, n, "text") } }
+    if kind == b"error" {
+        let text = core.text.concat([text_or(d, n, "ename", ""), ": ", text_or(d, n, "evalue", "")])
+        if d.get(n, "traceback") is .Some(trace) && d.kind(trace) == .Array {
+            let next = d.first(trace)
+            while next is .Some(line) {
+                if d.kind(line) == .String {
+                    text.push('\n')
+                    text.push_bytes(d.text(line))
+                }
+                next = d.next(trace, line)
+            }
+        }
+        return Output { text }
+    }
+    if kind != b"display_data" && kind != b"execute_result" { return Output { text: b"Outputs of an unknown type are not shown." } }
+    let .Some(data) = d.get(n, "data") else { return Output {} }
+    let o = Output { text: text_of(d, data, "text/plain") }
+    let names: [str; 2] = ["image/png", "image/jpeg"]
+    for name in names {
+        let .Some(found) = image_of(text_of(d, data, name)) else { continue }
+        if found.size.side() <= MAX_SIDE {
+            o.image = .Some(found.format)
+            o.data = found.data
+        } else {
+            if !o.text.is_empty() { o.text.push('\n') }
+            o.text.push_bytes(core.text.concat([
+                "An image of ", core.text.decimal(found.size.width.to_u64()), "x", core.text.decimal(found.size.height.to_u64())
+                " pixels is not shown, since a read returns at most ", core.text.decimal(MAX_SIDE.to_u64()), " a side."
+            ]))
+        }
+        break
+    }
+    o
+}
+
+struct Image { format: Format, size: Size, data: Vec<u8> }
+
+/// The image in an output's base64, without white space, or none for data that is no image.
+fn image_of(text: [u8]) -> Option<Image> {
+    let data: Vec<u8> = Vec.with_capacity(text.len())
+    for c in text { if c != ' ' && !(c >= 9 && c <= 13) { data.push(c) } }
+    let .Ok(bytes) = try std.enc.base64_decode_vec(data, .Standard) else { return .None }
+    if bytes.len() < 12 { return .None }
+    let format = format_of(bytes)?
+    let size = size_of(format, bytes)?
+    .Some(Image { format, size, data })
+}
+
+fn text_or(d: core.json.Doc, n: u32, name: str, otherwise: [u8]) -> Vec<u8> {
+    match d.get_text(n, name) { .Some(text) => text.to_vec(), .None => otherwise.to_vec() }
+}
+
+fn text_of(d: core.json.Doc, n: u32, name: str) -> Vec<u8> {
+    match d.get(n, name) { .Some(at) => joined(d, at) ?? b"", .None => b"" }
+}
+
+/// A notebook's text: a string, or its lines as an array of strings.
+fn joined(d: core.json.Doc, n: u32) -> Option<Vec<u8>> {
+    if d.kind(n) == .String { return .Some(d.text(n).to_vec()) }
+    if d.kind(n) != .Array { return .None }
+    let out: Vec<u8> = []
+    let next = d.first(n)
+    while next is .Some(line) {
+        if d.kind(line) != .String { return .None }
+        out.push_bytes(d.text(line))
+        next = d.next(n, line)
+    }
+    .Some(out)
+}

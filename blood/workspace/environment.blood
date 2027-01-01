@@ -1,0 +1,50 @@
+// The variables that a command starts with.
+namespace workspace
+
+/// A variable with one of these parts between underscores is not passed on.
+const SECRETS: [str; 11] = ["AUTH", "AUTHORIZATION", "COOKIE", "CREDENTIAL", "CREDENTIALS", "KEY", "PASS", "PASSWD", "PASSWORD", "SECRET", "TOKEN"]
+
+/// What every command runs with, over the host's.
+const NORMALIZED: [(str, str); 10] = [
+    ("NO_COLOR", "1"), ("TERM", "dumb"), ("LANG", "C.UTF-8"), ("LC_CTYPE", "C.UTF-8"), ("LC_ALL", "C.UTF-8"), ("COLORTERM", "")
+    ("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GH_PAGER", "cat"), ("CODEX_CI", "1")
+]
+
+struct Variable { name: Vec<u8>, value: Vec<u8> }
+
+/// The environment of a command from the host's, each a list of `NAME=value` entries that end in a NUL
+/// byte. A variable keeps the place of its first entry.
+pub fn environment(block: [u8]) -> Vec<u8> {
+    let kept: Vec<Variable> = []
+    let at: u64 = 0
+    while at < block.len() {
+        let end = std.bytes.find_byte(block, at, block.len(), 0)
+        let entry: [u8] = block[at..end]
+        at = end + 1
+        if entry.is_empty() { continue }
+        let equals = std.bytes.find_byte(entry, 0, entry.len(), '=')
+        if !is_secret(entry[..equals]) { set(mut kept, entry[..equals], entry[std.num.min(equals + 1, entry.len())..]) }
+    }
+    for v in NORMALIZED { set(mut kept, v.0, v.1) }
+    if kept.find_index({ v => v.name == b"SHELL" }) is .None { set(mut kept, "SHELL", "/bin/bash") }
+    let out: Vec<u8> = []
+    for v in kept { out.push_bytes(core.text.concat([v.name, "=", v.value, b"\x00"])) }
+    out
+}
+
+fn set(mut kept: Vec<Variable>, name: [u8], value: [u8]) {
+    match kept.find_index({ v => v.name[..] == name }) {
+        .Some(i) => { kept[i].value = value.to_vec() },
+        .None => kept.push(Variable { name: name.to_vec(), value: value.to_vec() }),
+    }
+}
+
+fn is_secret(name: [u8]) -> bool {
+    let at: u64 = 0
+    while at <= name.len() {
+        let end = std.bytes.find_byte(name, at, name.len(), '_')
+        for s in SECRETS { if core.text.eq_ignore_case(name[at..end], s) { return true } }
+        at = end + 1
+    }
+    false
+}

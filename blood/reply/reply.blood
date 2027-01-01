@@ -1,0 +1,376 @@
+// One reply of a model, assembled from a reducer's outputs into the bytes that go into history, with the
+// escaped ranges of its text, its tool calls, and their results once the calls have run. Ports
+// src/reply.zig at 1ae7751b.
+//
+// Text is escaped once, as it arrives, and every later use copies the escaped bytes. The buffers outlive
+// a reply, so a reply no longer than an earlier one allocates nothing.
+//
+// `accept` takes the outputs of Messages and of Chat Completions as content blocks and those of
+// Interactions as steps. `accept_responses` takes those of Responses as items.
+namespace reply
+
+@derive(Copy, Eq, Show)
+pub enum Error { TooLarge, TooManyCalls, InvalidStream }
+
+@derive(Copy, Eq)
+enum Block {
+    None
+    Text
+    Thinking
+    ThinkingSignature
+    ToolUse
+    /// The items of a Responses reply.
+    Message
+    FunctionCall
+    CustomToolCall
+    /// The steps of an Interactions reply.
+    ThoughtStep
+    OutputStep
+    FunctionStep
+}
+
+@derive(Copy)
+pub struct Call {
+    /// Escaped, inside `content`. A Responses call's `call_id`.
+    pub id: core.text.Range = core.text.Range {}
+    pub name: core.text.Range = core.text.Range {}
+    /// The input's JSON object, inside `content`. A Responses call's arguments are escaped there, and
+    /// `push_input` reads them back.
+    pub input: core.text.Range = core.text.Range {}
+    /// The host operation that runs or permits it, or 0.
+    pub op: u64 = 0
+    /// The result's text, escaped, inside `results`.
+    pub result: core.text.Range = core.text.Range {}
+    /// The call failed, was denied or was interrupted.
+    pub is_error: bool = false
+    /// Its journal step, once it began: it acts or replays once the journal lets it.
+    pub step: Option<u32> = .None
+    /// A call that the engine answers itself on its next poll.
+    pub local: bool = false
+    /// Its input is not a JSON object, and `{}` stands in for it, or the engine found the arguments of a
+    /// Responses call to be no JSON.
+    pub malformed: bool = false
+    /// The result is a JSON value, and not escaped text.
+    pub raw: bool = false
+    /// The tool that the call runs, inside `keys`, when it is not `name`. `tool_name` reads it.
+    pub key: Option<core.text.Range> = .None
+}
+
+pub struct Reply {
+    /// The most bytes of `content`, and of `results`.
+    max_bytes: u64
+    max_result_bytes: u64
+    max_calls: u64
+    /// The blocks with commas between them, without an array around them. The echo of a Chat Completions
+    /// reply follows them from its `core.protocol.chat.ECHO_MARK`.
+    content: Vec<u8> = []
+    /// The escaped text of each text block.
+    pub texts: Vec<core.text.Range> = []
+    pub calls: Vec<Call> = []
+    results: Vec<u8> = []
+    keys: Vec<u8> = []
+    block: Block = .None
+    blocks: u32 = 0
+    input_start: u32 = 0
+    /// What the last output added to the message, inside `content`.
+    added: core.text.Range = core.text.Range {}
+    /// Drops a text block that holds only white space, which the Messages API streams and then refuses in a
+    /// later request. A Chat Completions reply keeps it.
+    drop_blank: bool = false
+    /// The outputs are steps of the Interactions protocol.
+    steps: bool = false
+    /// Where the open block starts, before its comma.
+    block_start: u64 = 0
+    /// The open Responses function call's `call_id`, which follows its arguments.
+    call_id: Vec<u8> = []
+    /// The open step's signature, which follows its summary or its arguments.
+    signature: Vec<u8> = []
+    /// The open step has a text part open.
+    text_open: bool = false
+    /// The provider and the model that an Interactions reply's thoughts and signatures go back to alone.
+    writer: [u8; 16] = ['0'; 16]
+}
+
+/// An empty reply of at most `max_bytes`, whose results take at most `max_results` bytes.
+pub fn Reply.new(max_bytes: u32, max_results: u32, max_calls: u32) -> Reply {
+    Reply { max_bytes: max_bytes.to_u64(), max_result_bytes: max_results.to_u64(), max_calls: max_calls.to_u64() }
+}
+
+/// Starts the next reply, and keeps the buffers. `tag` names the provider and the model that write it, as
+/// `core.protocol.chat.tag_of` does.
+pub fn Reply.reset(mut r: Reply, protocol: core.protocol.Protocol, tag: [u8; 16]) {
+    r.clear()
+    r.drop_blank = protocol != .Chat
+    r.steps = protocol == .Interactions
+    r.writer = tag
+}
+
+fn Reply.clear(mut r: Reply) {
+    r.content.clear()
+    r.texts.clear()
+    r.calls.clear()
+    r.results.clear()
+    r.keys.clear()
+    r.signature.clear()
+    r.text_open = false
+    r.added = core.text.Range {}
+    r.block = .None
+    r.blocks = 0
+}
+
+pub fn Reply.is_empty(r: Reply) -> bool { r.blocks == 0 }
+
+/// The escaped text that the last output added to the message, or nothing.
+pub fn Reply.delta(r: Reply) -> [u8] { r.added.of(r.content) }
+
+/// Takes one output of a Messages, a Chat Completions or an Interactions reply, whose texts are ranges of
+/// `texts`.
+pub fn Reply.accept(mut r: Reply, output: core.protocol.Output, texts: [u8]) fails { Error } {
+    r.added = core.text.Range {}
+    if r.steps { return r.accept_step(output, texts)? }
+    match output {
+        .Text(t) => {
+            if t.is_empty() { return }
+            if r.block != .Text {
+                r.close()?
+                r.open("{\"type\":\"text\",\"text\":\"")?
+                r.block = .Text
+                r.start_text()
+            }
+            r.add_text(t.of(texts))?
+        },
+        .Thinking(t) => {
+            r.open_thinking(r.block == .Thinking)?
+            r.escaped(t.of(texts))?
+        },
+        .Signature(s) => {
+            r.open_thinking(r.block == .Thinking || r.block == .ThinkingSignature)?
+            if r.block == .Thinking {
+                r.raw("\",\"signature\":\"")?
+                r.block = .ThinkingSignature
+            }
+            r.escaped(s.of(texts))?
+        },
+        .RedactedThinking(data) => {
+            r.close()?
+            r.open("{\"type\":\"redacted_thinking\",\"data\":")?
+            r.string(data.of(texts))?
+            r.raw("}")?
+        },
+        .ToolStart { id, name } => {
+            r.close()?
+            if r.calls.len() == r.max_calls { fail .TooManyCalls }
+            r.open("{\"type\":\"tool_use\",\"id\":\"")?
+            r.start_call(id.of(texts), name.of(texts), "\",\"input\":")?
+            r.block = .ToolUse
+        },
+        .ToolInput(piece) => {
+            if r.block != .ToolUse { fail .InvalidStream }
+            r.raw(piece.of(texts))?
+        },
+        .BlockStop => r.close()?,
+        // The engine takes a server summary itself, and it never joins a reply.
+        .Finished { .. } | .Failed { .. } | .Compaction { .. } => {},
+    }
+}
+
+fn Reply.open_thinking(mut r: Reply, is_open: bool) fails { Error } {
+    if is_open { return }
+    r.close()?
+    r.open("{\"type\":\"thinking\",\"thinking\":\"")?
+    r.block = .Thinking
+}
+
+/// Closes the open block. A reply that was cut off inside a block closes the same way.
+pub fn Reply.close(mut r: Reply) fails { Error } {
+    r.added = core.text.Range {}
+    match r.block {
+        .None => {},
+        .Text => {
+            let text = r.texts[r.texts.len() - 1]
+            if r.drop_blank && is_blank(text.of(r.content)) {
+                r.content.truncate(r.block_start)
+                r.blocks -= 1
+                r.texts.truncate(r.texts.len() - 1)
+            } else {
+                r.raw("\"}")?
+            }
+        },
+        .Thinking => r.raw("\",\"signature\":\"\"}")?,
+        .ThinkingSignature => r.raw("\"}")?,
+        .ToolUse => {
+            r.close_input()?
+            r.raw("}")?
+        },
+        .ThoughtStep | .OutputStep | .FunctionStep => r.close_step()?,
+        // An item that `response.incomplete` cut off closes with what streamed.
+        .Message | .FunctionCall | .CustomToolCall => r.end_item(b"")?,
+    }
+    r.block = .None
+}
+
+/// Whether escaped text holds only white space, as JavaScript's `trim` reads it.
+fn is_blank(text: [u8]) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let size: u64 = 0
+        for space in SPACES { if text[at..].starts_with(space) { size = space.len() } }
+        if size == 0 { return false }
+        at += size
+    }
+    true
+}
+
+const SPACES: [str; 25] = [
+    " ", "\\n", "\\r", "\\t", "\\f", "\\u000b", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}",
+    "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}", "\u{2028}", "\u{2029}",
+    "\u{202f}", "\u{205f}", "\u{3000}", "\u{feff}",
+]
+
+/// Writes the id and the name of a call, and `end` after them, where its input starts.
+fn Reply.start_call(mut r: Reply, id: [u8], name: [u8], end: str) fails { Error } {
+    let call = Call { id: r.range_of(id)? }
+    r.raw("\",\"name\":\"")?
+    call.name = r.range_of(name)?
+    r.raw(end)?
+    r.input_start = r.at()
+    r.calls.push(call)
+}
+
+/// Ends the open call's input. It goes back as a JSON writer prints the parsed value, so the white space
+/// that the model streamed between the tokens goes.
+fn Reply.close_input(mut r: Reply) fails { Error } {
+    let start = r.input_start.to_u64()
+    // A tool without an input streams no delta: its input is the empty object.
+    if r.content.len() == start { r.raw("{}")? }
+    drop_spaces(mut r.content, start)
+    let input = r.content[start..]
+    // The input goes into history as JSON, so one that was cut off would break every later request.
+    let good = input.starts_with("{") && core.json.valid(input)
+    let last = r.calls.len() - 1
+    if !good {
+        r.content.truncate(start)
+        r.raw("{}")?
+        r.calls[last].malformed = true
+    }
+    r.calls[last].input = core.text.Range { start: r.input_start, end: r.at() }
+}
+
+/// Removes the white space outside strings from the JSON at `start`.
+fn drop_spaces(mut content: Vec<u8>, start: u64) {
+    let to = start
+    let quoted = false
+    let escaped = false
+    for i in start..content.len() {
+        let c = content[i]
+        if quoted {
+            if escaped { escaped = false } else if c == '\\' { escaped = true } else if c == '"' { quoted = false }
+        } else if c == ' ' || c >= 9 && c <= 13 {
+            continue
+        } else if c == '"' {
+            quoted = true
+        }
+        content[to] = c
+        to += 1
+    }
+    content.truncate(to)
+}
+
+/// Opens a text range at the end of `content`.
+fn Reply.start_text(mut r: Reply) { r.texts.push(core.text.Range { start: r.at(), end: r.at() }) }
+
+/// Adds to the last text range.
+fn Reply.add_text(mut r: Reply, text: [u8]) fails { Error } {
+    r.added = r.range_of(text)?
+    let last = r.texts.len() - 1
+    r.texts[last].end = r.added.end
+}
+
+/// Appends `text` escaped, and returns where it lies.
+fn Reply.range_of(mut r: Reply, text: [u8]) -> core.text.Range fails { Error } {
+    let start = r.at()
+    r.escaped(text)?
+    core.text.Range { start, end: r.at() }
+}
+
+@inline
+fn Reply.at(r: Reply) -> u32 { r.content.len().to_u32() }
+
+fn Reply.open(mut r: Reply, head: [u8]) fails { Error } {
+    r.block_start = r.content.len()
+    if r.blocks > 0 { r.raw(",")? }
+    r.blocks += 1
+    r.raw(head)?
+}
+
+fn Reply.raw(mut r: Reply, bytes: [u8]) fails { Error } {
+    if r.content.len() + bytes.len() > r.max_bytes { fail .TooLarge }
+    r.content.push_bytes(bytes)
+}
+
+fn Reply.string(mut r: Reply, text: [u8]) fails { Error } {
+    r.raw("\"")?
+    r.escaped(text)?
+    r.raw("\"")?
+}
+
+fn Reply.escaped(mut r: Reply, text: [u8]) fails { Error } {
+    let start = r.content.len()
+    core.json.push_escaped(mut r.content, text)
+    if r.content.len() > r.max_bytes {
+        r.content.truncate(start)
+        fail .TooLarge
+    }
+}
+
+/// The bytes of a call's id, name or input, or of a text, as `content` holds them.
+pub fn Reply.text(r: Reply, range: core.text.Range) -> [u8] { range.of(r.content) }
+
+/// The tool that call `index` runs, which is its name unless `set_key` named another.
+pub fn Reply.tool_name(r: Reply, index: u64) -> [u8] {
+    let call = r.calls[index]
+    if call.key is .Some(key) { key.of(r.keys) } else { call.name.of(r.content) }
+}
+
+/// Names the tool that call `index` runs in place of its name, such as its namespace and its name joined.
+pub fn Reply.set_key(mut r: Reply, index: u64, key: [u8]) { r.calls[index].key = .Some(core.text.put(mut r.keys, key)) }
+
+/// The namespace of a Responses call, escaped, or nothing. `accept_responses` writes it after the name, so
+/// this also finds it in a reply that the journal restores.
+pub fn Reply.namespace(r: Reply, index: u64) -> [u8] {
+    let marker: str = "\",\"namespace\":\""
+    let after = r.content[r.calls[index].name.end.to_u64()..]
+    if !after.starts_with(marker) { return after[..0] }
+    let value = after[marker.len()..]
+    let at: u64 = 0
+    while at < value.len() && value[at] != '"' { at += if value[at] == '\\' { 2 } else { 1 } }
+    value[..std.num.min(at, value.len())]
+}
+
+/// Whether a Responses call is a `custom_tool_call`, whose input is text and not JSON. The input follows
+/// the name of such a call alone.
+pub fn Reply.is_freeform(r: Reply, index: u64) -> bool {
+    r.content[r.calls[index].name.end.to_u64()..].starts_with("\",\"input\":\"")
+}
+
+/// Stores the result of call `index`, escaped. `TooLarge` keeps the call without one.
+pub fn Reply.set_result(mut r: Reply, index: u64, result: [u8]) fails { Error } {
+    let start = r.results.len()
+    core.json.push_escaped(mut r.results, result)
+    if r.results.len() > r.max_result_bytes {
+        r.results.truncate(start)
+        fail .TooLarge
+    }
+    r.calls[index].result = core.text.Range { start: start.to_u32(), end: r.results.len().to_u32() }
+    r.calls[index].raw = false
+}
+
+/// Stores a JSON value as the result of call `index`, as it is.
+pub fn Reply.set_raw(mut r: Reply, index: u64, value: [u8]) fails { Error } {
+    if r.results.len() + value.len() > r.max_result_bytes { fail .TooLarge }
+    r.calls[index].result = core.text.put(mut r.results, value)
+    r.calls[index].raw = true
+}
+
+/// Leaves call `index` without a result.
+pub fn Reply.clear_result(mut r: Reply, index: u64) { r.calls[index].result = core.text.Range {} }

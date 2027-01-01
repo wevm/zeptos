@@ -1,0 +1,137 @@
+// The tool calls of one reply: which calls start, when a call asks for its permit, what a cancel does,
+// and when the results go back. Ports src/core/tools.zig at 1ae7751b.
+//
+// Model: specs/002-tools. Each rule below names its law (T1 to T7). With `parallel` the whole reply is
+// one batch. Without it, consecutive safe calls are one batch, and every other call is a batch alone.
+// Batches run in order, and results keep the position of their call. A cancel waits for no running call.
+namespace core.tools
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase { Waiting, Permitting, Running, Done }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Outcome { None, Ok, Failed, Denied, Interrupted }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Call {
+    /// The call needs a permit from the host before it runs.
+    pub gated: bool
+    /// The tool only reads, so the call may share a batch with the safe calls next to it.
+    pub safe: bool = false
+    pub phase: Phase = .Waiting
+    pub outcome: Outcome = .None
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct Reply {
+    pub calls: Vec<Call>
+    /// Every call may share a batch, safe or not.
+    pub parallel: bool = false
+    pub started: bool = false
+    pub cancelled: bool = false
+    pub finished: bool = false
+    /// The current batch is `calls[batch_start..batch_end]`.
+    pub batch_start: u16 = 0
+    pub batch_end: u16 = 0
+}
+
+/// A reply with at least one call. The engine takes `calls` back out for the next reply.
+pub fn Reply.new(move calls: Vec<Call>, parallel: bool) -> Reply {
+    assert !calls.is_empty()
+    assert calls.len() <= std.u16.MAX.to_u64()
+    Reply { calls: move calls, parallel }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    Start
+    /// The host answered the permit of call `index`.
+    Permitted { index: u16, allowed: bool }
+    /// Call `index` finished.
+    Ran { index: u16, ok: bool }
+    Cancel
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Plan {
+    None
+    /// The calls from `from` up to `to` left `Waiting`. Each is now `Permitting`, so the engine asks for
+    /// its permit, or `Running`, so the engine dispatches it.
+    Started { from: u16, to: u16 }
+    /// This call received its permit. Dispatch it.
+    Run { index: u16 }
+    /// The last call is done. The results go back in call order, once.
+    Finished
+}
+
+pub fn step(mut r: Reply, event: Event) -> Plan {
+    if r.finished { return .None }
+    match event {
+        .Start => {
+            if r.started { return .None }
+            r.started = true
+            next_batch(mut r)
+        },
+        .Permitted { index, allowed } => {
+            let at = index.to_u64()
+            // T4: an answer for a call that does not wait for one changes nothing.
+            if at >= r.calls.len() || r.calls[at].phase != .Permitting { return .None }
+            if allowed {
+                // T3: a gated call runs only after an allowed permit.
+                r.calls[at].phase = .Running
+                return .Run(index)
+            }
+            finish_call(mut r, at, .Denied)
+        },
+        .Ran { index, ok } => {
+            let at = index.to_u64()
+            // T4: a second or late report changes nothing.
+            if at >= r.calls.len() || r.calls[at].phase != .Running { return .None }
+            finish_call(mut r, at, if ok { .Ok } else { .Failed })
+        },
+        .Cancel => {
+            // T5: nothing starts after a cancel, and every unfinished call reads interrupted.
+            r.cancelled = true
+            for call in mut r.calls {
+                if call.phase != .Done {
+                    call.phase = .Done
+                    call.outcome = .Interrupted
+                }
+            }
+            r.finished = true
+            .Finished
+        },
+    }
+}
+
+/// Call `at` is done. The last one of a batch starts the next batch, or finishes the reply.
+fn finish_call(mut r: Reply, at: u64, outcome: Outcome) -> Plan {
+    r.calls[at].phase = .Done
+    r.calls[at].outcome = outcome
+    for i in r.batch_start.to_u64()..r.batch_end.to_u64() {
+        if r.calls[i].phase != .Done { return .None }
+    }
+    next_batch(mut r)
+}
+
+fn next_batch(mut r: Reply) -> Plan {
+    let count = r.calls.len()
+    let from = r.batch_end.to_u64()
+    assert from <= count
+    // T6: the reply finishes exactly when the last call is done.
+    if from == count {
+        r.finished = true
+        return .Finished
+    }
+    // T1 and T2: a run of safe calls is one batch, and an unsafe call is one alone.
+    let to = from + 1
+    if r.parallel {
+        to = count
+    } else if r.calls[from].safe {
+        while to < count && r.calls[to].safe { to += 1 }
+    }
+    for i in from..to { r.calls[i].phase = if r.calls[i].gated { .Permitting } else { .Running } }
+    r.batch_start = from.to_u16()
+    r.batch_end = to.to_u16()
+    .Started { from: r.batch_start, to: r.batch_end }
+}

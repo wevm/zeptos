@@ -1,0 +1,8 @@
+/// A model's reply as the bytes that go into history, and the texts that stand for a history: the generic
+/// harness's summary, and the transcript that a switch of harness carries over.
+Package {
+    name: "reply"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

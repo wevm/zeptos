@@ -49,7 +49,7 @@ pub fn push_cell(mut out: Vec<u8>, waits: bool, harness: [u8], input: [u8], host
     out.push_bytes(if waits { "{\"Wait\":{\"input\":" } else { "{\"Execute\":{\"input\":" })
     out.push_bytes(input)
     push_context(mut out, context)
-    push_member(mut out, "harness", harness)
+    core.json.push_text(mut out, "harness", harness)
     if !host_tools.is_empty() {
         out.push_bytes(",\"host_tools\":[\"")
         for i in 0..host_tools.len() { if host_tools[i] == '\n' { out.push_bytes("\",\"") } else { core.json.push_escaped(mut out, host_tools[i..i + 1]) } }
@@ -61,29 +61,13 @@ pub fn push_cell(mut out: Vec<u8>, waits: bool, harness: [u8], input: [u8], host
 fn push_context(mut out: Vec<u8>, c: Context) {
     out.push_bytes(",\"context\":{\"model\":")
     core.json.push_string(mut out, c.model)
-    push_member(mut out, "session_id", c.session_id)
-    push_member(mut out, "call_id", c.call_id)
-    push_member(mut out, "turn_id", c.turn_id)
-    push_number(mut out, "output_token_budget", c.output_token_budget)
+    core.json.push_text(mut out, "session_id", c.session_id)
+    core.json.push_text(mut out, "call_id", c.call_id)
+    core.json.push_text(mut out, "turn_id", c.turn_id)
+    core.json.push_count(mut out, "output_token_budget", c.output_token_budget)
     out.push_bytes(",\"instruction_revision\":null")
-    push_member(mut out, "host_context", c.host_context)
+    core.json.push_text(mut out, "host_context", c.host_context)
     out.push('}')
-}
-
-fn push_member(mut out: Vec<u8>, name: str, value: [u8]) {
-    push_name(mut out, name)
-    core.json.push_string(mut out, value)
-}
-
-fn push_number(mut out: Vec<u8>, name: str, value: u64) {
-    push_name(mut out, name)
-    core.json.push_uint(mut out, value)
-}
-
-fn push_name(mut out: Vec<u8>, name: str) {
-    out.push_bytes(",\"")
-    out.push_bytes(name)
-    out.push_bytes("\":")
 }
 
 /// Appends a `CancelTurn` operation, which ends the session's turn.
@@ -109,10 +93,10 @@ pub struct CellStep {
 /// finds none of the old. `piece` travels in base64.
 pub fn push_cell_step(mut out: Vec<u8>, session_id: [u8], run: u64, step: CellStep, piece: [u8]) {
     push_cell_head(mut out, "CellStep", session_id, run)
-    push_number(mut out, "op", step.op)
-    push_number(mut out, "at", step.at)
-    push_number(mut out, "max_checks", step.max_checks)
-    push_number(mut out, "memory_bytes", step.memory_bytes)
+    core.json.push_count(mut out, "op", step.op)
+    core.json.push_count(mut out, "at", step.at)
+    core.json.push_count(mut out, "max_checks", step.max_checks)
+    core.json.push_count(mut out, "memory_bytes", step.memory_bytes)
     if step.more { out.push_bytes(",\"more\":true") }
     out.push_bytes(",\"data\":\"")
     core.text.push_base64(mut out, piece)
@@ -122,8 +106,8 @@ pub fn push_cell_step(mut out: Vec<u8>, session_id: [u8], run: u64, step: CellSt
 /// Appends a `CellRead` operation, which asks for the piece at byte `at` of an operation's report.
 pub fn push_cell_read(mut out: Vec<u8>, session_id: [u8], run: u64, op: u64, at: u64) {
     push_cell_head(mut out, "CellRead", session_id, run)
-    push_number(mut out, "op", op)
-    push_number(mut out, "at", at)
+    core.json.push_count(mut out, "op", op)
+    core.json.push_count(mut out, "at", at)
     out.push_bytes("}}")
 }
 
@@ -131,7 +115,7 @@ pub fn push_cell_read(mut out: Vec<u8>, session_id: [u8], run: u64, op: u64, at:
 /// session.
 pub fn push_cell_drop(mut out: Vec<u8>, session_id: [u8], run: u64, op: Option<u64>) {
     push_cell_head(mut out, "CellDrop", session_id, run)
-    if op is .Some(n) { push_number(mut out, "op", n) }
+    if op is .Some(n) { core.json.push_count(mut out, "op", n) }
     out.push_bytes("}}")
 }
 
@@ -141,7 +125,7 @@ fn push_cell_head(mut out: Vec<u8>, name: str, session_id: [u8], run: u64) {
     out.push_bytes(name)
     out.push_bytes("\":{\"session_id\":")
     core.json.push_string(mut out, session_id)
-    push_number(mut out, "run", run)
+    core.json.push_count(mut out, "run", run)
 }
 
 /// Appends the `callback` frame of a cell's call to the brain's host tool `name`. `input` is the call's
@@ -149,8 +133,8 @@ fn push_cell_head(mut out: Vec<u8>, name: str, session_id: [u8], run: u64) {
 pub fn push_callback(mut out: Vec<u8>, id: u64, name: [u8], input: [u8], call_id: [u8]) {
     out.push_bytes("{\"type\":\"callback\",\"id\":")
     core.json.push_uint(mut out, id)
-    push_member(mut out, "name", name)
-    push_name(mut out, "input")
+    core.json.push_text(mut out, "name", name)
+    core.json.push_key(mut out, "input")
     out.push_bytes(input)
     out.push_bytes(",\"freeform\":false,\"context\":{\"call_id\":")
     core.json.push_string(mut out, call_id)

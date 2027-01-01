@@ -1,0 +1,97 @@
+// The `claude` harness: an Anthropic Messages request with Claude Code's system prompt and tools. Ports
+// src/core/harness/claude.zig at 1ae7751b.
+//
+// The texts come from Claude Code 2.1.337 (`oracle.lock`), captured from its own requests
+// (tools/capture.zig), and tools/harness/claude.ts edits them for runs without a terminal. The request
+// around them follows the same captures: the attribution reminder before the first prompt, the
+// `# Environment` system message after it, the preamble of a background notice, and the texts that
+// continue a summary. The agent tools and the system block of Code Mode are zeptos's own text, and
+// Code Mode frames Claude Code's tools in Codex CLI's template.
+namespace core.harness.claude
+
+/// The machine and the workspace as the model reads them.
+pub struct Environment {
+    pub workdir: [u8]
+    pub is_git: bool
+    pub platform: [u8]
+    pub shell: [u8]
+    /// Empty when the host cannot read the version, which leaves the line out.
+    pub os_version: [u8]
+    pub date: [u8]
+}
+
+/// What stands at the head of the history.
+@derive(Copy, Eq)
+pub enum Head {
+    Messages
+    /// The `compaction` block of a server summary, which needs its beta.
+    Compacted
+    /// The `compaction` block that another model wrote. Its summary goes as a text block.
+    Projected
+}
+
+pub struct Options {
+    pub model: [u8]
+    pub max_tokens: u32
+    /// Empty leaves `output_config` out.
+    pub effort: [u8]
+    pub env: Environment
+    pub device_id: [u8]
+    pub session_id: [u8]
+    /// The agent tree tools, when the session may have children.
+    pub agents: Option<core.harness.agents.Offer> = .None
+    /// Tools the host defines, as comma-joined Messages tool objects, which go after the catalog.
+    pub host_tools: [u8] = ""
+    /// Their entries in the description of `exec`, escaped, which Code Mode sends in their place.
+    pub host_nested: [u8] = ""
+    /// The MCP servers whose tools the host offers, in name order.
+    pub mcp_servers: [core.harness.McpServer]
+    /// The JSON Schema of a structured output, which offers `StructuredOutput` with it, or empty.
+    pub output_schema: [u8] = ""
+    /// The request asks the API for a summary.
+    pub summarize: bool = false
+    pub head: Head = .Messages
+    /// `tool_choice` none, for a summary asked again after a reply that called tools.
+    pub force_text: bool = false
+    /// A Claude subscription sends the request, with the billing block, the cache marker on the last
+    /// message, and the checksum of the body.
+    pub plan: bool = false
+    /// Code Mode: `exec` and `wait` in place of the catalog, and the environment as a system block.
+    pub code_mode: bool = false
+    /// What the SessionStart and the UserPromptSubmit hooks added, escaped (`push_hook_text`).
+    pub session_context: [u8] = ""
+    pub prompt_context: [u8] = ""
+    /// The rules of the user and the repository, and the list of their skills. They are the last system
+    /// blocks of every request, so a summary never drops them and a resumed session reads them again.
+    /// Claude Code sends the rules as the first user message, which a summary would drop.
+    pub instructions: [u8] = ""
+    pub skills: [u8] = ""
+    /// The host's system prompt in place of Claude Code's, or empty.
+    pub system: [u8] = ""
+    /// The turn before the prompt was cancelled.
+    pub interrupted: bool = false
+    /// Claude Code's own tools and the texts about them and the machine. Off, for a host without a
+    /// workspace, the request offers the host's tools only. That is zeptos's own choice.
+    pub tools: bool = true
+}
+
+fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }
+
+fn text_len(text: core.harness.Text) -> u64 { core.harness.text_len(SPANS, text) }
+
+/// Appends a text block. The API refuses an empty one.
+fn push_block(mut out: Vec<u8>, text: [u8]) {
+    out.push_bytes("{\"type\":\"text\",\"text\":")
+    core.json.push_string(mut out, text)
+    out.push('}')
+}
+
+const EXTERNAL_TOOLS: [str; 4] = ["Bash", "Edit", "TaskStop", "Write"]
+
+/// The effect of the harness's tool `name`, or none for another name. A cell may call any tool and
+/// `wait` may stop one, so both entry points of Code Mode are external.
+pub fn effect(name: [u8], code_mode: bool) -> Option<core.harness.Effect> {
+    if code_mode { return if name == b"exec" || name == b"wait" { .Some(.External) } else { .None } }
+    if name == b"Read" { return .Some(.None) }
+    if core.harness.agents.offers(name) || core.harness.has(EXTERNAL_TOOLS, name) { .Some(.External) } else { .None }
+}

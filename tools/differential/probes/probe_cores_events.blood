@@ -1,0 +1,60 @@
+// The envelope of each event.
+namespace capi
+
+@export("zeptos_blood_probe_events")
+pub fn probe_events(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let request = s.text()
+    let seq = s.int(8)
+    let kind = s.below(17)
+    let a = s.text()
+    let b = s.text()
+    let c = s.maybe()
+    let call_index = s.int(4).to_u32()
+    let n = s.int(8)
+    let m = s.int(8)
+    let cost: Option<u64> = if s.flag() { .Some(s.int(8)) } else { .None }
+    let flag = s.flag()
+    let attempt = s.below(100).to_u8() + 1
+    let status: core.events.Status = match s.below(3) {
+        0 => .Completed,
+        1 => .Cancelled,
+        _ => .Failed,
+    }
+    let files = s.files(mut out)
+    let payload: core.events.Payload = match kind {
+        0 => .InputAccepted { session_id: a, text: b, steer: view(c), files, meta: if flag { "{\"a\":1}" } else { "" } },
+        1 => .InputBlocked { steer: if a.is_empty() { "s" } else { a }, reason: b },
+        2 => .RunStarted(a),
+        3 => .AssistantDelta { call_index, text: a },
+        4 => .AssistantMessage { call_index, text: a },
+        5 => .RunCompleted { status, model: a, input_tokens: n, output_tokens: m, cost, output: if flag { "[1]" } else { "" } },
+        6 => .RunFailed { status, model: a, message: b, code: view(c) },
+        7 => .AttemptRetrying {
+            call_index,
+            error_class: a,
+            attempt,
+            next_attempt: if flag { attempt + 1 } else { attempt },
+            max_attempts: attempt + 1,
+            delay_ns: n,
+            server_requested_delay: m % 2 == 0,
+            throttled: n % 2 == 0,
+            message: b,
+        },
+        8 => .Queued,
+        9 => .Running,
+        10 => .Result(flag),
+        11 => .RunSteered { steer_index: call_index | 1, instruction_bytes: n, message_id: a },
+        12 => .CompactionStarted { call_index, context_tokens: n, token_limit: m },
+        13 => .CompactionCompleted {
+            call_index,
+            usage: core.price.Usage { input: n, output: attempt.to_u64(), cache_read: call_index.to_u64(), cache_write: m },
+        },
+        14 => .CompactionFailed { call_index, message: a },
+        15 => .ToolInputDelta { call_index, call_id: a, tool: b, text: view(c) ?? "" },
+        _ => .RunYielded(call_index),
+    }
+    core.events.push(mut out, request, seq, payload)
+    Shim.give(reply, out)
+}

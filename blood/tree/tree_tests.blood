@@ -1,0 +1,108 @@
+// What the differential calls of tools/differential/tree.ts leave out: a contract that Zig traps on, and
+// bytes of any shape from a model, an engine and a log.
+namespace tree
+
+/// A host that runs every node and keeps nothing.
+priv layer Quiet: Hooks {
+    fn post(_node: u32) -> bool { true }
+    fn kick(_node: u32) {}
+    fn save(_row: [u8]) {}
+}
+
+priv fn context() -> Context {
+    Context { model: b"m", effort: [], hand: [], session: std.Vec.filled<u8>(32, 'a') }
+}
+
+/// A tree whose root started one child with `input`.
+priv fn started(input: [u8]) -> (Table, Outcome) {
+    let t = Table.new(Config { max_depth: 2, max_nodes: 8, relative: true })
+    let outcome = provide { Quiet } { t.call(0, "spawn_agent", input, context()) }
+    (move t, move outcome)
+}
+
+test "an object contract without fields is a schema that takes the empty object" {
+    let (t, _) = started("{\"prompt\":\"p\",\"output_contract\":{\"kind\":\"object\",\"fields\":[]}}")
+    assert t.agents[1].schema == b"{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}"
+    let empty = provide { Quiet } { t.call(1, "submit_result", "{\"output\":{}}", context()) }
+    assert empty is .Answer { error: false, .. }
+    let extra = provide { Quiet } { t.call(1, "submit_result", "{\"output\":{\"a\":1}}", context()) }
+    let .Answer { text, error } = extra else { return }
+    let most = text.len()
+    assert error && std.bytes.find(text, 0, most, " instance : schema /additionalProperties.") < most
+}
+
+/// JSON with a few bytes changed.
+priv fn damaged(mut t: std.Tape, text: [u8]) -> Vec<u8> {
+    let out = text.to_vec()
+    for _ in 0..t.pick(4) { if !out.is_empty() { out[t.pick(out.len())] = t.pick(256).to_u8() } }
+    let cut = t.pick(4)
+    out.truncate(if cut > out.len() { 0 } else { out.len() - cut })
+    out
+}
+
+priv const CALLS: [(str, str); 6] = [
+    ("spawn_agent", "{\"prompt\":\"p\",\"output_contract\":{\"kind\":\"object\",\"fields\":[{\"name\":\"a\",\"required\":true,\"schema\":{\"kind\":\"array\",\"items\":{\"kind\":\"string_enum\",\"values\":[\"x\"]}}}]}}"),
+    ("submit_result", "{\"output\":{\"a\":[1.5,\"x\"],\"b\":\"{}\"}}"),
+    ("send_agent_message", "{\"agent_id\":1,\"message\":\"m\",\"priority\":\"urgent\",\"purpose\":\"delegate\"}"),
+    ("list_agents", "{\"include_completed\":true,\"relation\":{\"up\":0,\"down\":1},\"limit\":3}"),
+    ("interrupt_agent", "{\"agent_id\":1}"),
+    ("close_agent", "{\"agent_id\":1}"),
+]
+
+test "a tool call of any bytes is answered" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let (table, _) = started("{\"prompt\":\"p\",\"output_contract\":{\"kind\":\"integer\"}}")
+        for _ in 0..6 {
+            let (name, input) = CALLS[t.pick(CALLS.len())]
+            let sent = damaged(mut t, input)
+            let caller = t.pick(table.state.count().to_u64()).to_u32()
+            let _ = provide { Quiet } { table.call(caller, name, sent, context()) }
+        }
+        table.agents.len() == table.state.nodes.len()
+    }
+}
+
+priv const EVENTS: [str; 5] = [
+    "{\"type\":\"run.started\",\"request_id\":\"host-message-notice-1.2.\",\"payload\":{}}",
+    "{\"type\":\"run.steered\",\"request_id\":\"agent-task\",\"payload\":{\"message_id\":\"agent-completion-1.1+2.4294967296\"}}",
+    "{\"type\":\"run.completed\",\"request_id\":\"agent-task\",\"payload\":{\"usage\":{\"input_tokens\":18446744073709551615,\"output_tokens\":1}}}",
+    "{\"type\":\"run.failed\",\"request_id\":\"host-message-1\",\"payload\":{\"status\":\"cancelled\",\"error\":{\"message\":\"m\"}}}",
+    "{\"type\":\"assistant.message\",\"request_id\":\"agent-task\",\"payload\":{\"text\":\"t\"}}",
+]
+
+test "an event of any bytes leaves the tree whole" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let (table, _) = started("{\"prompt\":\"p\",\"completion\":[\"host\",\"parent\"]}")
+        for _ in 0..8 {
+            let event = damaged(mut t, EVENTS[t.pick(EVENTS.len())])
+            let node = t.pick(2).to_u32()
+            provide { Quiet } {
+                if node == 0 { table.on_turn(0, event) } else { table.on_run(1, event) }
+                let _ = table.serve(node, t.bool())
+            }
+        }
+        table.state.count() == 2
+    }
+}
+
+priv fn restore(mut t: Table, rows: [u8], journals: [u8]) needs { Hooks } fails { Corrupt } {
+    t.restore_rows(rows)?
+    t.restore_mail(journals)?
+}
+
+test "a log of any bytes restores or is refused" (seed: u64) {
+    let row: str = "{\"node\":1,\"parent\":0,\"revision\":1,\"messages\":3,\"status\":\"completed\",\"task\":\"p\",\"schema\":\"true\",\"session\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"create_id\":\"k\",\"initial\":[0],\"reports\":[{\"serial\":1,\"key\":\"k\",\"targets\":[0],\"text\":\"t\"}]}"
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let log: Vec<u8> = []
+        for _ in 0..t.pick(4) {
+            let bytes = damaged(mut t, row)
+            let len = if t.pick(20) == 0 { t.draw<u32>() } else { bytes.len().to_u32() }
+            for shift in [0u32, 8, 16, 24] { log.push((len >> shift).to_u8()) }
+            log.push_bytes(bytes)
+        }
+        let journal = t.bytes(24)
+        let table = Table.new(Config { max_depth: 2, max_nodes: 8 })
+        let done = provide { Quiet } { try restore(mut table, log, journal) }
+        done.is_err() || table.agents.len() == table.state.nodes.len()
+    }
+}

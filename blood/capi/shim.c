@@ -73,18 +73,17 @@ uint32_t zeptos_blood_give_extra(uint64_t reply, const uint8_t *bytes, size_t le
   return copy_out(&r->extra, &r->extra_len, bytes, len);
 }
 
-void zeptos_blood_mark(uint64_t reply, uint32_t kind, uint32_t value, uint64_t id) {
+void zeptos_blood_mark(uint64_t reply, uint32_t kind, uint32_t value, uint32_t error, uint64_t id) {
   struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
   r->kind = kind;
   r->value = value;
+  r->error = error;
   r->id = id;
 }
-
-void zeptos_blood_mark_error(uint64_t reply) { ((struct zeptos_blood_result *)(uintptr_t)reply)->error = 1; }
 
 struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box) {
   if (box == 0) return NULL;
   struct zeptos_blood_handle *h = zeptos_blood_take(sizeof *h);
-  if (h != NULL) h->box = box;
+  if (h != NULL) *h = (struct zeptos_blood_handle){.box = box};
   return h;
 }

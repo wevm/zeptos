@@ -81,7 +81,7 @@ else
 fi
 for file in "$root"/blood/capi/*.c; do
   name=${file##*/}
-  case $name in probe_*) ;; *) compile "$@" -c "$file" -o "$work/c/c_${name%.c}.o" ;; esac
+  compile "$@" -c "$file" -o "$work/c/c_${name%.c}.o"
 done
 
 (cd "$work/objects" && "$ZEPTOS_AR" x "$work/blood.a")

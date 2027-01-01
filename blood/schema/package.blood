@@ -1,0 +1,7 @@
+/// The JSON Schema checker of a session's structured output.
+Package {
+    name: "schema"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
