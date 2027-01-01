@@ -1,6 +1,8 @@
 // A device's side of a shared session and the store server's rules behind `zr_*` (remote.c). A device lives
 // in a box of `std.hot` between calls, and each call takes it out and puts it back. A handle that names no
 // device reads as 0.
+//
+// `tools/plant.zig` finds a call by its name, so a method whose name another type shares has its full name here.
 namespace capi
 
 const DEVICE: std.hot.BoxKey<remote.Device> = std.hot.box_key<remote.Device>()
@@ -59,7 +61,7 @@ pub fn remote_close(device: u64) { if move std.hot.try_box_lease<remote.Device>(
 @export("zeptos_blood_remote_add")
 pub fn remote_add(reply: u64, device: u64, command: [u8], ready: u32) -> u32 needs { Shim } {
     reply_device(reply, device) { d =>
-        match d.add(command, ready == 1) {
+        match remote.Device.add(d, command, ready == 1) {
             .Row(row) => Reply { text: row },
             .Full => Reply { kind: 1 },
             .TooLarge => Reply { kind: 2 },
@@ -69,16 +71,16 @@ pub fn remote_add(reply: u64, device: u64, command: [u8], ready: u32) -> u32 nee
 }
 
 @export("zeptos_blood_remote_withdraw")
-pub fn remote_withdraw(reply: u64, device: u64, request: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { d => planned(d.withdraw(request)) } }
+pub fn remote_withdraw(reply: u64, device: u64, request: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { d => planned(remote.Device.withdraw(d, request)) } }
 
 @export("zeptos_blood_remote_pending_base")
 pub fn remote_pending_base(row: [u8]) -> u64 { bit(remote.is_pending_base(row)) }
 
 @export("zeptos_blood_remote_pending_begin")
-pub fn remote_pending_begin(device: u64, position: u32) -> u64 { act(device) { mut d => d.begin(position) } }
+pub fn remote_pending_begin(device: u64, position: u32) -> u64 { act(device) { mut d => remote.Device.begin(mut d, position) } }
 
 @export("zeptos_blood_remote_start")
-pub fn remote_start(device: u64) -> u64 { act(device) { mut d => d.start() } }
+pub fn remote_start(device: u64) -> u64 { act(device) { mut d => remote.Device.start(mut d) } }
 
 @export("zeptos_blood_remote_pending_length")
 pub fn remote_pending_length(device: u64) -> u64 { with_device(device) { d => d.length.to_u64() } }
@@ -93,7 +95,7 @@ pub fn remote_inbox_begin(device: u64, position: u32) -> u64 { act(device) { mut
 pub fn remote_inbox_length(device: u64) -> u64 { with_device(device) { d => d.log.length.to_u64() } }
 
 @export("zeptos_blood_remote_inbox")
-pub fn remote_inbox(device: u64, row: [u8]) -> u64 { act(device) { mut d => d.ingest(row) } }
+pub fn remote_inbox(device: u64, row: [u8]) -> u64 { act(device) { mut d => remote.Device.ingest(mut d, row) } }
 
 @export("zeptos_blood_remote_unclaimed")
 pub fn remote_unclaimed(device: u64) -> u64 { with_device(device) { d => d.log.unclaimed().to_u64() } }
@@ -110,16 +112,16 @@ pub fn remote_holder(device: u64, now: u64) -> u64 {
 }
 
 @export("zeptos_blood_remote_hold")
-pub fn remote_hold(device: u64, holding: u32) -> u64 { act(device) { mut d => d.hold(holding == 1) } }
+pub fn remote_hold(device: u64, holding: u32) -> u64 { act(device) { mut d => remote.Device.hold(mut d, holding == 1) } }
 
 @export("zeptos_blood_remote_rows")
-pub fn remote_rows(reply: u64, device: u64, from: u32, count: u32) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.rows(from, count)) } }
+pub fn remote_rows(reply: u64, device: u64, from: u32, count: u32) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(remote.Device.rows(mut d, from, count)) } }
 
 @export("zeptos_blood_remote_copied")
 pub fn remote_copied(device: u64, length: u32) -> u64 { act(device) { mut d => d.copied(length) } }
 
 @export("zeptos_blood_remote_show")
-pub fn remote_show(reply: u64, device: u64, row: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.show(row)) } }
+pub fn remote_show(reply: u64, device: u64, row: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(remote.Device.show(mut d, row)) } }
 
 @export("zeptos_blood_remote_direct")
 pub fn remote_direct(reply: u64, device: u64, id: u64) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.direct(id)) } }
@@ -131,7 +133,7 @@ pub fn remote_deny(reply: u64, device: u64, id: u64, code: [u8]) -> u32 needs { 
 pub fn remote_again(reply: u64, device: u64, row: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { d => planned(d.again(row)) } }
 
 @export("zeptos_blood_remote_next")
-pub fn remote_next(reply: u64, device: u64, now: u64, current: u32) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.next(now, current == 1)) } }
+pub fn remote_next(reply: u64, device: u64, now: u64, current: u32) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(remote.Device.next(mut d, now, current == 1)) } }
 
 @export("zeptos_blood_remote_uploaded")
 pub fn remote_uploaded(device: u64, id: u64) -> u64 { act(device) { mut d => d.uploaded(id) } }

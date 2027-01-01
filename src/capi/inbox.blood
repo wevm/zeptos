@@ -1,5 +1,7 @@
 // The session inbox behind `zi_*` (inbox.c). A log lives in a box of `std.hot` between calls, and each
 // call takes it out and puts it back. A handle that names no log reads as 0.
+//
+// `tools/plant.zig` finds a call by its name, so a method whose name another type shares has its full name here.
 namespace capi
 
 // The box holds a list of one log, since a call that moves the log itself copies every field twice. That
@@ -41,7 +43,7 @@ pub fn inbox_identify(log: u64, host: [u8], pid: u32) -> u64 {
 @export("zeptos_blood_inbox_begin")
 pub fn inbox_begin(log: u64, position: u32) -> u64 {
     with_log(log) { mut l =>
-        l.begin(position)
+        inbox.Log.begin(mut l, position)
         1
     }
 }
@@ -55,7 +57,7 @@ pub fn inbox_length(log: u64) -> u64 { with_log(log) { l => l.length.to_u64() } 
 @export("zeptos_blood_inbox_ingest")
 pub fn inbox_ingest(log: u64, row: [u8]) -> u64 {
     with_log(log) { mut l =>
-        l.ingest(row)
+        inbox.Log.ingest(mut l, row)
         1
     }
 }
@@ -72,7 +74,7 @@ pub fn inbox_holder(log: u64, now: u64) -> u64 {
 }
 
 @export("zeptos_blood_inbox_probe")
-pub fn inbox_probe(log: u64, now: u64) -> u64 { with_log(log) { l => l.probe(now).to_u64() } }
+pub fn inbox_probe(log: u64, now: u64) -> u64 { with_log(log) { l => inbox.Log.probe(l, now).to_u64() } }
 
 @export("zeptos_blood_inbox_may_lease")
 pub fn inbox_may_lease(log: u64, now: u64, dead: u32) -> u64 { with_log(log) { l => bit(l.may_lease(now, dead == 1)) } }
@@ -90,7 +92,7 @@ pub fn inbox_crashes(log: u64) -> u64 { with_log(log) { l => l.crashes().to_u64(
 pub fn inbox_storing(log: u64, head: [u8]) -> u64 { with_log(log) { mut l => bit(l.storing(head)) } }
 
 @export("zeptos_blood_inbox_next")
-pub fn inbox_next(log: u64) -> u64 { with_log(log) { l => l.next() ?? 0 } }
+pub fn inbox_next(log: u64) -> u64 { with_log(log) { l => inbox.Log.next(l) ?? 0 } }
 
 @export("zeptos_blood_inbox_claim_row")
 pub fn inbox_claim_row(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } { reply_log(reply, log) { mut l => Reply { text: l.claim_row(seq) } } }
@@ -98,7 +100,7 @@ pub fn inbox_claim_row(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } { r
 @export("zeptos_blood_inbox_claimed")
 pub fn inbox_claimed(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } {
     reply_log(reply, log) { mut l =>
-        match l.claimed(seq) {
+        match inbox.Log.claimed(mut l, seq) {
             .Some(command) => Reply { text: command },
             .None => Reply { kind: 1 },
         }
@@ -117,7 +119,7 @@ pub fn inbox_answer_row(reply: u64, seq: u64, text: [u8]) -> u32 needs { Shim } 
 @export("zeptos_blood_inbox_answered")
 pub fn inbox_answered(log: u64) -> u64 {
     with_log(log) { mut l =>
-        l.answered()
+        inbox.Log.answered(mut l)
         1
     }
 }
@@ -129,7 +131,7 @@ pub fn inbox_quiet(log: u64) -> u64 { with_log(log) { mut l => bit(l.quiet()) } 
 pub fn inbox_send(reply: u64, log: u64, command: [u8], now: u64) -> u32 needs { Shim } {
     let refused = false
     let done = reply_log(reply, log) { mut l =>
-        let .Some(next) = l.send(command, now) else {
+        let .Some(next) = inbox.Log.send(mut l, command, now) else {
             refused = true
             return Reply {}
         }
@@ -170,14 +172,69 @@ pub fn inbox_look(reply: u64, log: u64) -> u32 needs { Shim } {
     let _ = with_log(log) { l =>
         until = l.until()
         length = l.length
-        role = match l.role() {
-            .Idle => 0,
-            .Waiting => 1,
-            .Owning => 2,
-            .Done => 3,
-        }
+        role = role_number(inbox.Log.role(l))
         1
     }
     Shim.mark(reply, role, length, 0, until)
     1
+}
+
+/// Gives event `event` to the core of a process whose inbox is files, and fills the result behind `reply` with the
+/// core's new state and the number of its plan, as inbox.c numbers them. `flags` holds the role in its low two bits,
+/// then `served` and `lost`.
+@export("zeptos_blood_inbox_step")
+pub fn inbox_step(reply: u64, limit: u32, active: u32, flags: u32, event: u32, a: u32, b: u32, seqs: [u64]) -> u32 needs { Shim } {
+    let role: core.inbox.Role = match flags & 3 {
+        0 => .Idle,
+        1 => .Waiting,
+        2 => .Owning,
+        _ => .Done,
+    }
+    let s = core.inbox.State { role, limit, active, served: flags & 4 != 0, lost: flags & 8 != 0 }
+    assert s.is_valid()
+    let plan = match event {
+        0 => core.inbox.step(mut s, .Lease { acquired: a == 1, mine: if b == 1 { .Claimed } else { .Queued } }),
+        1 => core.inbox.step(mut s, .Held(a)),
+        2 => core.inbox.step(mut s, .Poll(a == 1)),
+        3 => core.inbox.step(mut s, .Stranded),
+        4 => core.inbox.step(mut s, .Listed(seqs)),
+        5 => core.inbox.step(mut s, .Handle { own: a == 1, known: b == 1 }),
+        6 => core.inbox.step(mut s, .Answered),
+        7 => core.inbox.step(mut s, .Quiet(a)),
+        8 => core.inbox.step(mut s, .Stopped),
+        _ => { return 0 },
+    }
+    assert s.is_valid()
+    let claimed: u64 = if plan is .Claim(seq) { seq } else { 0 }
+    let after = role_number(s.role) | if s.served { 4 } else { 0 } | if s.lost { 8 } else { 0 }
+    Shim.mark(reply, plan_number(plan), s.active, after, claimed)
+    1
+}
+
+fn role_number(role: core.inbox.Role) -> u32 {
+    match role {
+        .Idle => 0,
+        .Waiting => 1,
+        .Owning => 2,
+        .Done => 3,
+    }
+}
+
+fn plan_number(plan: core.inbox.Plan) -> u32 {
+    match plan {
+        .None => 0,
+        .Own => 1,
+        .Withdraw => 2,
+        .Lost => 3,
+        .Enqueue => 4,
+        .InboxFull => 5,
+        .TryLease => 6,
+        .Again => 7,
+        .Done => 8,
+        .Claim(_) => 9,
+        .Admit => 10,
+        .Existing => 11,
+        .Release => 12,
+        .Stop => 13,
+    }
 }

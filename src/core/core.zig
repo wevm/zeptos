@@ -10,8 +10,6 @@ pub const retry = @import("retry.zig");
 pub const queue = @import("queue.zig");
 pub const journal = @import("journal.zig");
 pub const compaction = @import("compaction.zig");
-pub const inbox = @import("inbox.zig");
-pub const follow = @import("follow.zig");
 pub const login = @import("login.zig");
 pub const catalog = @import("catalog.zig");
 pub const websocket = @import("websocket.zig");
@@ -49,8 +47,6 @@ test {
     _ = queue;
     _ = journal;
     _ = compaction;
-    _ = inbox;
-    _ = follow;
     _ = login;
     _ = catalog;
     _ = websocket;

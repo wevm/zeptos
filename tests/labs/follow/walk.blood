@@ -1,0 +1,381 @@
+// The follow core against specs/009-follow/tla/Follow.tla. The lab walks `core.follow.step` along every edge of TLC's
+// state graphs and along seeded random walks. Each device of the model has its own core. The lab rebuilds what a device
+// stores, its pending list and its copy, from the plans alone, and plays the store, the lease and the brain itself.
+// After each step it compares the two.
+namespace follow_lab
+
+/// The model's `EntStates` and `MsgStates`.
+@derive(Copy, Eq, Show)
+enum Ent { Empty, Pending, Done, Refused, Full }
+
+@derive(Copy, Eq, Show)
+enum Msg { Queued, Claimed, Admitted, Answered, Refused }
+
+@derive(Copy, Show)
+struct Message { e: u32, st: Msg = .Queued, by: u32 = 0 }
+
+/// The model's constants. Input `e` is of device `(e - 1) % devices`, numbered from 0.
+@derive(Copy)
+struct Config { devices: u32, inputs: u32, cap: u32, pend_cap: u32 }
+
+/// The devices and the world. Inputs, messages and terms count from 1, and 0 is none.
+struct Lab {
+    config: Config
+    cores: Vec<core.follow.State> = []
+    open: Vec<bool>
+    ent: Vec<Ent>
+    copy: Vec<Vec<u32>>
+    box: Vec<Message> = []
+    journal: Vec<u32> = []
+    log: Vec<u32> = []
+    term: u32 = 0
+    live: bool = false
+    clean: bool = true
+    ran: u32 = 0
+    /// The term that each process holds. The fallback comes after the devices.
+    mine: Vec<u32>
+    woken: bool = false
+}
+
+/// The arguments are the config's `Cap` and `PendCap`.
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 2 || g.initials.len() != 1 { return .Err("the follow lab takes a graph with one initial state, Cap and PendCap") }
+    let config = Config {
+        devices: graph.tuple_len(g.text(g.initials[0], b"open")).to_u32(),
+        inputs: graph.tuple_len(g.text(g.initials[0], b"ent")).to_u32(),
+        cap: graph.number_of(std.bytes.of_str(args[0])),
+        pend_cap: graph.number_of(std.bytes.of_str(args[1])),
+    }
+    g.conform(1000) { path => replay(g, path, config) }
+}
+
+fn replay(g: graph.Graph, path: [u32], config: Config) -> Option<graph.Mismatch> {
+    let lab = Lab.new(config)
+    if lab.differs(g, g.start_of(path)) is .Some(field) { return .Some(graph.Mismatch { at: 0, field }) }
+    for i in 0..path.len() {
+        let wrong = if lab.apply(g.label(path[i])) { lab.differs(g, g.edges[path[i].to_u64()].to) ?? lab.probe() ?? "" } else { "plan" }
+        if !wrong.is_empty() { return .Some(graph.Mismatch { at: i + 1, field: wrong, core: lab.shown() }) }
+    }
+    .None
+}
+
+fn Lab.new(config: Config) -> Lab {
+    let devices = config.devices.to_u64()
+    let lab = Lab {
+        config,
+        open: Vec.filled(devices, true),
+        ent: Vec.filled(config.inputs.to_u64(), .Empty),
+        copy: Vec.filled(devices, []),
+        mine: Vec.filled(devices + 1, 0),
+    }
+    for _ in 0..devices { lab.cores.push(core.follow.State { limit: config.pend_cap }) }
+    lab
+}
+
+/// What a report shows of the lab.
+fn Lab.shown(lab: Lab) -> str {
+    let out = "ent=${lab.ent} copy=${lab.copy} box=${lab.box} journal=${lab.journal} log=${lab.log} mine=${lab.mine}"
+    for d in 0..lab.cores.len() {
+        let s = lab.cores[d]
+        out.push("\n  device ${d + 1}: open=${lab.open[d]} holding=${s.holding} copied=${s.copied}")
+        for e in s.entries { out.push(" [${e.id} fresh=${e.fresh} sending=${e.sending} sent=${e.sent} admitted=${e.admitted} shown=${e.shown}]") }
+    }
+    out
+}
+
+/// The device of input `e`.
+fn Lab.device(lab: Lab, e: u32) -> u64 { ((e - 1) % lab.config.devices).to_u64() }
+
+fn Lab.queued(lab: Lab) -> u32 { lab.box.count({ m => m.st == .Queued }).to_u32() }
+
+/// What a device does next, which asks the core `s` of device `d`.
+fn Lab.next(lab: Lab, mut s: core.follow.State, d: u64) -> core.follow.Plan {
+    core.follow.step(mut s, .Next {
+        unclaimed: lab.queued(),
+        limit: lab.config.cap,
+        live: lab.live,
+        cut: !lab.clean,
+        current: lab.copy[d].len() == lab.log.len(),
+    })
+}
+
+/// The entry of input `e` in a core.
+fn entry(s: core.follow.State, e: u32) -> Option<core.follow.Entry> { .Some(s.entries[s.find(e.to_u64())?]) }
+
+/// The message that process `p` claimed and has not answered.
+fn Lab.claimed(lab: Lab, p: u64) -> u64 {
+    let found = lab.box.find_index({ m => m.by != 0 && m.by == lab.mine[p] && m.st is .Claimed | .Admitted })
+    assert found is .Some(_)
+    found ?? 0
+}
+
+fn Lab.admit(mut lab: Lab, e: u32) { if !lab.journal.any(|r| r == e) { lab.journal.push(e) } }
+
+/// Applies an action of the model. False when a plan contradicts the action.
+fn Lab.apply(mut lab: Lab, label: [u8]) -> bool {
+    let (name, _) = core.text.cut(label, '(')
+    if name == b"Idle" { return true }
+    let args = graph.numbers_in(label)
+    if name == b"Run" {
+        lab.ran += 1
+        return true
+    }
+    if name == b"Expire" || name == b"Lapse" {
+        lab.live = false
+        return true
+    }
+    if name == b"Release" {
+        lab.live = false
+        lab.clean = true
+        lab.mine[lab.config.devices.to_u64()] = 0
+        return true
+    }
+    if name == b"CrashFallback" {
+        lab.mine[lab.config.devices.to_u64()] = 0
+        lab.woken = false
+        return true
+    }
+    let a = args[0]
+    lab.apply_input(name, a) ?? lab.apply_device(name, a, args)
+}
+
+/// Applies an action of a device that names an input `e`, or returns none for any other.
+fn Lab.apply_input(mut lab: Lab, name: [u8], e: u32) -> Option<bool> {
+    let i = (e - 1).to_u64()
+    let d = lab.device(e)
+    let id = e.to_u64()
+    if name == b"Submit" {
+        match core.follow.step(mut lab.cores[d], .Submit(id)) {
+            .Keep(kept) if kept == id => { lab.ent[i] = .Pending },
+            .PendingFull => { lab.ent[i] = .Full },
+            _ => { return .Some(false) },
+        }
+        return .Some(true)
+    }
+    if name == b"Send" {
+        if lab.ask(d) != .Send(id) { return .Some(false) }
+        lab.box.push(Message { e })
+        lab.woken = lab.woken || !lab.live
+        return .Some(core.follow.step(mut lab.cores[d], .Sent { id, seq: lab.box.len() }) == .None)
+    }
+    if name == b"Deny" || name == b"Withdraw" {
+        lab.ent[i] = .Refused
+        return .Some(core.follow.step(mut lab.cores[d], if name == b"Deny" { .Denied(id) } else { .Withdraw(id) }) == .Refuse(id))
+    }
+    if name == b"ReadAnswer" { return .Some(lab.read_answer(e)) }
+    if name == b"Lost" {
+        let seq = lab.seq_of(e)
+        return .Some(core.follow.step(mut lab.cores[d], .Message { seq, status: .Claimed, ended: true }) == .None)
+    }
+    if name == b"Drop" {
+        lab.ent[i] = .Done
+        return .Some(core.follow.step(mut lab.cores[d], .Dropped(id)) == .None)
+    }
+    .None
+}
+
+/// The message on its way that carries input `e`.
+fn Lab.seq_of(lab: Lab, e: u32) -> u64 {
+    let sent = match entry(lab.cores[lab.device(e)], e) {
+        .Some(kept) => kept.sent ?? 0,
+        .None => 0,
+    }
+    assert sent > 0
+    sent
+}
+
+fn Lab.read_answer(mut lab: Lab, e: u32) -> bool {
+    let d = lab.device(e)
+    let seq = lab.seq_of(e)
+    let status: core.follow.Status = match lab.box[seq - 1].st {
+        .Answered => .Admitted,
+        .Refused => .Refused,
+        _ => { return false },
+    }
+    let shown = lab.copy[d].any(|row| row == e)
+    match core.follow.step(mut lab.cores[d], .Message { seq, status, ended: false }) {
+        .Refuse(id) => {
+            lab.ent[id - 1] = .Refused
+            true
+        },
+        // The store drops it in the model's own `Drop`.
+        .Drop(id) => id == e.to_u64() && shown,
+        .None => status == .Admitted && !shown,
+        _ => false,
+    }
+}
+
+/// Applies an action of a process, or of a device that names no input. Process `p` counts from 0.
+fn Lab.apply_device(mut lab: Lab, name: [u8], a: u32, args: [u32]) -> bool {
+    let p = (a - 1).to_u64()
+    if name == b"Copy" { return lab.copy_row(p) }
+    if name == b"Nudge" {
+        lab.woken = true
+        return lab.ask(p) == .Wake
+    }
+    if name == b"CrashDevice" {
+        lab.open[p] = false
+        lab.mine[p] = 0
+        return true
+    }
+    if name == b"Restart" { return lab.restart(p) }
+    if name == b"Direct" {
+        let e = args[1]
+        if lab.ask(p) != .Admit(e.to_u64()) { return false }
+        lab.admit(e)
+        let shown = lab.copy[p].any(|row| row == e)
+        return (core.follow.step(mut lab.cores[p], .Direct(e.to_u64())) == .Drop(e.to_u64())) == shown
+    }
+    if name == b"Acquire" {
+        lab.term += 1
+        lab.live = true
+        lab.clean = false
+        lab.woken = false
+        lab.mine[p] = lab.term
+        return lab.lease(p, true)
+    }
+    if name == b"Notice" {
+        lab.mine[p] = 0
+        return lab.lease(p, false)
+    }
+    if name == b"Claim" {
+        if lab.box.find_index({ m => m.st == .Queued }) is .Some(k) {
+            lab.box[k].st = .Claimed
+            lab.box[k].by = lab.mine[p]
+        }
+        return true
+    }
+    if name == b"Publish" {
+        lab.log.push(args[1])
+        return true
+    }
+    let k = lab.claimed(p)
+    if name == b"Admit" {
+        lab.box[k].st = .Admitted
+        lab.admit(lab.box[k].e)
+        return true
+    }
+    assert name == b"Answer" || name == b"Refuse"
+    lab.box[k].st = if name == b"Answer" { .Answered } else { .Refused }
+    true
+}
+
+/// Asks the core of device `d` for its next action.
+fn Lab.ask(mut lab: Lab, d: u64) -> core.follow.Plan {
+    let s = lab.cores[d].clone()
+    let plan = lab.next(mut s, d)
+    lab.cores[d] = move s
+    plan
+}
+
+/// Device `d` reads the whole log and copies the row after those that it holds.
+fn Lab.copy_row(mut lab: Lab, d: u64) -> bool {
+    let held = lab.copy[d].len()
+    let plan = core.follow.step(mut lab.cores[d], .Rows { from: 0, count: lab.log.len().to_u32() })
+    if plan != .Copy(held.to_u32()) { return false }
+    let e = lab.log[held]
+    lab.copy[d].push(e)
+    if core.follow.step(mut lab.cores[d], .Copied(held.to_u32() + 1)) != .None { return false }
+    if lab.device(e) != d { return true }
+    let admitted = match entry(lab.cores[d], e) {
+        .Some(kept) => kept.admitted,
+        .None => false,
+    }
+    (core.follow.step(mut lab.cores[d], .Shown(e.to_u64())) == .Drop(e.to_u64())) == admitted
+}
+
+/// Tells a device whether it holds the lease. The fallback has no core of this kind.
+fn Lab.lease(mut lab: Lab, p: u64, holding: bool) -> bool { p == lab.cores.len() || core.follow.step(mut lab.cores[p], .Lease(holding)) == .None }
+
+/// A restarted device builds its core from its store, which knows whether the device ever sent an input.
+fn Lab.restart(mut lab: Lab, d: u64) -> bool {
+    let s = core.follow.State { limit: lab.config.pend_cap }
+    lab.open[d] = true
+    for e in 1..lab.config.inputs + 1 {
+        if lab.device(e) != d || lab.ent[(e - 1).to_u64()] != .Pending { continue }
+        let .Some(kept) = entry(lab.cores[d], e) else { return false }
+        if core.follow.step(mut s, .Restore { id: e.to_u64(), fresh: kept.fresh }) != .None { return false }
+    }
+    if core.follow.step(mut s, .Copied(lab.copy[d].len().to_u32())) != .None { return false }
+    for e in lab.copy[d] { if core.follow.step(mut s, .Shown(e.to_u64())) != .None { return false } }
+    lab.cores[d] = move s
+    true
+}
+
+/// The first variable of the model that differs. `at`, `fresh` and `ack` are `sent`, `fresh` and `admitted` of an input
+/// that a running device keeps. Every other variable is the world that the plans made.
+fn Lab.differs(lab: Lab, g: graph.Graph, n: u32) -> Option<str> {
+    for i in 0..lab.ent.len() {
+        let e = i.to_u32() + 1
+        if graph.element(g.text(n, b"ent"), i) != ent_name(lab.ent[i]) { return .Some("ent") }
+        let d = lab.device(e)
+        if !lab.open[d] { continue }
+        let kept = entry(lab.cores[d], e)
+        if kept.is_some() != (lab.ent[i] == .Pending) { return .Some("pending") }
+        let .Some(k) = kept else { continue }
+        if graph.number_of(graph.element(g.text(n, b"at"), i)).to_u64() != (k.sent ?? 0) { return .Some("at") }
+        if graph.flag_of(graph.element(g.text(n, b"fresh"), i)) != k.fresh { return .Some("fresh") }
+        if graph.flag_of(graph.element(g.text(n, b"ack"), i)) != k.admitted { return .Some("ack") }
+    }
+    for d in 0..lab.cores.len() {
+        if graph.flag_of(graph.element(g.text(n, b"open"), d)) != lab.open[d] { return .Some("open") }
+        if lab.open[d] && lab.cores[d].copied.to_u64() != lab.copy[d].len() { return .Some("copied") }
+        if lab.open[d] && lab.cores[d].holding != (lab.mine[d] != 0) { return .Some("holding") }
+    }
+    if graph.numbers_in(g.text(n, b"mine")) != lab.mine { return .Some("mine") }
+    if graph.numbers_in(g.text(n, b"journal")) != lab.journal { return .Some("journal") }
+    if graph.numbers_in(g.text(n, b"log")) != lab.log { return .Some("log") }
+    if !lab.same_copies(g.text(n, b"copy")) { return .Some("copy") }
+    if !lab.same_box(g.text(n, b"box")) { return .Some("box") }
+    if g.number(n, b"term") != lab.term { return .Some("term") }
+    if g.flag(n, b"live") != lab.live { return .Some("live") }
+    if g.flag(n, b"clean") != lab.clean { return .Some("clean") }
+    if g.number(n, b"ran") != lab.ran { return .Some("ran") }
+    if g.flag(n, b"woken") != lab.woken { return .Some("woken") }
+    .None
+}
+
+/// Compares the copies with a tuple of sequences such as `<<<<1, 2>>, <<>>>>`.
+fn Lab.same_copies(lab: Lab, value: [u8]) -> bool {
+    assert value.starts_with(b"<<")
+    let at: u64 = 2
+    for rows in lab.copy {
+        let end = std.bytes.find(value, at, value.len(), b">>")
+        if end == value.len() || graph.numbers_in(value[at..end]) != rows { return false }
+        at = end + 2
+    }
+    // Only the end of the tuple is left.
+    at + 2 == value.len()
+}
+
+/// Compares the inbox with a sequence of records such as `<<[e |-> 1, st |-> \"queued\", by |-> 0]>>`.
+fn Lab.same_box(lab: Lab, value: [u8]) -> bool {
+    let at: u64 = 0
+    for m in lab.box {
+        let .Some(record) = graph.next_record(value, mut at) else { return false }
+        if graph.number_of(graph.field(record, b"e")) != m.e { return false }
+        if graph.number_of(graph.field(record, b"by")) != m.by { return false }
+        if graph.field(record, b"st") != msg_name(m.st) { return false }
+    }
+    graph.next_record(value, mut at) is .None
+}
+
+fn ent_name(ent: Ent) -> [u8] {
+    match ent {
+        .Empty => b"none",
+        .Pending => b"pending",
+        .Done => b"done",
+        .Refused => b"refused",
+        .Full => b"full",
+    }
+}
+
+fn msg_name(msg: Msg) -> [u8] {
+    match msg {
+        .Queued => b"queued",
+        .Claimed => b"claimed",
+        .Admitted => b"admitted",
+        .Answered => b"answered",
+        .Refused => b"refused",
+    }
+}

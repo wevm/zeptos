@@ -1,0 +1,331 @@
+// The journal core against specs/006-journal/tla/Journal.tla. The lab walks `core.journal.step` along every edge of TLC's
+// state graphs and along seeded random walks. It plays the engine and the host: it appends the records that the plans
+// name, stores them when the model's store acknowledges one, drops the others at a crash, and folds the stored ones at a
+// restart. After each step it compares the core's state and its records with the model's.
+//
+// The model's `Cancel`, `Abandon`, `Fail` and `Yield` are the core's `Cancel`, `Result`, `Skip` and `Yield`. A yield ends
+// the process as a crash does, with every record stored.
+namespace journal_lab
+
+/// Every config checks `Kinds <- TurnKinds` and `Share <- TurnShare`: a model call, an external and a safe tool that
+/// share one batch, and the closing model call.
+const KINDS: [core.journal.Kind; 4] = [core.journal.Kind.Model, core.journal.Kind.External, core.journal.Kind.Safe, core.journal.Kind.Model]
+/// The model's `Joins(k)`: step k shares the batch of step k - 1.
+const JOINS: [bool; 4] = [false, false, true, false]
+/// How many steps of its batch come before each step.
+const OFFSETS: [u16; 4] = [0, 0, 1, 0]
+const STEPS: u32 = 4
+/// The model's largest `Nested`.
+const MOST_NESTED: u64 = 2
+
+/// What the lab reads of a config from its graph.
+@derive(Copy)
+struct Config {
+    /// The model's `Eager`: a model call acts beside its intent.
+    eager: bool
+    /// The model's `Nested`.
+    nested: u64
+    /// The model's `CellStep`, numbered from 0.
+    cell_step: u32
+    /// The model's `MaxYields`, the most that a state records.
+    yields: u32
+}
+
+/// The core, the records that the engine appended, the host's store, and the history that the model records, which the
+/// lab makes from the plans. Steps and nested calls are numbered from 0, and the model numbers them from 1.
+struct Lab {
+    config: Config
+    s: core.journal.State
+    /// The nest slot of each nested call that this process began. The core numbers the calls as their ordinals.
+    slot_of: [Option<u16>; 2] = [Option.None; 2]
+    /// A plan let the nested call act, and it has not reported its result.
+    may_nest: [bool; 2] = [false; 2]
+    nest_runs: [u32; 2] = [0; 2]
+    /// The cell step acted in this process, so its cell runs here.
+    cell: bool = false
+    /// The cell step still waits for its cell, so its slot acts and its result is due.
+    watching: bool = false
+    /// The restart thawed the cell from the snapshot of a stored nested intent (J10).
+    resumed: bool = false
+    alive: bool = true
+    made: Vec<core.journal.Record> = []
+    store: Vec<core.journal.Record> = []
+    /// The input that the world gives each step now, as a digest.
+    input: [u64; 4] = [1; 4]
+    /// A plan let the step act, and it has not reported its result.
+    may_run: [bool; 4] = [false; 4]
+    /// A plan let the turn report its end.
+    may_end: bool = false
+    runs: [u32; 4] = [0; 4]
+    rerun: [bool; 4] = [false; 4]
+    changed: bool = false
+    crashes: u32 = 0
+}
+
+pub fn walk(g: graph.Graph, _args: [str]) -> Result<str, str> {
+    if g.initials.len() != 1 || graph.tuple_len(g.text(g.initials[0], b"input")) != STEPS.to_u64() { return .Err("the graph is not of a turn of $STEPS steps") }
+    let config = config_of(g)
+    assert config.nested <= MOST_NESTED
+    g.conform(1000) { path => replay(g, path, config) }
+}
+
+fn config_of(g: graph.Graph) -> Config {
+    let c = Config { eager: false, nested: graph.tuple_len(g.text(g.initials[0], b"ns")), cell_step: 0, yields: 0 }
+    for n in 0..g.state_count() {
+        c.yields = std.num.max(c.yields, g.number(n, b"yields"))
+        let sp = g.text(n, b"sp")
+        // Only the step that starts the cell watches it, and only an eager model call acts with no record stored.
+        for k in 0..STEPS { if graph.element(sp, k.to_u64()) == b"watch" { c.cell_step = k } }
+        if graph.element(sp, 0) == b"act" && item(g, n, b"bar", 0) == 0 { c.eager = true }
+    }
+    c
+}
+
+fn replay(g: graph.Graph, path: [u32], config: Config) -> Option<graph.Mismatch> {
+    let lab = Lab { config, s: new_state(config) }
+    let start = g.start_of(path)
+    if lab.differs(g, start) is .Some(field) { return .Some(graph.Mismatch { at: 0, field, core: lab.shown() }) }
+    for i in 0..path.len() {
+        let to = g.edges[path[i].to_u64()].to
+        let wrong = if lab.apply(g, path[i]) { lab.differs(g, to) ?? lab.probe() ?? lab.probe_yield(g, to) ?? "" } else { "plan" }
+        if !wrong.is_empty() { return .Some(graph.Mismatch { at: i + 1, field: wrong, core: lab.shown() }) }
+    }
+    .None
+}
+
+/// The core of a fresh turn. A batch has room for every step, as the slots of a host do.
+fn new_state(config: Config) -> core.journal.State {
+    let s = core.journal.State.new(STEPS, config.nested.to_u16())
+    s.eager = config.eager
+    s
+}
+
+fn Lab.shown(lab: Lab) -> str { "${lab.s}\n  made ${lab.made}\n  stored ${lab.store.len()}, alive ${lab.alive}" }
+
+fn item(g: graph.Graph, n: u32, name: [u8], k: u64) -> u32 { graph.number_of(graph.element(g.text(n, name), k)) }
+
+/// The item of a tuple that went from `was` to something that `now` accepts.
+fn changed_item(g: graph.Graph, edge: u32, name: [u8], was: [u8], now: |[u8]| -> bool from {}) -> Option<u64> {
+    let (from, to) = (g.text(g.edges[edge.to_u64()].from, name), g.text(g.edges[edge.to_u64()].to, name))
+    for k in 0..graph.tuple_len(from) { if graph.element(from, k) == was && now(graph.element(to, k)) { return .Some(k) } }
+    .None
+}
+
+/// The step that acted or watched its cell, and is done after the edge.
+fn ended_step(g: graph.Graph, edge: u32) -> Option<u64> {
+    if changed_item(g, edge, b"sp", b"act", |now| now == b"done") is .Some(k) { return .Some(k) }
+    changed_item(g, edge, b"sp", b"watch", |now| now == b"done")
+}
+
+/// Applies the action of an edge. False when a plan contradicts the action.
+fn Lab.apply(mut lab: Lab, g: graph.Graph, edge: u32) -> bool {
+    let name = g.label(edge)
+    if name == b"Done" { return true }
+    if name == b"Land" { return lab.land() }
+    if name == b"Begin" { return lab.begin() }
+    if name == b"Act" {
+        let .Some(k) = changed_item(g, edge, b"sp", b"act", |now| now != b"act") else { return false }
+        return lab.act(k)
+    }
+    if name == b"Observe" {
+        if !lab.watching { return false }
+        lab.watching = false
+        return lab.append(.Result(lab.config.cell_step))
+    }
+    if name == b"NBegin" {
+        let .Some(n) = changed_item(g, edge, b"ns", b"wait", |now| now == b"act") else { return false }
+        return lab.begin_nested(n)
+    }
+    if name == b"NAct" || name == b"NCancel" {
+        let .Some(n) = changed_item(g, edge, b"ns", b"act", |now| now == b"done") else { return false }
+        let .Some(slot) = lab.slot_of[n] else { return false }
+        let allowed = lab.may_nest[n]
+        lab.may_nest[n] = false
+        if name == b"NCancel" { return lab.append(.NestCancel(slot)) }
+        lab.nest_runs[n] += 1
+        return allowed && lab.append(.NestResult(slot))
+    }
+    if name == b"Finish" { return lab.s.may_finish() && lab.append(.Finish) }
+    if name == b"Close" {
+        let allowed = lab.may_end
+        lab.may_end = false
+        return allowed && core.journal.step(mut lab.s, .Ended) == .None
+    }
+    if name == b"Cancel" { return lab.append(.Cancel) }
+    if name == b"Abandon" {
+        // A step that acts or watches its cell receives an outcome without acting.
+        let .Some(k) = ended_step(g, edge) else { return false }
+        if k.to_u32() == lab.config.cell_step { lab.watching = false }
+        lab.may_run[k] = false
+        return lab.append(.Result(k.to_u32()))
+    }
+    if name == b"Yield" { return lab.yields(g, g.edges[edge.to_u64()].from) }
+    if name == b"Fail" { return lab.fail_run(g.flag(g.edges[edge.to_u64()].to, b"alive")) }
+    if name == b"Resume" { return lab.resume(g, g.edges[edge.to_u64()].to) }
+    // A takeover stops this process as a crash does: the store refuses what it did not store.
+    assert name == b"Crash" || name == b"Takeover"
+    lab.stop()
+    lab.crashes += 1
+    true
+}
+
+/// Gives the core an event whose plan is a record to append.
+fn Lab.append(mut lab: Lab, event: core.journal.Event) -> bool {
+    let .Append(record) = core.journal.step(mut lab.s, event) else { return false }
+    lab.made.push(record)
+    true
+}
+
+/// The process ends.
+fn Lab.stop(mut lab: Lab) {
+    lab.alive = false
+    lab.may_run = [false; 4]
+    lab.may_nest = [false; 2]
+    lab.may_end = false
+}
+
+/// The store acknowledges a record, and the engine pumps each step and nested call that it lets act.
+fn Lab.land(mut lab: Lab) -> bool {
+    lab.store.push(lab.made[lab.store.len()])
+    let plan = core.journal.step(mut lab.s, .Stored)
+    while plan != .None {
+        match plan {
+            .Run(k) => { lab.may_run[k.to_u64()] = true },
+            .RunNested(slot) => { lab.may_nest[lab.s.nests[slot.to_u64()].ordinal] = true },
+            .End => {
+                lab.may_end = true
+                return true
+            },
+            _ => { return false },
+        }
+        plan = core.journal.step(mut lab.s, .Pump)
+    }
+    true
+}
+
+fn Lab.begin(mut lab: Lab) -> bool {
+    let k = lab.s.step
+    let at = k.to_u64()
+    let input = lab.input[at]
+    match core.journal.step(mut lab.s, .Begin { kind: KINDS[at], input, joins: JOINS[at] }) {
+        .Append(r) => {
+            lab.made.push(r)
+            // The engine asks for an eager call right after its intent.
+            if !lab.config.eager { return true }
+            match core.journal.step(mut lab.s, .Pump) {
+                .None => true,
+                .Run(ran) => {
+                    lab.may_run[at] = true
+                    ran == k && KINDS[at] == .Model
+                },
+                _ => false,
+            }
+        },
+        .Run(ran) => {
+            lab.may_run[at] = true
+            // J12: after a cancel no step acts.
+            ran == k && !lab.s.cancelling
+        },
+        .Replay { record, at: index } => {
+            lab.changed = lab.changed || record.input != input
+            lab.s.log[index.to_u64()] == record
+        },
+        .Interrupted(r) => {
+            lab.made.push(r)
+            let .Some(i) = lab.s.log.find_index({ o => o.step == k && o.kind != .Nested && o.tag == .Intent }) else { return false }
+            lab.changed = lab.changed || lab.s.log[i].input != input
+            true
+        },
+        // J12: a model call with no reply after a cancel takes its place without acting.
+        .Cancel => lab.s.cancelling,
+        .None | .Refuse => true,
+        .End | .RunNested(_) | .Yielded => false,
+    }
+}
+
+fn Lab.act(mut lab: Lab, k: u64) -> bool {
+    if !lab.may_run[k] { return false }
+    lab.runs[k] += 1
+    if lab.store.any(|r| r.step.to_u64() == k && r.kind != .Nested && r.tag is .Result | .Interrupted) { lab.rerun[k] = true }
+    lab.may_run[k] = false
+    if k.to_u32() == lab.config.cell_step && lab.config.nested > 0 {
+        // The step started its cell, and its result comes when the cell yields or ends.
+        lab.cell = true
+        lab.watching = true
+        return true
+    }
+    lab.append(.Result(k.to_u32()))
+}
+
+/// The engine makes a nested call only for a cell that runs in this process, and a thawed cell's call whose intent the
+/// log holds receives its outcome from the log.
+fn Lab.begin_nested(mut lab: Lab, n: u64) -> bool {
+    if !lab.cell && !lab.resumed || has_intent(lab.made, n) { return false }
+    let .Some(slot) = lab.s.may_nest(lab.config.cell_step) else { return false }
+    lab.slot_of[n] = .Some(slot)
+    lab.append(.Nest { slot, step: lab.config.cell_step })
+}
+
+/// The engine yields at a model call that may act, and says whether a cell lives in this process.
+fn Lab.yields(mut lab: Lab, g: graph.Graph, from: u32) -> bool {
+    let .Some(k) = lab.model_call() else { return false }
+    let live = lab.cell && lab.nests_open(g, from)
+    for n in 0..lab.config.nested { if lab.resumed && !has_outcome(lab.made, n) { live = true } }
+    lab.stop()
+    core.journal.step(mut lab.s, .Yield { step: k, quiet: !live }) == .Yielded
+}
+
+/// The model call that may act.
+fn Lab.model_call(lab: Lab) -> Option<u32> {
+    for k in 0..STEPS { if KINDS[k.to_u64()] == .Model && lab.may_run[k.to_u64()] { return .Some(k) } }
+    .None
+}
+
+/// Whether the model has a nested call without an outcome in state `n`.
+fn Lab.nests_open(lab: Lab, g: graph.Graph, n: u32) -> bool {
+    let ns = g.text(n, b"ns")
+    for k in 0..lab.config.nested { if graph.element(ns, k) != b"done" { return true } }
+    false
+}
+
+fn Lab.fail_run(mut lab: Lab, stays: bool) -> bool {
+    if stays {
+        lab.may_run = [false; 4]
+        lab.may_nest = [false; 2]
+        return core.journal.step(mut lab.s, .Skip) == .None && lab.s.replayed()
+    }
+    // The log holds a later model call, so the process leaves the turn to the next one.
+    lab.stop()
+    lab.crashes += 1
+    !lab.s.replayed() && !lab.s.may_finish()
+}
+
+/// A new process folds the store. The world may give other input after the restart.
+fn Lab.resume(mut lab: Lab, g: graph.Graph, to: u32) -> bool {
+    for k in 0..STEPS.to_u64() { lab.input[k] = item(g, to, b"input", k).to_u64() }
+    lab.made = lab.store.clone()
+    let .Ok(s) = move try core.journal.fold(lab.store, STEPS, lab.config.nested.to_u16()) else { return false }
+    lab.s = move s
+    lab.s.eager = lab.config.eager
+    lab.alive = true
+    lab.cell = false
+    lab.watching = false
+    lab.slot_of = [Option.None; 2]
+    // J10: the engine thaws a cell whose nested intent the store holds.
+    lab.resumed = false
+    for n in 0..lab.config.nested { if has_intent(lab.store, n) { lab.resumed = true } }
+    // J10: the restart ends each nested call that a crash cut off before any step may begin.
+    if lab.s.cut > 0 && lab.s.may_begin(false) { return false }
+    loop {
+        match core.journal.step(mut lab.s, .Recover) {
+            .Append(r) => lab.made.push(r),
+            .None => { return true },
+            _ => { return false },
+        }
+    }
+}
+
+/// Whether the records hold the intent of nested call `n`, or an outcome of it.
+fn has_intent(records: [core.journal.Record], n: u64) -> bool { records.any(|r| r.kind == .Nested && r.tag == .Intent && r.input == n) }
+
+fn has_outcome(records: [core.journal.Record], n: u64) -> bool { records.any(|r| r.kind == .Nested && r.tag != .Intent && r.input == n) }

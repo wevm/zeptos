@@ -1692,7 +1692,7 @@ const Modules = struct {
 
     /// The native host, with the imports that its tests add.
     fn hostModule(m: Modules, more: []const std.Build.Module.Import) *std.Build.Module {
-        const module = m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/host/host.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine }, .{ .name = "workspace", .module = m.workspace }, .{ .name = "tree", .module = m.tree }, .{ .name = "hand", .module = m.hand }, .{ .name = "mcp", .module = m.mcp } } });
+        const module = m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/host/host.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine }, .{ .name = "workspace", .module = m.workspace }, .{ .name = "tree", .module = m.tree }, .{ .name = "hand", .module = m.hand }, .{ .name = "mcp", .module = m.mcp }, .{ .name = "inbox", .module = m.inbox } } });
         for (more) |import| module.addImport(import.name, import.module);
         return module;
     }

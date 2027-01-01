@@ -1,12 +1,12 @@
 {
-  "about": "Planted bugs, one or more per law of specs/009-follow/README.md, in src/core/follow.zig, and for F2 in the holder's core. Each in src/core/follow.zig must be caught by the lab, and each by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/follow.zig",
+  "about": "Planted bugs, one or more per law of specs/009-follow/README.md, in src/core/follow/follow.blood, for F2 in the holder's core, and for F10 in the device's rows. Each in the follow core must be caught by the lab, and each by the integration check in its `check`. One build holds them all (tools/plant.zig).",
+  "file": "src/core/follow/follow.blood",
   "code": [
     {
       "id": "never_resend",
       "breaks": "F1",
-      "find": "if (message.ended) state.entries[i].sent = null;",
-      "replace": "if (false) state.entries[i].sent = null;",
+      "find": "if ended { s.entries[i].sent = .None }",
+      "replace": "if ended && false { s.entries[i].sent = .None }",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -15,8 +15,8 @@
     {
       "id": "never_wake",
       "breaks": "F1",
-      "find": "return if (at != null and now.current) .wake else .none;",
-      "replace": "return .none;",
+      "find": "if cut || waiting is .Some(_) && current { .Wake }",
+      "replace": "if cut { .Wake }",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -25,9 +25,9 @@
     {
       "id": "admit_again",
       "breaks": "F2, the holder admits a request the journal holds",
-      "find": "return if (handle.known) .existing else .admit;",
-      "replace": "return .admit;",
-      "file": "bindings/zig/core/inbox.zig",
+      "find": "if known { .Existing } else { .Admit }",
+      "replace": "if known { .Admit } else { .Admit }",
+      "file": "src/core/inbox/inbox.blood",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -36,8 +36,8 @@
     {
       "id": "send_ahead",
       "breaks": "F3",
-      "find": "if (!entry.admitted) return @intCast(i);",
-      "replace": "if (!entry.admitted and entry.sent == null) return @intCast(i);",
+      "find": "s.entries.find_index { e => !e.admitted }",
+      "replace": "s.entries.find_index { e => !e.admitted && e.sent is .None }",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -46,7 +46,7 @@
     {
       "id": "old_message",
       "breaks": "F7",
-      "find": "            if (!entry.sending) return .none;\n",
+      "find": "            if !s.entries[i].sending { return .None }\n",
       "replace": "",
       "check": [
         "sim",
@@ -56,8 +56,8 @@
     {
       "id": "drop_on_answer",
       "breaks": "F4",
-      "find": "    if (!entry.admitted or !entry.shown) return .none;",
-      "replace": "    if (!entry.admitted) return .none;",
+      "find": "if e.admitted && e.shown { .Drop",
+      "replace": "if e.admitted { .Drop",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -66,8 +66,8 @@
     {
       "id": "drop_on_row",
       "breaks": "F5",
-      "find": "    if (!entry.admitted or !entry.shown) return .none;",
-      "replace": "    if (!entry.shown) return .none;",
+      "find": "if e.admitted && e.shown { .Drop",
+      "replace": "if e.shown { .Drop",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -76,8 +76,8 @@
     {
       "id": "copy_past_gap",
       "breaks": "F6",
-      "find": "if (rows.from > state.copied) return .{ .read = state.copied };",
-      "replace": "if (rows.from > state.copied) return .{ .copy = .{ .skip = 0 } };",
+      "find": "if from > s.copied { return .Read(s.copied) }",
+      "replace": "if from > s.copied { return .Copy(0) }",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -86,8 +86,8 @@
     {
       "id": "copy_held_rows",
       "breaks": "F6",
-      "find": "const skip = state.copied - rows.from;",
-      "replace": "const skip: u32 = 0;",
+      "find": "let skip = s.copied - from",
+      "replace": "let skip: u32 = 0",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -96,15 +96,15 @@
     {
       "id": "old_refusal",
       "breaks": "F7",
-      "find": "if (entry.sent == message.seq and !entry.admitted) break @intCast(i);",
-      "replace": "if ((entry.sent == message.seq or message.status == .refused) and !entry.admitted) break @intCast(i);",
-      "unreachable": "A device reports only the message on its way (src/remote/device.zig, answer), so no host asks about an older one. The lab probes it."
+      "find": "e.sent == .Some(seq) && !e.admitted",
+      "replace": "(e.sent == .Some(seq) || status == .Refused) && !e.admitted",
+      "unreachable": "A device reports only the message on its way (src/remote/device.blood, answer), so no host asks about an older one. The lab probes it."
     },
     {
       "id": "deny_sent",
       "breaks": "F7",
-      "find": "            if (!state.entries[i].fresh) return .none;\n            assert(state.entries[i].sent == null);\n",
-      "replace": "",
+      "find": "if s.entries[i].fresh { s.refuse(i) } else { .None }",
+      "replace": "s.refuse(i)",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -113,14 +113,14 @@
     {
       "id": "withdraw_sending",
       "breaks": "F7, the user takes back an input whose attempt is under way",
-      "find": "if (!entry.fresh or entry.sending or entry.admitting) return .none;",
-      "replace": "if (!entry.fresh) return .none;",
-      "unreachable": "The device answers first, from the mark that its list holds before any attempt (src/remote/device.zig, withdraw). The lab probes it, and the mutation withdraw_tried of specs/009-follow/dst/follow_device.mutations.json plants the bug there."
+      "find": "if e.fresh && !e.sending && !e.admitting {",
+      "replace": "if e.fresh {",
+      "unreachable": "The device answers first, from the mark that its list holds before any attempt (src/remote/device.blood, withdraw). The lab probes it, and the mutation withdraw_tried of specs/009-follow/dst/follow_device.mutations.json plants the bug there."
     },
     {
       "id": "deny_admitted",
       "breaks": "F7",
-      "find": "                if (entry.admitting) entry.fresh = false;\n",
+      "find": "                    if e.admitting { e.fresh = false }\n",
       "replace": "",
       "check": [
         "sim",
@@ -130,8 +130,8 @@
     {
       "id": "forget_sent",
       "breaks": "F7, a send that got no answer, on a device that then becomes the brain",
-      "find": "        if (state.entries[i].sending) state.entries[i].fresh = false;\n        if (state.holding) {",
-      "replace": "        if (state.entries[i].sending and !state.holding) state.entries[i].fresh = false;\n        if (state.holding) {",
+      "find": "if s.entries[i].sending { s.entries[i].fresh = false }",
+      "replace": "if s.entries[i].sending && !s.holding { s.entries[i].fresh = false }",
       "check": [
         "sim",
         "-Dsim=follow",
@@ -141,15 +141,15 @@
     {
       "id": "no_cap",
       "breaks": "F8",
-      "find": "if (state.count >= state.limit) return .pending_full;",
-      "replace": "if (state.count >= max_pending) return .pending_full;",
-      "unreachable": "A device counts the inputs its store holds first, and an input the core refused stays there until its row lands (src/remote/device.zig, add). The lab probes it, and the mutation no_limit of specs/009-follow/dst/follow_device.mutations.json plants the bug in both places."
+      "find": "if s.entries.len() >= s.limit { return .PendingFull }",
+      "replace": "if s.entries.len() >= MAX_PENDING { return .PendingFull }",
+      "unreachable": "A device counts the inputs its store holds first, and an input the core refused stays there until its row lands (src/remote/device.blood, add). The lab probes it, and the mutation no_limit of specs/009-follow/dst/follow_device.mutations.json plants the bug in both places."
     },
     {
       "id": "never_rescue",
       "breaks": "F9",
-      "find": "    if (now.cut) return .wake;\n",
-      "replace": "    if (now.cut and at != null) return .wake;\n",
+      "find": "if cut || waiting is .Some(_) && current { .Wake }",
+      "replace": "if waiting is .Some(_) && (cut || current) { .Wake }",
       "check": [
         "sim",
         "-Dsim=follow"
@@ -158,9 +158,9 @@
     {
       "id": "files_behind",
       "breaks": "F10, an input leaves before the server holds its files",
-      "find": "        if (first) |id| if (d.nextFile(id)) |file| return .{",
-      "replace": "        if (first) |id| if (false) if (d.nextFile(id)) |file| return .{",
-      "file": "src/remote/device.zig",
+      "find": "if input.held < input.files.len() {",
+      "replace": "if input.held < input.files.len() && false {",
+      "file": "src/remote/device.blood",
       "check": [
         "sim",
         "-Dsim=follow"

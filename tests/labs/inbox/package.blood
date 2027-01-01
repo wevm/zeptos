@@ -1,0 +1,7 @@
+/// The labs of specs/008-inbox: the inbox core along TLC's graphs, and the cases of the core and of the rows for their
+/// Lean models.
+Package {
+    name: "inbox_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "inbox" }, Dep { name: "lean" }]
+}

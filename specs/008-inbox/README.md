@@ -24,7 +24,7 @@ A sender writes a **message** into the inbox: one engine command, such as `send`
 `replace` or `move`. The owner **claims** the message, runs the command and writes one **answer**.
 Each message has a sequence number `seq`, and the owner claims the lowest first.
 
-The [core](../../src/core/inbox.zig) decides for one process: take the role of owner, queue, claim,
+The [core](../../src/core/inbox/inbox.blood) decides for one process: take the role of owner, queue, claim,
 withdraw, answer or release. The host carries the decision out on files or on a store. Two hosts
 exist, because a lock on one machine and a lease between machines fail in different ways.
 
@@ -99,7 +99,7 @@ itself. Without it, the command queues the message, prints the answer and exits 
 
 ### The SDK host: rows in a store
 
-The SDKs share sessions through a [`Store`](../../src/sdk/store.zig), such as a database that many
+The SDKs share sessions through a [`Store`](../../bindings/zig/sdk/store.zig), such as a database that many
 machines reach. Its `append` is a **compare-and-set**: it names the length that the writer expects,
 and the store refuses any other. Appends to one scope therefore have one order.
 
@@ -342,11 +342,11 @@ Two proofs in Lean hold without a bound on processes, messages or time:
 - [Inbox_log.lean](lean/Inbox_log.lean) proves X1, X2, X3 and X7 for every log that the append rule admits, whatever each writer's clock says. It also proves that a reader may start at the last lease row. For X5 it proves that no process may answer a message that its sender reads as `lost` under another owner, so the sender misses nothing.
 
 Each proof speaks about a Lean copy of the code. The differential labs for the
-[core](../../tests/labs/inbox_model_lab.zig) and the [rows](../../tests/labs/inbox_log_model_lab.zig)
+[core](../../tests/labs/inbox/model.blood) and the [rows](../../tests/labs/inbox/rows.blood)
 give the same inputs to both and require equal results. Twenty-two planted faults in the copies each
 break a proof, and the planted faults in the code each fail a lab.
 
-The [lab](../../tests/labs/inbox_lab.zig) walks the core along every edge of the graphs of `inbox-tight` and `inbox-crashy`
+The [lab](../../tests/labs/inbox/walk.blood) walks the core along every edge of the graphs of `inbox-tight` and `inbox-crashy`
 and along 1,000 random walks. Nine planted faults in the core fail it. Six of them also fail a
 simulation or scenario. The hosts decide the other three a second time, so no host reaches those
 faults.
@@ -356,9 +356,9 @@ Two simulations run the shipped host code under a seeded scheduler, and a third 
 
 | Simulation | Code under test | Faults | Seeds | Planted faults |
 | --- | --- | --- | --- | --- |
-| [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes, owners that never release | 2,000 | 14 |
-| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 13 |
-| [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, flipped bits, files from before the checksums, and power losses that keep any pages of a write and any unsynced name | 2,000 | 26 |
+| [`inbox`](../../bindings/zig/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes, owners that never release | 2,000 | 14 |
+| [`inbox_log`](../../bindings/zig/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 13 |
+| [`files`](../../bindings/zig/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, flipped bits, files from before the checksums, and power losses that keep any pages of a write and any unsynced name | 2,000 | 26 |
 
 In one seed of eight, the clocks of `inbox_log` differ by more than the margin. The laws about rows
 hold there, and the run checks no overlap of calls. In another eighth, a process believes that a
@@ -389,10 +389,10 @@ zig build mutate -Dpackets=sim-inbox,sim-inbox_log,sim-files -Dtla2tools="$TLA2T
 
 ## References
 
-- [Core](../../src/core/inbox.zig): `State`, `Event`, `Plan`, `step`
-- [Native host](../../src/host/inbox.zig): `Inbox`, `tryLease`, `queue`, `poll`, `serve`, `release`
-- [Rows](../../src/inbox/log.zig): `Log`, `holder`, `mayLease`, `probe`, `leaseRow`
-- [Zig SDK](../../src/sdk/inbox.zig): `send`, `Owner`, `acquire`, `hold`, `quit`, and in TypeScript [`Inbox`](../../bindings/ts/src/Inbox.ts)
+- [Core](../../src/core/inbox/inbox.blood): `State`, `Event`, `Plan`, `step`
+- [Native host](../../bindings/zig/host/inbox.zig): `Inbox`, `tryLease`, `queue`, `poll`, `serve`, `release`
+- [Rows](../../src/inbox/log.blood): `Log`, `holder`, `may_lease`, `probe`, `lease_row`
+- [Zig SDK](../../bindings/zig/sdk/inbox.zig): `send`, `Owner`, `acquire`, `hold`, `quit`, and in TypeScript [`Inbox`](../../bindings/ts/src/Inbox.ts)
 - [Prompt queue](../004-queue/README.md), [journal](../006-journal/README.md), [shared sessions](../009-follow/README.md) and [agent tree](../010-tree/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json), the [owner](dst/inbox_log_owner.mutations.json) and the [store server's files](dst/files.mutations.json)
 

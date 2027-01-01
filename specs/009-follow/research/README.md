@@ -103,7 +103,7 @@ The cost is one more message after a restart, which the brain answers with `exis
 need no pending list. A phone without a network would accept nothing.
 
 **One transaction for both logs.** The row would then imply the record. The
-[store interface](../../../src/sdk/store.zig) covers one log per append, so that files, databases,
+[store interface](../../../bindings/zig/sdk/store.zig) covers one log per append, so that files, databases,
 and remote servers can all implement it.
 
 **Several inputs at once.** The device sends its inputs one at a time. A faster scheme could

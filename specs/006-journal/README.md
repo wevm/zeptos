@@ -21,7 +21,7 @@ fewest syncs that still order each effect after the record that announces it.
 ### Records
 
 A turn runs as a sequence of **steps**, numbered from 0. A step is one model call or one tool call. The
-[core](../../src/core/journal.zig) makes **records** about steps, and the host stores them in order. A
+[core](../../src/core/journal/journal.blood) makes **records** about steps, and the host stores them in order. A
 record is **stored** once the host acknowledges it, which the native host does after a sync.
 
 Three records carry most of the design. An **intent** states that a step is about to act. An
@@ -57,7 +57,7 @@ Each record starts with a 16-byte head, little endian:
 | 7 | Cell values | Triples of hand, key and JSON value from a script |
 
 The kinds are `model` 0, `external` tool 1, `safe` tool 2, summary call 3 and nested call 4. Types 4, 6
-and 7 never reach the core. The [engine](../../src/engine.zig) writes and reads them around it.
+and 7 never reach the core. The [engine](../../src/engine) writes and reads them around it.
 
 ### Intent before effect
 
@@ -432,12 +432,12 @@ that takes an append at any row.
 
 ### Core and engine
 
-The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edge of ten graphs, plus
+The [lab](../../tests/labs/journal/walk.blood) drives the real core along every edge of ten graphs, plus
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
-swapped, and requires a refusal.
+swapped or without one of its steps, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 52 planted bugs: 26 in the core and 26 in the engine. The lab, a
-unit test or a host test catches each core bug. Host tests catch 41 of the 52. No host reaches the
+The [bug table](tla/mutations.json) holds 52 planted bugs: 26 in the core and 26 in the engine. The lab
+catches each core bug. Host tests catch 41 of the 52. No host reaches the
 other eleven, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen
@@ -462,7 +462,7 @@ crash cuts it. The proof holds a second copy of the reader and shows that each n
 log readable.
 
 The proof speaks about a Lean copy of `step` and `fold`. The
-[differential lab](../../tests/labs/journal_model_lab.zig) gives 49,148 cases to the copy and to the
+[differential lab](../../tests/labs/journal/model.blood) gives 49,148 cases to the copy and to the
 core: event sequences with crashes, and whole and damaged logs. The plans and states must be equal. All
 26 bugs of the core fail it, and 19 planted faults in the proof each break it.
 
@@ -471,7 +471,7 @@ begins. It covers no refusal of changed input, no yield law and no progress. Tho
 
 ### Sandbox
 
-The [sandbox simulation](../../src/sim/sandbox.zig) kills two brains in a row inside one script. Its 64
+The [sandbox simulation](../../bindings/zig/sim/sandbox.zig) kills two brains in a row inside one script. Its 64
 seeds cover the 16 pairs of cuts around two nested calls and the 4 choices of usable snapshots.
 
 ### What the model leaves out
@@ -512,9 +512,9 @@ zig build sim -Dsim=sandbox
 
 ## References
 
-- [Core](../../src/core/journal.zig): `Record`, `State`, `Event`, `Plan`, `fold`, `step`
-- [Native file](../../src/host/journal.zig): `Journal.open`, `Journal.append`, `Store`
-- [Engine](../../src/engine.zig): `openJournal`, `restoreTurns`, `lostCellText`, `crash_text`
+- [Core](../../src/core/journal/journal.blood): `Record`, `State`, `Event`, `Plan`, `fold`, `step`
+- [Native file](../../bindings/zig/host/journal.zig): `Journal.open`, `Journal.append`, `Store`
+- [Engine](../../src/engine): `restore_turns`, `recover_cells`, `close_journal`
 - [Turns](../001-turn/README.md), [tool calls](../002-tools/README.md), [prompt queue](../004-queue/README.md), [compaction](../005-compaction/README.md), [cells](../007-cells/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 

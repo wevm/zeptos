@@ -1,0 +1,172 @@
+// The seeded turns of the journal's cases, and the damaged logs.
+namespace journal_lab
+
+/// What a turn asks for at a step.
+@derive(Copy)
+struct Step { kind: core.journal.Kind, input: u64, joins: bool }
+
+/// One seeded turn. Step k asks for `steps[k % 64]`, so a restart presents the same steps again.
+struct Run { rng: std.rand.Rng, steps: Vec<Step> }
+
+/// How often the runs reached each path of the core.
+@derive(Copy)
+struct Seen {
+    crashes: u32 = 0
+    recovered: u32 = 0
+    skipped: u32 = 0
+    interrupted: u32 = 0
+    refused: u32 = 0
+    yielded: u32 = 0
+    finished: u32 = 0
+    cancelled: u32 = 0
+    good_logs: u32 = 0
+    bad_logs: u32 = 0
+}
+
+/// The runs reach each path often, or they do not test it.
+fn Seen.require(seen: Seen) {
+    for count in [
+        seen.crashes,
+        seen.recovered,
+        seen.skipped,
+        seen.interrupted,
+        seen.refused,
+        seen.yielded,
+        seen.finished,
+        seen.cancelled,
+        seen.good_logs,
+        seen.bad_logs,
+    ] {
+        assert count >= 40
+    }
+}
+
+fn Run.below(mut run: Run, n: u32) -> u32 { run.rng.below(n.to_u64()).to_u32() }
+
+/// True once in `n` times.
+fn Run.chance(mut run: Run, n: u32) -> bool { run.below(n) == 0 }
+
+/// What the script asks for at step `k`. Tool calls in a row share a batch half of the time.
+fn Run.scripted(mut run: Run, k: u64) -> Step {
+    let kind: core.journal.Kind = match run.below(6) {
+        0 | 1 => .Model,
+        2 | 3 => .External,
+        4 => .Safe,
+        _ => .Compact,
+    }
+    let input = run.below(5).to_u64()
+    let tools = k > 0 && !kind.is_call() && !run.steps[k - 1].kind.is_call()
+    Step { kind, input, joins: tools && run.chance(2) }
+}
+
+fn Run.turn(mut run: Run, mut lines: lean.Lines, mut seen: Seen) {
+    let t = Turn.new(run.below(MOST_SLOTS) + 1, run.below(MOST_NESTS + 1), run.chance(4))
+    for _ in 0..80 {
+        // A few tries for a move that the core takes, so most of a run's moves count.
+        for _ in 0..8 {
+            let choice = run.move_of(t)
+            if !t.takes(choice) { continue }
+            seen.step(mut t, choice)
+            break
+        }
+    }
+    t.end(mut lines)
+    for r in t.made { if r.tag == .Interrupted { seen.interrupted += 1 } }
+    if t.s.cancelling { seen.cancelled += 1 }
+    for _ in 0..4 {
+        let log = t.made[..std.num.min(run.below(t.s.made + 1), 40).to_u64()].to_vec()
+        if !log.is_empty() { run.damage(mut log, t.made) }
+        // Another process may offer other limits.
+        if read_log(mut lines, log, run.below(MOST_SLOTS) + 1, run.below(MOST_NESTS + 1)) { seen.good_logs += 1 } else { seen.bad_logs += 1 }
+    }
+}
+
+/// Steps the turn, and counts the path that the core took.
+fn Seen.step(mut seen: Seen, mut t: Turn, choice: Move) {
+    let (phase, began) = (t.s.phase, t.s.step)
+    t.step(choice)
+    if phase == .Running {
+        match t.s.phase {
+            .Running => {},
+            .Finished => { seen.finished += 1 },
+            .Refused => { seen.refused += 1 },
+            .Yielded => { seen.yielded += 1 },
+        }
+    }
+    match choice {
+        .Crash { .. } => { seen.crashes += 1 },
+        .Event(.Recover) => { seen.recovered += 1 },
+        // A skip past steps that the log holds, not one with nothing left.
+        .Event(.Skip) => if t.s.step > began { seen.skipped += 1 },
+        .Event(_) => {},
+    }
+}
+
+fn Run.move_of(mut run: Run, t: Turn) -> Move {
+    let s = t.s
+    let k = s.batch + run.below(std.num.max(1, s.step - s.batch))
+    let slot = run.below(std.num.max(1, s.nests.len().to_u32())).to_u16()
+    // A yield needs a call that may act, so one that may meets a yield more often.
+    if t.acts(k) && s.slots[(k - s.batch).to_u64()].kind.is_call() && run.chance(4) { return .Event(.Yield { step: k, quiet: !run.chance(4) }) }
+    match run.below(40) {
+        roll if roll < 10 => {
+            let next = run.steps[(s.step % 64).to_u64()]
+            .Event(.Begin {
+                input: next.input + if run.chance(60) { 1 } else { 0 },
+                kind: if run.chance(120) { .External } else { next.kind },
+                joins: next.joins != run.chance(60),
+            })
+        },
+        roll if roll < 16 => .Event(.Result(k)),
+        roll if roll < 26 => .Event(.Stored),
+        26 => .Event(.Pump),
+        27 => .Event(if run.chance(2) { .Skip } else { .Pump }),
+        28 | 29 => .Event(.Nest { slot, step: run.below(std.num.max(1, s.step)) }),
+        30 | 31 => .Event(.NestResult(slot)),
+        32 => .Event(.NestCancel(slot)),
+        33 => .Event(.Recover),
+        34 | 35 => .Event(if run.chance(8) { .Finish } else { .Stored }),
+        36 => .Event(if run.chance(4) { .Cancel } else { .Stored }),
+        37 => .Event(.Ended),
+        _ => .Crash { kept: s.stored + run.below(s.made - s.stored + 1), eager: run.chance(4) },
+    }
+}
+
+/// Changes a log in one place, or not at all once in four times.
+fn Run.damage(mut run: Run, mut log: Vec<core.journal.Record>, made: [core.journal.Record]) {
+    let at = run.rng.below(log.len())
+    match run.below(8) {
+        0 | 1 => {},
+        2 => {
+            let other = run.rng.below(log.len())
+            let held = log[at]
+            log[at] = log[other]
+            log[other] = held
+        },
+        3 => log.push(made[run.rng.below(made.len())]),
+        4 => {
+            log.copy_within(at, at + 1, log.len() - 1 - at)
+            log.truncate(log.len() - 1)
+        },
+        5 => { log[at].tag = TAGS[run.rng.below(TAGS.len())] },
+        6 => { log[at].offset = run.below(3).to_u16() },
+        _ => match run.below(3) {
+            0 => { log[at].kind = ALL_KINDS[run.rng.below(ALL_KINDS.len())] },
+            1 => { log[at].step = (log[at].step + run.below(3)).saturating_sub(1) },
+            _ => { log[at].input = run.below(3).to_u64() },
+        },
+    }
+}
+
+/// Reads a log with `fold`, whose two refusals the model does not tell apart. Returns whether it read.
+fn read_log(mut lines: lean.Lines, log: [core.journal.Record], width: u32, nests: u32) -> bool {
+    lines.cases.push_bytes("f $width $nests")
+    for r in log {
+        lines.cases.push(' ')
+        push_record(mut lines.cases, r)
+    }
+    let folded = try core.journal.fold(log, width, nests.to_u16())
+    if folded is .Ok(s) { push_state(mut lines.answers, s) } else { lines.answers.push_bytes("refused") }
+    lines.end_case()
+    folded is .Ok(_)
+}

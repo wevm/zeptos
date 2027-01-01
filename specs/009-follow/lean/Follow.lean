@@ -2,7 +2,7 @@
 A device's side of a shared session, for every number of inputs, every log and every order in which
 rows arrive. `Follow.tla` model-checks the laws with at most three inputs.
 
-`step` is `step` of `src/core/follow`, rule for rule, and `tests/labs/follow_model_lab.zig`
+`step` is `step` of `src/core/follow`, rule for rule, and `tests/labs/follow/model.blood`
 compares the two. The proofs speak about one device and what it reads. The brain, the store and the
 fallback are in the TLA+ model.
 -/

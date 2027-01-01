@@ -1,0 +1,130 @@
+// What the core refuses at a state of the model: logs that it never writes, and begins with another kind or input. The
+// model has no edge for these. A copy of the core also yields exactly where the model has a `Yield` edge.
+namespace journal_lab
+
+/// Returns what the core did not refuse.
+fn Lab.probe(lab: Lab) -> Option<str> {
+    if lab.probe_order() is .Some(wrong) { return .Some(wrong) }
+    if lab.probe_lost() is .Some(wrong) { return .Some(wrong) }
+    if lab.probe_late() is .Some(wrong) { return .Some(wrong) }
+    lab.probe_begin()
+}
+
+fn Lab.folds(lab: Lab, log: [core.journal.Record]) -> bool { (try core.journal.fold(log, STEPS, lab.config.nested.to_u16())) is .Ok(_) }
+
+/// Whether `fold` refuses the log as one that the core never writes.
+fn Lab.corrupt(lab: Lab, log: [core.journal.Record]) -> bool { (try core.journal.fold(log, STEPS, lab.config.nested.to_u16())) is .Err(.Corrupt) }
+
+/// The stored log with its last two records swapped, and with its last one repeated.
+fn Lab.probe_order(lab: Lab) -> Option<str> {
+    let store = lab.store
+    if !lab.folds(store) { return .Some("fold") }
+    let n = store.len()
+    if n >= 2 {
+        let (a, b) = (store[n - 2], store[n - 1])
+        // Two records of one step, or of two batches, keep their order. Two steps of one batch may come in either order.
+        // The records of a nested call keep theirs, and come in any order with a step's. So do the cancelling record and
+        // an outcome.
+        let ordered = if a.tag == .Cancelling || b.tag == .Cancelling {
+            false
+        } else if a.kind == .Nested || b.kind == .Nested {
+            a.kind == b.kind && a.input == b.input
+        } else {
+            a.step == b.step || a.step - a.offset.to_u32() != b.step - b.offset.to_u32()
+        }
+        if ordered && a != b {
+            let bad = store[..n - 2].to_vec()
+            bad.push(b)
+            bad.push(a)
+            if !lab.corrupt(bad) { return .Some("fold swapped") }
+        }
+    }
+    if n >= 1 {
+        let bad = store.clone()
+        bad.push(store[n - 1])
+        if !lab.corrupt(bad) { return .Some("fold repeated") }
+    }
+    .None
+}
+
+/// The stored log without its first record, without an intent whose outcome it keeps, and without a whole step.
+fn Lab.probe_lost(lab: Lab) -> Option<str> {
+    let n = lab.store.len()
+    if n >= 2 && !lab.corrupt(lab.store[1..]) { return .Some("fold dropped") }
+    for i in 0..n {
+        let r = lab.store[i]
+        // J3: the outcome of a step and of a nested call follows its intent. A cancelling record is no outcome, though it
+        // may name the same step.
+        let kept = lab.store[i + 1..].any(|o| {
+            o.tag != .Cancelling && if r.kind == .Nested { o.kind == .Nested && o.input == r.input } else { o.kind != .Nested && o.step == r.step }
+        })
+        if r.tag != .Intent || !kept { continue }
+        let bad = lab.store[..i].to_vec()
+        for later in lab.store[i + 1..] { bad.push(later) }
+        if !lab.corrupt(bad) { return .Some("fold without intent") }
+    }
+    // J2: the steps of a log follow each other, so none is missing before a later one.
+    for k in 0..STEPS {
+        if !lab.store.any(|r| r.kind != .Nested && r.tag == .Intent && r.step > k) { continue }
+        let bad: Vec<core.journal.Record> = []
+        for r in lab.store { if r.step != k || r.kind == .Nested || r.tag == .Cancelling { bad.push(r) } }
+        if !lab.corrupt(bad) { return .Some("fold without a step") }
+    }
+    .None
+}
+
+/// The stored log with a record that comes too late or too early.
+fn Lab.probe_late(lab: Lab) -> Option<str> {
+    let n = lab.store.len()
+    if n == 0 { return .None }
+    let bad = lab.store.clone()
+    if lab.store[n - 1].tag == .Finished {
+        bad.push(core.journal.Record { step: lab.store[n - 1].step, tag: .Result, kind: .Safe, input: 1, offset: 0 })
+        return if lab.corrupt(bad) { .None } else { .Some("fold after finished") }
+    }
+    // J9: a step of the next batch while a step of this one has no outcome. A nested call without one holds back no batch.
+    let top: u32 = 0
+    for r in lab.store { top = std.num.max(top, r.step) }
+    let open = lab.store.any(|r| {
+        r.tag == .Intent && r.kind != .Nested && !lab.store.any(|o| o.kind != .Nested && o.step == r.step && o.tag is .Result | .Interrupted)
+    })
+    if !open || top + 1 >= STEPS { return .None }
+    bad.push(core.journal.Record { step: top + 1, tag: .Intent, kind: KINDS[top.to_u64() + 1], input: 1, offset: 0 })
+    if lab.corrupt(bad) { .None } else { .Some("fold next batch") }
+}
+
+/// J6: a step that the log holds begins only with its own kind and input. A model call without a reply goes out again
+/// with any input.
+fn Lab.probe_begin(lab: Lab) -> Option<str> {
+    let k = lab.s.step
+    if !lab.alive || k >= STEPS || !lab.s.may_begin(JOINS[k.to_u64()]) { return .None }
+    let (kind, joins) = (KINDS[k.to_u64()], JOINS[k.to_u64()])
+    let intent = lab.s.log.any(|r| r.step == k && r.kind != .Nested && r.tag == .Intent)
+    let outcome = lab.s.log.any(|r| r.step == k && r.kind != .Nested && r.tag is .Result | .Interrupted)
+    if !intent && !outcome { return .None }
+    let others: [core.journal.Kind; 3] = [.Model, .External, .Safe]
+    for other in others {
+        if other == kind { continue }
+        let s = lab.s.clone()
+        if core.journal.step(mut s, .Begin { kind: other, input: lab.input[k.to_u64()], joins }) != .Refuse { return .Some("begin kind") }
+    }
+    let s = lab.s.clone()
+    let plan = core.journal.step(mut s, .Begin { kind, input: 3, joins })
+    let right = if kind == .Model && !outcome {
+        (plan is .Run(_) | .None || plan == .Cancel && lab.s.cancelling) && s.made == lab.s.made
+    } else {
+        plan == .Refuse && s.phase == .Refused
+    }
+    if right { .None } else { .Some("begin input") }
+}
+
+/// J11, J13: where a model call may act, a copy of the core yields exactly when a `Yield` edge leaves the model's state.
+fn Lab.probe_yield(lab: Lab, g: graph.Graph, n: u32) -> Option<str> {
+    if !lab.alive || g.number(n, b"yields") >= lab.config.yields { return .None }
+    if lab.s.phase != .Running || lab.s.stage != .Steps { return .None }
+    let .Some(k) = lab.model_call() else { return .None }
+    let model = g.edges_of(n).any(|e| g.label(e) == b"Yield")
+    let s = lab.s.clone()
+    let plan = core.journal.step(mut s, .Yield { step: k, quiet: !(lab.cell && lab.nests_open(g, n)) })
+    if (plan == .Yielded) == model { .None } else { .Some("yield") }
+}

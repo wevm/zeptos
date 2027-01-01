@@ -1,0 +1,6 @@
+/// The labs of specs/009-follow: a device's core along TLC's graphs, and its cases for the Lean model.
+Package {
+    name: "follow_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "lean" }]
+}
