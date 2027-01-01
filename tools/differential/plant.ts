@@ -1,6 +1,7 @@
 /**
  * Plants each recorded bug of a module in a copy of the tree, builds its Wasm module, and requires
- * the differential calls to find it: `node tools/differential/plant.ts MODULE ZIG.wasm [NAME]`.
+ * the differential calls to find it: `node tools/differential/plant.ts MODULE ZIG.wasm [NAME | I/N]`. `I/N`
+ * plants every Nth bug from the Ith.
  *
  * `tools/differential/MODULE.plants.json` lists the bugs. `find` must match once in `file`.
  * @module
@@ -14,8 +15,9 @@ import * as Path from 'node:path'
 type Plant = { file: string; find: string; name: string; replace: string }
 
 const [name, zig, only] = process.argv.slice(2)
-if (!name || !zig) throw new Error('usage: plant.ts MODULE ZIG.wasm [NAME]')
+if (!name || !zig) throw new Error('usage: plant.ts MODULE ZIG.wasm [NAME | I/N]')
 
+const shard = /^(\d+)\/(\d+)$/.exec(only ?? '')
 const root = Path.resolve(import.meta.dirname, '../..')
 const plants = JSON.parse(
   Fs.readFileSync(Path.join(import.meta.dirname, `${name}.plants.json`), 'utf8'),
@@ -23,11 +25,11 @@ const plants = JSON.parse(
 const work = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'zeptos-plant-'))
 let missed = 0
 try {
-  for (const plant of plants) {
-    if (only && plant.name !== only) continue
+  for (const [at, plant] of plants.entries()) {
+    if (shard ? at % Number(shard[2]) !== Number(shard[1]) : only && plant.name !== only) continue
 
     const tree = Path.join(work, plant.name)
-    for (const part of ['blood', 'tools/differential/probes', 'tools/wasm', 'workspace.blood', 'package.lock'])
+    for (const part of ['src', 'tools/differential/probes', 'tools/wasm', 'workspace.blood', 'package.lock'])
       Fs.cpSync(Path.join(root, part), Path.join(tree, part), { recursive: true })
     const file = Path.join(tree, plant.file)
     const parts = Fs.readFileSync(file, 'utf8').split(plant.find)

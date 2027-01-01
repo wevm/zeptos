@@ -456,7 +456,7 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
         else if (kind === 'move') command({ type: kind, request_id: pickId(), ...(r.chance(2) ? { before: pickId() } : {}) })
         else if (kind === 'compact') {
           // A cancel before the next poll leaves Zig's compaction running without a turn. A safe build then stops at an
-          // assertion (`syncForeign` in src/engine.zig), so this host polls first. blood/engine/engine_tests.blood holds
+          // assertion (`syncForeign` in src/engine.zig at 1ae7751b), so this host polls first. src/engine/engine_tests.blood holds
           // what the port does there.
           compacting = command({ type: kind, request_id: `c${turn}` }, true) === 0
         }

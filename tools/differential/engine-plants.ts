@@ -1,6 +1,6 @@
 /**
- * Plants each bug of `engine.plants.json` in the Blood engine and requires the check that catches it in
- * src/engine.zig: `node tools/differential/engine-plants.ts [ID,...]`.
+ * Plants each bug of `engine.plants.json` in the engine and requires the check that caught it in the Zig
+ * engine: `node tools/differential/engine-plants.ts [ID,...]`.
  *
  * One build holds every bug. In a copy of the tree, the function that a bug changes gets a second form with the
  * bug, and the first line of the function picks the form by a number in the engine's limits. The C half takes
@@ -8,8 +8,9 @@
  * run without a number is the control, which must pass first. The checks run through the Zig host, linked with
  * the library of the copy.
  *
- * Once `zig build wasm` has built src/engine.zig, the run also makes the checks named `differential`: sessions of
- * `engine.ts` against a module that holds the bugs.
+ * With the module of the Zig engine in `ZEPTOS_ORACLE` (tools/reference.sh), the run also makes the checks named
+ * `differential`: sessions of `engine.ts` against a module that holds the bugs. `--shard=I/N` plants every Nth bug
+ * from the Ith.
  *
  * `--all` runs every scenario for a bug that its own check misses, and names the first that fails. `--keep`
  * uses the programs of the last run, and `--tree` only writes the copy. `ZEPTOS_TREE` names another tree to
@@ -107,14 +108,14 @@ function functions(file: string, source: string): readonly Function[] {
 function plantAll() {
   Fs.rmSync(tree, { force: true, recursive: true })
   const from = process.env.ZEPTOS_TREE ?? root
-  for (const part of ['blood', 'package.lock', 'workspace.blood'])
+  for (const part of ['src', 'package.lock', 'workspace.blood'])
     Fs.cpSync(Path.join(from, part), Path.join(tree, part), { dereference: true, recursive: true })
   Fs.cpSync(Path.join(root, 'tools'), Path.join(tree, 'tools'), { recursive: true })
 
-  const names = Fs.readdirSync(Path.join(tree, 'blood/engine')).filter((name) => name.endsWith('.blood'))
+  const names = Fs.readdirSync(Path.join(tree, 'src/engine')).filter((name) => name.endsWith('.blood'))
   const sources = new Map(
     names.map((name) => {
-      const file = `blood/engine/${name}`
+      const file = `src/engine/${name}`
       return [file, Fs.readFileSync(Path.join(tree, file), 'utf8')] as const
     }),
   )
@@ -166,11 +167,11 @@ function plantAll() {
     Fs.writeFileSync(Path.join(tree, file), [text, ...(added.get(file) ?? [])].join('\n'))
   }
 
-  edit('blood/engine/state.blood', 'pub struct Limits {\n', 'pub struct Limits {\n    pub plant: u32 = 0\n')
-  edit('blood/capi/engine.blood', ' queue, model_calls }', ' queue: queue & 65_535, model_calls, plant: queue >> 16 }')
-  edit('blood/capi/engine.c', ' l->queue,', ' l->queue | planted() << 16,')
+  edit('src/engine/state.blood', 'pub struct Limits {\n', 'pub struct Limits {\n    pub plant: u32 = 0\n')
+  edit('src/capi/engine.blood', ' queue, model_calls }', ' queue: queue & 65_535, model_calls, plant: queue >> 16 }')
+  edit('src/capi/engine.c', ' l->queue,', ' l->queue | planted() << 16,')
   edit(
-    'blood/capi/engine.c',
+    'src/capi/engine.c',
     '// Opens an engine.',
     `#if defined(__wasm__)
 static uint32_t plant;
@@ -208,7 +209,7 @@ function build(command: string, args: readonly string[], cwd: string): string {
 }
 
 /** Where the differential finds its two modules. */
-const oracle = Path.join(root, 'zig-out/bin/zeptos.wasm')
+const oracle = Path.resolve(process.env.ZEPTOS_ORACLE ?? 'no oracle')
 const planted = Path.join(work, 'engine.wasm')
 
 /** The `-D` arguments of `name` across the checks, each once. */
@@ -306,7 +307,8 @@ function fails(check: readonly string[], number: number): string | undefined {
 const built = programs()
 /** Whether this run can make the check of a bug. */
 const runs = (plant: Plant) => plant.check[0] !== 'differential' || Fs.existsSync(oracle)
-const wanted = plants.filter((plant) => !only || only.includes(plant.id))
+const [part, parts] = (flags.find((flag) => flag.startsWith('--shard='))?.slice(8) ?? '0/1').split('/').map(Number)
+const wanted = plants.filter((plant, at) => (!only || only.includes(plant.id)) && at % parts! === part)
 
 const every = ['scenarios', '-Dscenario=']
 const checks = new Map(
@@ -326,7 +328,7 @@ console.log(`the engine without a bug passes ${checks.size} checks`)
 
 for (const plant of wanted) {
   if (!runs(plant)) {
-    console.log(`skipped ${plant.id}, which needs zig-out/bin/zeptos.wasm`)
+    console.log(`skipped ${plant.id}, which needs ZEPTOS_ORACLE`)
     continue
   }
   // A check that fails without a bug shows nothing.
