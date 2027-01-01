@@ -205,6 +205,9 @@ const ToolSpec = struct {
     results: []const []const u8 = &.{},
     isError: bool = false,
     server: []const u8 = "",
+    /// How long each call takes.
+    delayMs: u32 = 0,
+    waits: bool = false,
 };
 
 const Step = struct {
@@ -595,6 +598,7 @@ fn allowAll(_: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
 }
 
 const Tools = struct {
+    io: std.Io,
     probe: ?*sweep.Probe,
     specs: []const ToolSpec,
     /// The calls each spec answered.
@@ -608,6 +612,7 @@ const Tools = struct {
         for (self.specs, self.calls) |spec, *n| if (std.mem.eql(u8, spec.name, c.name)) {
             defer n.* += 1;
             if (self.probe) |p| try p.ran(c.name, c.input);
+            if (spec.delayMs > 0) try self.io.sleep(.fromMilliseconds(spec.delayMs), .awake);
             if (spec.results.len == 0) return .{ .text = spec.result, .is_error = spec.isError };
             return .{
                 .text = spec.results[@min(n.*, spec.results.len - 1)],
@@ -911,6 +916,7 @@ fn run(
         return error.UnknownProvider;
 
     var tools: Tools = .{
+        .io = io,
         .probe = probe,
         .specs = scenario.tools,
         .calls = try arena.alloc(u32, scenario.tools.len),
@@ -926,6 +932,7 @@ fn run(
             spec.effect,
         ) orelse return error.UnknownEffect,
         .server = spec.server,
+        .waits = spec.waits,
     };
     var plugins: std.ArrayList(zeptos.Plugin) = .empty;
     // A hand serves the workspace itself, so the root's files reach it through the hand.

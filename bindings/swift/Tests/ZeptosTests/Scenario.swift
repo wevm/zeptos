@@ -385,6 +385,9 @@ enum Scenario {
               }
               let n = counts.calls[call.name] ?? 0
               counts.calls[call.name] = n + 1
+              if let ms = spec["delayMs"]?.number {
+                try await Task.sleep(for: .milliseconds(ms))
+              }
               let result: String = {
                 if let results = spec["results"]?.array {
                   return results[min(n, results.count - 1)].string ?? ""
@@ -399,7 +402,7 @@ enum Scenario {
                 description: spec["description"]?.string ?? "",
                 effect: spec["effect"]?.string ?? "external",
                 inputSchema: spec["inputSchema"] ?? .object([]), name: spec["name"]?.string ?? "",
-                server: spec["server"]?.string)
+                server: spec["server"]?.string, waits: spec["waits"]?.bool ?? false)
             },
             servers: scenario["servers"]?.array.map { list in
               list.map {

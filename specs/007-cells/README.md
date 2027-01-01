@@ -84,6 +84,10 @@ in a tight loop then costs fewer model calls.
 A script can also yield by itself through `yield_control()`. A steer from the user yields every observed
 cell at once, so the next model call can carry it. A notice from a background command does not.
 
+While a cell awaits a [tool that waits](../002-tools/README.md#slots-and-deadlines), its yield timer starts
+again each time it ends, and the observation goes on. The model then receives the tool's result from
+the first call, and never polls for it.
+
 ### Operations and nested calls
 
 The host runs a cell in **operations**. An operation starts the script or delivers one answer, and it

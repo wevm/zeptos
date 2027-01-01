@@ -41,6 +41,8 @@ pub fn main(init: std.process.Init) !void {
                 // `external`, the default, asks for a permit in ask mode. `none` never does.
                 .effect = .external,
                 .run = .{ .call = run },
+                // The call runs beside the session, which still reads a cancel, until `run` ends.
+                .waits = true,
             }),
         },
         // No default workspace, so the harness offers none of its own tools.

@@ -263,6 +263,12 @@ export type Tool = {
    * its JSON text, which the harness frames as Claude Code or Codex CLI frames it.
    */
   server?: string | undefined
+  /**
+   * Whether a call lasts until its work ends, however long that takes, as a clone does. A Code Mode
+   * script that awaits the call does not yield, so the model never polls for it. The call's `signal`
+   * aborts on a cancel. @default false
+   */
+  waits?: boolean | undefined
 }
 
 /** The host calls a plugin can answer for the agent. */

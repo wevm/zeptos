@@ -268,6 +268,9 @@ pub const Loop = struct {
     /// Each host tool's MCP server, or empty, at the index of its name in `host_names`. A cell
     /// gets an MCP tool's answer as its `CallToolResult` (`mcp_result`).
     host_servers: []const []const u8 = &.{},
+    /// Whether each host tool lasts until its work ends, at the index of its name in `host_names`.
+    /// An observer holds while its cell runs such a call, so the model never polls for it.
+    host_waits: []const bool = &.{},
     /// Frames an MCP tool's answer (`mcp_result.frame`). The engine sets it only in a build that
     /// serves MCP tools, so a build without them links no framing code.
     frame: ?*const fn (
@@ -1127,11 +1130,27 @@ pub const Loop = struct {
         return null;
     }
 
+    /// Whether `cell` runs a nested call of a host tool that waits.
+    fn awaits(self: *const Loop, cell: *const Cell) bool {
+        for (cell.nested.items) |nested| {
+            if (nested.timer) continue;
+            for (self.host_names[0..self.host_waits.len], self.host_waits) |name, waits|
+                if (waits and std.mem.eql(u8, name, nested.name)) return true;
+        }
+        return false;
+    }
+
     /// The observer's timer fired at `now`: with nothing reported and quiet time left the
     /// observer holds for the rest of it, and otherwise it takes the running status.
     fn onFired(self: *Loop, slot: u8, now: u64) Error!void {
         const cell = &self.data[slot];
         cell.now = @max(cell.now, now);
+        // The core's timer still runs, so a steer or the script's end finds the observer as before.
+        // A yield time of 0 would fire at once again.
+        if (self.awaits(cell)) {
+            cell.timer = self.sendTimer(@max(cell.yield_ms, wait_yield_ms));
+            return;
+        }
         const quiet = cell.quiet_ms > cell.yield_ms and !cell.obs.reported();
         const plan = cells.step(&self.state, .{ .fired = .{ .slot = slot, .quiet = quiet } });
         if (plan.timer == .quiet) {
