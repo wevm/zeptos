@@ -3,13 +3,15 @@
 #
 #   library TARGET[+FAMILY...] OUT   the C library for a target of tools/library.sh, with every protocol family
 #                                    or the named ones
+#   swept TARGET OUT                 the C library whose allocations a test fails (ZEPTOS_ALLOCATOR of
+#                                    tools/library.sh)
 #   wasm MODULE OUT                  a module of tools/wasm/build.sh
 #
 # The results stay in blood-out/KEY, where KEY is a hash of the sources, the scripts and the compiler. So a
 # changed source never finds an older result, and the newest KEY alone stays on disk. Two calls for one result
 # build it once. ZEPTOS_BUILT_KEY names the KEY of results that another machine built, as CI's jobs share them.
 set -eu
-[ $# -eq 3 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 3 ] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 kind=$1 name=$2
 case $3 in /*) out=$3 ;; *) out=$PWD/$3 ;; esac
@@ -40,6 +42,7 @@ fi
 [ ! -f "$file" ] || exit 0
 case $kind in
 library) ZEPTOS_FAMILIES=$(echo "${name#"${name%%+*}"}" | tr '+' ' ') tools/library.sh "${name%%+*}" "$file.partial" ;;
+swept) ZEPTOS_ALLOCATOR=zeptos_test tools/library.sh "$name" "$file.partial" ;;
 wasm) tools/wasm/build.sh "$name" "$file.partial" ;;
 *) echo "built: no kind $kind" >&2; exit 1 ;;
 esac
