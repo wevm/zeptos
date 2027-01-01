@@ -1,0 +1,55 @@
+// The labs of the proof packets.
+//
+//   labs PACKET GRAPH ARGS...    walks a core along the state graph that TLC wrote
+//   labs model NAME LEAN FILE    compares a core with the executable model of its Lean proof
+//
+// Both print a summary. They print the first mismatch and exit 1 when the core leaves its model, and exit 2 when they
+// cannot run.
+namespace labs
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
+    match try run(args) {
+        .Ok(.Ok(summary)) => {
+            std.sys.Stdio.eprintln(summary)
+            0
+        },
+        .Ok(.Err(mismatch)) => {
+            std.sys.Stdio.eprintln(mismatch)
+            1
+        },
+        .Err(fault) => {
+            std.sys.Stdio.eprintln("labs: $fault")
+            2
+        },
+    }
+}
+
+fn run(args: [str]) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if args.len() == 4 && args[0] == "model" {
+        let .Some(lines) = cases(args[1]) else { return .Err("no Lean comparison ${args[1]}") }
+        return lean.compare(args[2], args[3], lines)?
+    }
+    if args.len() < 2 { return .Err("usage: labs PACKET GRAPH ARGS... | labs model NAME LEAN FILE") }
+    let text = std.sys.Fs.read(args[1])?
+    match try graph.parse(text) {
+        .Ok(g) => walk(args[0], g, args[2..]),
+        .Err(why) => .Err("${args[1]} is no graph: $why"),
+    }
+}
+
+fn walk(packet: str, g: graph.Graph, args: [str]) -> Result<str, str> {
+    match packet {
+        "turn" => turn_lab.walk(g, args),
+        _ => .Err("no lab $packet"),
+    }
+}
+
+/// The cases of a Lean comparison.
+fn cases(name: str) -> Option<lean.Lines> {
+    match name {
+        "turn" => .Some(turn_lab.cases()),
+        _ => .None,
+    }
+}

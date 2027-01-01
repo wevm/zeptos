@@ -17,7 +17,7 @@ place that asks these questions, in one order, before it reports an end.
 
 ### Phases
 
-The [core](../../src/core/turn.zig) holds a phase, the count $p$ of tool calls without a result and
+The [core](../../src/core/turn/turn.blood) holds a phase, the count $p$ of tool calls without a result and
 the count $s$ of model calls sent. The engine reports an event and receives a plan. The plan may send
 a model call, run tools, hold, ask the Stop hooks or report the end.
 
@@ -181,12 +181,13 @@ report and a cancel or yield.
 `answer_moves` shows that every active phase has an answer that the core accepts. A turn whose world
 keeps answering therefore ends.
 
-The proof speaks about a Lean copy of `step`. The [differential lab](../../tests/labs/turn_model_lab.zig)
+The proof speaks about a Lean copy of `step`. The [differential lab](../../tests/labs/turn/model.blood)
 gives 10,913 event sequences to the copy and to the core, and requires equal plans and states. Twelve
 planted faults in the copy each break a proof.
 
-Twelve planted faults in the model each violate their law. The [lab](../../tests/labs/turn_lab.zig)
-walks the core along every edge of the `turn` graph and compares nine fields after each step.
+Twelve planted faults in the model each violate their law. The [lab](../../tests/labs/turn/walk.blood)
+walks the core along every edge of the `turn` graph and compares nine fields after each step. It also
+gives [every event to every state](../../tests/labs/turn/laws.blood) that it reaches.
 
 Eleven planted faults in the core fail the lab. All of them also fail the differential lab, and ten
 fail the scenario or simulation that the law names. No host reaches the eleventh, a finished turn
@@ -214,7 +215,7 @@ zig build traces -Dpackets=turn -Dtla2tools="$TLA2TOOLS_JAR"
 
 ## References
 
-- [Core](../../src/core/turn.zig): `State`, `Event`, `Plan`, `step`
+- [Core](../../src/core/turn/turn.blood): `State`, `Event`, `Plan`, `step`
 - [Tool calls](../002-tools/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 

@@ -1,0 +1,5 @@
+/// The comparison of a core with the executable model of its Lean proof.
+Package {
+    name: "lean"
+    deps: []
+}

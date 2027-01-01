@@ -1,0 +1,68 @@
+// Compares a core with the executable model of its Lean proof. A lab writes one line of events for each case and
+// one line of the core's answers, and `compare` requires the model to print the same lines. The proof then speaks
+// about the function that the lab ran.
+namespace lean
+
+/// The cases of a lab, and what the core answers. Each case is one line of both.
+pub struct Lines {
+    pub cases: Vec<u8> = []
+    pub answers: Vec<u8> = []
+}
+
+pub fn Lines.end_case(mut l: Lines) {
+    l.cases.push('\n')
+    l.answers.push('\n')
+}
+
+/// Where the proofs of a file start. They take most of Lean's time and the `proofs` step checks them, so the model
+/// runs without them.
+const PROOFS: [u8] = b"\n/-! # Proofs"
+
+/// Runs the model in `file` on the cases. Returns the summary, or the first case whose answers differ.
+pub fn compare(lean: str, file: str, lines: Lines) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    assert !lines.cases.is_empty()
+    assert lines.cases[lines.cases.len() - 1] == '\n'
+    // Planted bugs run side by side, so each process names its own files.
+    let base = "/tmp/zeptos-lean-${std.sys.Process.pid()}"
+    let source = std.sys.Fs.read(file)?
+    source.truncate(std.bytes.find(source, 0, source.len(), PROOFS))
+    std.sys.Fs.write("$base.lean", source)?
+    std.sys.Fs.write("$base.txt", lines.cases)?
+    let model = std.sys.command(lean)
+    for arg in ["--run", "$base.lean", "$base.txt"] { std.sys.arg(mut model, arg) }
+    let out = try std.sys.Process.run_status(model)
+    std.sys.Fs.remove("$base.lean")?
+    std.sys.Fs.remove("$base.txt")?
+    match out {
+        .Ok(ran) => if ran.status is .Code(0) { lines.differ(ran.stdout) } else { .Err("lean failed: ${ran.stdout}${ran.stderr}") },
+        .Err(why) => fail why,
+    }
+}
+
+fn Lines.differ(l: Lines, model: [u8]) -> Result<str, str> {
+    let count: u32 = 0
+    let (case, answer, reply): (u64, u64, u64) = (0, 0, 0)
+    while case < l.cases.len() {
+        let events = line_at(l.cases, mut case)
+        let core = line_at(l.answers, mut answer)
+        let expected = line_at(model, mut reply)
+        if core != expected {
+            return .Err("MISMATCH on ${text(events)}\n  core:  ${text(core)}\n  model: ${text(expected)}")
+        }
+        count += 1
+    }
+    if reply < model.len() { return .Err("the model answers more than the $count cases") }
+    assert answer == l.answers.len()
+    .Ok("differential: $count cases, the core equals the Lean model")
+}
+
+/// The line at `at`, which moves past it.
+fn line_at(lines: [u8], mut at: u64) -> [u8] from { lines } {
+    if at >= lines.len() { return lines[lines.len()..] }
+    let start = at
+    let end = std.bytes.find_byte(lines, at, lines.len(), '\n')
+    at = end + 1
+    lines[start..end]
+}
+
+fn text(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }

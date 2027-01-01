@@ -1,0 +1,65 @@
+// The walk of a core along a graph: each edge after the shortest path to its source, then seeded random walks.
+namespace graph
+
+/// Where a core left the model: after `at` steps of a path, in `field`. `core` shows the core's own state.
+pub struct Mismatch {
+    pub at: u64
+    pub field: str
+    pub core: str = ""
+}
+
+/// The steps of a random walk.
+const STEPS: u32 = 60
+
+/// Replays each edge and then `walks` random walks. `replay` takes the edges of a path, starts a new core, steps it
+/// along them and compares it with the model after each. Returns the summary, or the first path that differs.
+pub fn Graph.conform(g: Graph, walks: u32, replay: [u32] -> Option<Mismatch> from { replay }) -> Result<str, str> {
+    assert walks > 0
+    for e in 0..g.edges.len() {
+        // TLC writes only the states that it reached.
+        let .Some(path) = g.path_to(g.edges[e].from) else { return .Err("no path leads to the source of edge $e") }
+        path.push(e.to_u32())
+        if replay(path) is .Some(wrong) { return .Err(g.report(path, wrong)) }
+    }
+    // An edge that few walks took is likelier than the others that leave the same state.
+    let rng = std.rand.seeded(20261117)
+    let taken: Vec<u32> = Vec.filled(g.edges.len(), 0)
+    for _ in 0..walks {
+        let path = g.wander(mut rng, mut taken)
+        if replay(path) is .Some(wrong) { return .Err(g.report(path, wrong)) }
+    }
+    .Ok("conformance: ${g.states} states, ${g.edges.len()} edges walked, $walks random walks of up to $STEPS steps")
+}
+
+fn Graph.wander(g: Graph, mut rng: std.rand.Rng, mut taken: Vec<u32>) -> Vec<u32> {
+    let path: Vec<u32> = []
+    let at = g.initials[rng.below(g.initials.len())]
+    for _ in 0..STEPS {
+        let edges = g.edges_of(at)
+        if edges.is_empty() { break }
+        let total: f64 = 0.0
+        for e in edges { total += weight(taken[e.to_u64()]) }
+        let pick = rng.unit() * total
+        let chosen = edges[edges.len() - 1]
+        for e in edges {
+            pick -= weight(taken[e.to_u64()])
+            if pick <= 0.0 {
+                chosen = e
+                break
+            }
+        }
+        taken[chosen.to_u64()] += 1
+        path.push(chosen)
+        at = g.edges[chosen.to_u64()].to
+    }
+    path
+}
+
+fn weight(taken: u32) -> f64 { 1.0 / (taken + 1).to_f64() }
+
+fn Graph.report(g: Graph, path: [u32], wrong: Mismatch) -> str {
+    let out = "MISMATCH on ${wrong.field} after ${wrong.at} steps:"
+    for e in path[..wrong.at] { out.push(" ${std.text.from_utf8_lossy(g.label(e))}") }
+    out.push("\n  core: ${wrong.core}")
+    out
+}
