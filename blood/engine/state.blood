@@ -463,6 +463,8 @@ pub struct Engine {
     interrupted: bool = false
     /// Whether the next prompt says that the running turn was cancelled, once it is.
     cancel_note: bool = true
+    /// What a trace build recorded. Any other build holds nothing here.
+    trace: Trace = Trace {}
 }
 
 /// Opens a session, which a host then gives its `settings`. The queue takes 1 to 64 requests, and a turn at least one

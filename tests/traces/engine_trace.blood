@@ -1,0 +1,10 @@
+// The records of a traced engine behind `zeptos_trace` (engine_trace.c).
+namespace capi
+
+@export("zeptos_blood_engine_trace")
+pub fn engine_trace(raw: u64, reply: u64) -> u32 needs { Shim } {
+    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return 0 }
+    let records = e.take_trace()
+    std.hot.box_restore(move lease, move e)
+    Shim.give(reply, records)
+}
