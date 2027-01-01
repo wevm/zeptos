@@ -21,6 +21,7 @@ const port = Module.load(Fs.readFileSync(blood), suite)
 const random = Random.create(Number(seed))
 
 const results = new Map<string, Set<string>>()
+const words = new Map<string, number>()
 let made = 0
 for (const call of suite.calls(random)) {
   if (made === Number(count)) break
@@ -37,7 +38,14 @@ for (const call of suite.calls(random)) {
 
   const seen = results.get(call.name) ?? new Set()
   results.set(call.name, seen.add(wanted))
+
+  if (suite.words)
+    for (const [word] of wanted.matchAll(suite.words)) {
+      const key = `${call.name} ${word}`
+      words.set(key, (words.get(key) ?? 0) + 1)
+    }
 }
 
 console.log(`${made} equal calls, seed ${seed}`)
 for (const [call, seen] of [...results].sort()) console.log(`  ${call}: ${seen.size} different results`)
+for (const [word, count] of [...words].sort()) console.log(`  ${word}: ${count}`)

@@ -1,0 +1,28 @@
+/**
+ * Scripts for the pure cores behind `probe_*` (blood/capi/probe_cores.c). A script for a core with a
+ * state holds its settings and a random walk of events, where the likely events come often enough to
+ * reach the rare states. `words` counts the plans and failures that the walks reached.
+ * @module
+ */
+import * as Turn from './internal/cores/Turn.ts'
+
+import type * as Module from './internal/Module.ts'
+import type * as Random from './internal/Random.ts'
+
+export const fields = []
+export const prefix = 'probe'
+export const words = /\b(?:Plan|Refusal|Answer|Timer|Kind|Reason)\.[A-Za-z]+/g
+
+const scripts = {
+  turn: Turn.script,
+}
+
+export function* calls(random: Random.Random): Iterable<Module.Call> {
+  const only = process.env['ZEPTOS_CORE']
+  const names = (Object.keys(scripts) as (keyof typeof scripts)[]).filter((name) => !only || name === only)
+
+  while (true) {
+    const name = random.pick(names)
+    yield { name, returns: 'result', values: [scripts[name](random)] }
+  }
+}

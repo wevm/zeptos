@@ -26,6 +26,8 @@ export type Suite = {
   fields: readonly string[]
   /** The prefix of the module's exports, such as `zm`. */
   prefix: string
+  /** The words of a result to count, such as the names of plans. */
+  words?: RegExp | undefined
 }
 
 type Exports = Record<string, (...values: (bigint | number)[]) => number | bigint | undefined> & {
