@@ -1,0 +1,185 @@
+// A device's side of a shared session and the store server's rules behind `zr_*` (remote.c). A device lives
+// in a box of `std.hot` between calls, and each call takes it out and puts it back. A handle that names no
+// device reads as 0.
+namespace capi
+
+const DEVICE: std.hot.BoxKey<remote.Device> = std.hot.box_key<remote.Device>()
+
+/// What `f` answers about the device behind `raw`.
+@inline(never)
+fn with_device(raw: u64, f: (mut remote.Device) -> u64) -> u64 {
+    let .Claimed((lease, d)) = move std.hot.try_box_lease<remote.Device>(raw, DEVICE) else { return 0 }
+    let answer = f(mut d)
+    std.hot.box_restore(move lease, move d)
+    answer
+}
+
+/// Does `f` to the device behind `raw`.
+fn act(raw: u64, f: (mut remote.Device) -> ()) -> u64 {
+    with_device(raw) { mut d =>
+        f(mut d)
+        1
+    }
+}
+
+/// Fills the result behind `reply` with what `f` answers about the device behind `raw`.
+@inline(never)
+fn reply_device(reply: u64, raw: u64, f: (mut remote.Device) -> Reply) -> u32 needs { Shim } {
+    let .Claimed((lease, d)) = move std.hot.try_box_lease<remote.Device>(raw, DEVICE) else { return 0 }
+    let answer = f(mut d)
+    std.hot.box_restore(move lease, move d)
+    answer.fill(reply)
+}
+
+@inline(never)
+fn planned(move plan: remote.Plan) -> Reply {
+    match move plan {
+        .None => Reply {},
+        .Send { id, row } => Reply { kind: 1, id, text: row },
+        .Admit { id, command } => Reply { kind: 2, id, text: command },
+        .Wake => Reply { kind: 3 },
+        .Drop { id, row } => Reply { kind: 4, id, text: row },
+        .Refuse { id, row } => Reply { kind: 5, id, text: row },
+        .Copy(skip) => Reply { kind: 6, value: skip },
+        .Read(at) => Reply { kind: 7, value: at },
+        .Mark { id, row } => Reply { kind: 8, id, text: row },
+        .Upload { id, rows, sha256 } => Reply { kind: 9, id, value: rows, text: sha256 },
+    }
+}
+
+@export("zeptos_blood_remote_open")
+pub fn remote_open(me: [u8], pending: u32, inbox: u32) -> u64 {
+    if pending == 0 || pending > core.follow.MAX_PENDING { return 0 }
+    std.hot.try_box_new_shared_with_key<remote.Device>(remote.Device.new(me, pending, inbox), DEVICE).ok() ?? 0
+}
+
+@export("zeptos_blood_remote_close")
+pub fn remote_close(device: u64) { if move std.hot.try_box_lease<remote.Device>(device, DEVICE) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
+
+@export("zeptos_blood_remote_add")
+pub fn remote_add(reply: u64, device: u64, command: [u8], ready: u32) -> u32 needs { Shim } {
+    reply_device(reply, device) { d =>
+        match d.add(command, ready == 1) {
+            .Row(row) => Reply { text: row },
+            .Full => Reply { kind: 1 },
+            .TooLarge => Reply { kind: 2 },
+            .Kept => Reply { kind: 3 },
+        }
+    }
+}
+
+@export("zeptos_blood_remote_withdraw")
+pub fn remote_withdraw(reply: u64, device: u64, request: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { d => planned(d.withdraw(request)) } }
+
+@export("zeptos_blood_remote_pending_base")
+pub fn remote_pending_base(row: [u8]) -> u64 { bit(remote.is_pending_base(row)) }
+
+@export("zeptos_blood_remote_pending_begin")
+pub fn remote_pending_begin(device: u64, position: u32) -> u64 { act(device) { mut d => d.begin(position) } }
+
+@export("zeptos_blood_remote_start")
+pub fn remote_start(device: u64) -> u64 { act(device) { mut d => d.start() } }
+
+@export("zeptos_blood_remote_pending_length")
+pub fn remote_pending_length(device: u64) -> u64 { with_device(device) { d => d.length.to_u64() } }
+
+@export("zeptos_blood_remote_pending")
+pub fn remote_pending(device: u64, row: [u8]) -> u64 { act(device) { mut d => d.pending(row) } }
+
+@export("zeptos_blood_remote_inbox_begin")
+pub fn remote_inbox_begin(device: u64, position: u32) -> u64 { act(device) { mut d => d.log.begin(position) } }
+
+@export("zeptos_blood_remote_inbox_length")
+pub fn remote_inbox_length(device: u64) -> u64 { with_device(device) { d => d.log.length.to_u64() } }
+
+@export("zeptos_blood_remote_inbox")
+pub fn remote_inbox(device: u64, row: [u8]) -> u64 { act(device) { mut d => d.ingest(row) } }
+
+@export("zeptos_blood_remote_unclaimed")
+pub fn remote_unclaimed(device: u64) -> u64 { with_device(device) { d => d.log.unclaimed().to_u64() } }
+
+@export("zeptos_blood_remote_holder")
+pub fn remote_holder(device: u64, now: u64) -> u64 {
+    with_device(device) { d =>
+        match d.log.holder(now) {
+            .Free => 0,
+            .Mine => 1,
+            .Other => 2,
+        }
+    }
+}
+
+@export("zeptos_blood_remote_hold")
+pub fn remote_hold(device: u64, holding: u32) -> u64 { act(device) { mut d => d.hold(holding == 1) } }
+
+@export("zeptos_blood_remote_rows")
+pub fn remote_rows(reply: u64, device: u64, from: u32, count: u32) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.rows(from, count)) } }
+
+@export("zeptos_blood_remote_copied")
+pub fn remote_copied(device: u64, length: u32) -> u64 { act(device) { mut d => d.copied(length) } }
+
+@export("zeptos_blood_remote_show")
+pub fn remote_show(reply: u64, device: u64, row: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.show(row)) } }
+
+@export("zeptos_blood_remote_direct")
+pub fn remote_direct(reply: u64, device: u64, id: u64) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.direct(id)) } }
+
+@export("zeptos_blood_remote_deny")
+pub fn remote_deny(reply: u64, device: u64, id: u64, code: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.deny(id, code)) } }
+
+@export("zeptos_blood_remote_again")
+pub fn remote_again(reply: u64, device: u64, row: [u8]) -> u32 needs { Shim } { reply_device(reply, device) { d => planned(d.again(row)) } }
+
+@export("zeptos_blood_remote_next")
+pub fn remote_next(reply: u64, device: u64, now: u64, current: u32) -> u32 needs { Shim } { reply_device(reply, device) { mut d => planned(d.next(now, current == 1)) } }
+
+@export("zeptos_blood_remote_uploaded")
+pub fn remote_uploaded(device: u64, id: u64) -> u64 { act(device) { mut d => d.uploaded(id) } }
+
+@export("zeptos_blood_remote_file")
+pub fn remote_file(reply: u64, data: [u8]) -> u32 needs { Shim } {
+    let answer = match remote.files.read(data) {
+        .Some(file) => Reply { value: file.bytes, text: file.sha256 },
+        .None => Reply { kind: 1 },
+    }
+    answer.fill(reply)
+}
+
+@export("zeptos_blood_remote_route")
+pub fn remote_route(reply: u64, method: [u8], path: [u8], query: [u8]) -> u32 needs { Shim } {
+    let found = remote.rules.route(method, path, query)
+    let kind: u32 = match found.action {
+        .NotFound => 0,
+        .Invalid => 1,
+        .Append => 2,
+        .Read => 3,
+        .Follow => 4,
+        .Send => 5,
+        .Wake => 6,
+        .Publish => 7,
+        .Subscribe => 8,
+        .Socket => 9,
+    }
+    let text = found.session.clone()
+    text.push(0)
+    text.push_bytes(found.name)
+    Reply { kind, value: found.from, id: found.limit.to_u64(), text }.fill(reply)
+}
+
+@export("zeptos_blood_remote_place")
+pub fn remote_place(reply: u64, name: [u8], scope: [u8]) -> u32 needs { Shim } { Reply { text: remote.rules.place(name, scope) }.fill(reply) }
+
+fn verdict(v: remote.rules.Verdict) -> u64 {
+    match v {
+        .Allowed => 0,
+        .Forbidden => 1,
+        .Owned => 2,
+        .Claims => 3,
+    }
+}
+
+@export("zeptos_blood_remote_may_read")
+pub fn remote_may_read(session: [u8], scope: [u8]) -> u64 { verdict(remote.rules.may_read(session, scope)) }
+
+@export("zeptos_blood_remote_may_append")
+pub fn remote_may_append(session: [u8], scope: [u8], fence: [u8]) -> u64 { verdict(remote.rules.may_append(session, scope, fence)) }

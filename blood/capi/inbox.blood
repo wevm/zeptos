@@ -1,0 +1,158 @@
+// The session inbox behind `zi_*` (inbox.c). A log lives in a box of `std.hot` between calls, and each
+// call takes it out and puts it back. A handle that names no log reads as 0.
+namespace capi
+
+const LOG: std.hot.BoxKey<inbox.Log> = std.hot.box_key<inbox.Log>()
+
+/// What `f` answers about the log behind `raw`.
+@inline(never)
+fn with_log(raw: u64, f: (mut inbox.Log) -> u64) -> u64 {
+    let .Claimed((lease, l)) = move std.hot.try_box_lease<inbox.Log>(raw, LOG) else { return 0 }
+    let answer = f(mut l)
+    std.hot.box_restore(move lease, move l)
+    answer
+}
+
+/// Fills the result behind `reply` with what `f` answers about the log behind `raw`.
+@inline(never)
+fn reply_log(reply: u64, raw: u64, f: (mut inbox.Log) -> Reply) -> u32 needs { Shim } {
+    let .Claimed((lease, l)) = move std.hot.try_box_lease<inbox.Log>(raw, LOG) else { return 0 }
+    let answer = f(mut l)
+    std.hot.box_restore(move lease, move l)
+    answer.fill(reply)
+}
+
+@export("zeptos_blood_inbox_open")
+pub fn inbox_open(me: [u8], limit: u32) -> u64 { std.hot.try_box_new_shared_with_key<inbox.Log>(inbox.Log.new(me, limit), LOG).ok() ?? 0 }
+
+@export("zeptos_blood_inbox_close")
+pub fn inbox_close(log: u64) { if move std.hot.try_box_lease<inbox.Log>(log, LOG) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
+
+@export("zeptos_blood_inbox_identify")
+pub fn inbox_identify(log: u64, host: [u8], pid: u32) -> u64 {
+    with_log(log) { mut l =>
+        l.identify(host, pid)
+        1
+    }
+}
+
+@export("zeptos_blood_inbox_begin")
+pub fn inbox_begin(log: u64, position: u32) -> u64 {
+    with_log(log) { mut l =>
+        l.begin(position)
+        1
+    }
+}
+
+@export("zeptos_blood_inbox_base")
+pub fn inbox_base(row: [u8]) -> u64 { bit(inbox.is_base(row)) }
+
+@export("zeptos_blood_inbox_length")
+pub fn inbox_length(log: u64) -> u64 { with_log(log) { l => l.length.to_u64() } }
+
+@export("zeptos_blood_inbox_ingest")
+pub fn inbox_ingest(log: u64, row: [u8]) -> u64 {
+    with_log(log) { mut l =>
+        l.ingest(row)
+        1
+    }
+}
+
+@export("zeptos_blood_inbox_holder")
+pub fn inbox_holder(log: u64, now: u64) -> u64 {
+    with_log(log) { l =>
+        match l.holder(now) {
+            .Free => 0,
+            .Mine => 1,
+            .Other => 2,
+        }
+    }
+}
+
+@export("zeptos_blood_inbox_probe")
+pub fn inbox_probe(log: u64, now: u64) -> u64 { with_log(log) { l => l.probe(now).to_u64() } }
+
+@export("zeptos_blood_inbox_may_lease")
+pub fn inbox_may_lease(log: u64, now: u64, dead: u32) -> u64 { with_log(log) { l => bit(l.may_lease(now, dead == 1)) } }
+
+@export("zeptos_blood_inbox_lease_row")
+pub fn inbox_lease_row(reply: u64, log: u64, until: u64) -> u32 needs { Shim } { reply_log(reply, log) { l => Reply { text: l.lease_row(until) } } }
+
+@export("zeptos_blood_inbox_owned")
+pub fn inbox_owned(log: u64) -> u64 { with_log(log) { mut l => bit(l.owned()) } }
+
+@export("zeptos_blood_inbox_crashes")
+pub fn inbox_crashes(log: u64) -> u64 { with_log(log) { l => l.crashes().to_u64() } }
+
+@export("zeptos_blood_inbox_storing")
+pub fn inbox_storing(log: u64, head: [u8]) -> u64 { with_log(log) { mut l => bit(l.storing(head)) } }
+
+@export("zeptos_blood_inbox_next")
+pub fn inbox_next(log: u64) -> u64 { with_log(log) { l => l.next() ?? 0 } }
+
+@export("zeptos_blood_inbox_claim_row")
+pub fn inbox_claim_row(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } { reply_log(reply, log) { mut l => Reply { text: l.claim_row(seq) } } }
+
+@export("zeptos_blood_inbox_claimed")
+pub fn inbox_claimed(reply: u64, log: u64, seq: u64) -> u32 needs { Shim } {
+    reply_log(reply, log) { mut l =>
+        match l.claimed(seq) {
+            .Some(command) => Reply { text: command },
+            .None => Reply { kind: 1 },
+        }
+    }
+}
+
+@export("zeptos_blood_inbox_body")
+pub fn inbox_body(reply: u64, log: u64, seq: u64, row: [u8]) -> u32 needs { Shim } { reply_log(reply, log) { mut l => Reply { text: l.body(seq, row) } } }
+
+@export("zeptos_blood_inbox_existing")
+pub fn inbox_existing(log: u64, known: u32) -> u64 { with_log(log) { mut l => bit(l.existing(known == 1)) } }
+
+@export("zeptos_blood_inbox_answer_row")
+pub fn inbox_answer_row(reply: u64, seq: u64, text: [u8]) -> u32 needs { Shim } { Shim.give(reply, inbox.answer_row(seq, text)) }
+
+@export("zeptos_blood_inbox_answered")
+pub fn inbox_answered(log: u64) -> u64 {
+    with_log(log) { mut l =>
+        l.answered()
+        1
+    }
+}
+
+@export("zeptos_blood_inbox_quiet")
+pub fn inbox_quiet(log: u64) -> u64 { with_log(log) { mut l => bit(l.quiet()) } }
+
+@export("zeptos_blood_inbox_send")
+pub fn inbox_send(reply: u64, log: u64, command: [u8], now: u64) -> u32 needs { Shim } {
+    let refused = false
+    let done = reply_log(reply, log) { mut l =>
+        let .Some(next) = l.send(command, now) else {
+            refused = true
+            return Reply {}
+        }
+        match move next {
+            .Append { row, expected } => Reply { value: expected, text: row },
+            .Wait => Reply { kind: 1 },
+            .Answered(text) => Reply { kind: 2, text },
+            .InboxFull => Reply { kind: 3 },
+            .Unowned(why) => Reply {
+                kind: 4,
+                value: match why {
+                    .Unowned => 0,
+                    .Withdrawn => 1,
+                    .Lost => 2,
+                },
+            },
+        }
+    }
+    if refused { 0 } else { done }
+}
+
+@export("zeptos_blood_inbox_sent")
+pub fn inbox_sent(log: u64, expected: u32) -> u64 {
+    with_log(log) { mut l =>
+        l.sent(expected)
+        1
+    }
+}

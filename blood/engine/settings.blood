@@ -1,0 +1,428 @@
+// The `settings` command, the model and harness switches, the hand's binding, and the options that each
+// harness renders its requests from.
+namespace engine
+
+/// The efforts, models and texts change between runs only, except the hooks.
+fn Engine.settings(mut e: Engine, c: Command) fails { Error } {
+    if e.phase != .Idle { fail Error.Busy }
+    e.set.journal = c.flag("journal") ?? e.set.journal
+    if c.text("harness") is .Some(name) { e.set.harness = harness_named(name)? }
+    take_text(mut e.set.model, c, "model")
+    take_text(mut e.set.provider, c, "provider")
+    take_text(mut e.set.system, c, "system")
+    take_text(mut e.set.session_id, c, "session_id")
+    take_text(mut e.set.device_id, c, "device_id")
+    take_text(mut e.set.default_hand, c, "default_hand")
+    take_text(mut e.set.resource_id, c, "resource_id")
+    take_text(mut e.set.workdir, c, "workdir")
+    take_text(mut e.set.platform, c, "platform")
+    take_text(mut e.set.arch, c, "arch")
+    take_text(mut e.set.shell, c, "shell")
+    take_text(mut e.set.os_version, c, "os_version")
+    take_text(mut e.set.date, c, "date")
+    take_text(mut e.set.timezone, c, "timezone")
+    take_text(mut e.set.instructions, c, "instructions")
+    take_text(mut e.set.skills, c, "skills")
+    // An empty effort takes back one that an earlier command set.
+    if c.text("effort") is .Some(effort) { e.set.effort = if effort.is_empty() { .None } else { .Some(effort.to_vec()) } }
+    if c.uint("max_tokens") is .Some(n) { e.set.max_tokens = .Some(n.to_u32()) }
+    if c.uint("retry_seed") is .Some(n) { e.set.retry_seed = n.to_u32() }
+    if c.uint("max_depth") is .Some(n) { e.set.agents = n > 0 }
+    e.set.is_git = c.flag("is_git") ?? e.set.is_git
+    e.set.eager_calls = c.flag("eager_calls") ?? e.set.eager_calls
+    e.set.plan = c.flag("plan") ?? e.set.plan
+    e.set.parallel_tools = c.flag("parallel_tools") ?? e.set.parallel_tools
+    e.set.relative_addressing = c.flag("relative_addressing") ?? e.set.relative_addressing
+    e.set.harness_tools = c.flag("harness_tools") ?? e.set.harness_tools
+    e.set.live_deltas = c.flag("live_deltas") ?? e.set.live_deltas
+    e.set.tool_input_deltas = c.flag("tool_input_deltas") ?? e.set.tool_input_deltas
+    e.set.nested_events = c.flag("nested_events") ?? e.set.nested_events
+    e.hand.cells = c.flag("hand_cells") ?? e.hand.cells
+    if c.member("agent_providers") is .Some(list) { e.host.provider = provider_field(c, list)? }
+    if c.texts("agent_labels") is .Some(labels) { e.host.label = label_field(labels)? }
+    if c.text("orchestration") is .Some(o) { e.set.code_mode = one_of(o, b"code-mode", b"direct")? }
+    // `ask` is Claude Code's default mode, and `bypass` how a headless run goes.
+    if c.text("permission_mode") is .Some(m) { e.set.ask = one_of(m, b"ask", b"bypass")? }
+    if c.uint("context_window_tokens") is .Some(n) { e.set.window_tokens = .Some(above_zero(n)?) }
+    if c.uint("auto_compact_token_limit") is .Some(n) { e.set.compact_limit = .Some(above_zero(n)?) }
+    if c.text("price") is .Some(text) { e.set.price = read_price(text)? }
+    if c.member("servers") is .Some(list) {
+        if !SERVES_CELLS && c.doc.count(list) > 0 { fail Error.InvalidCommand }
+        e.host.set_servers(c, list)?
+    }
+    if c.member("tools") is .Some(list) {
+        let offers = read_offers(c, list)?
+        e.host.set_tools(offers)?
+    }
+    if c.text("sandbox_tools") is .Some(declaration) { e.host.set_sandbox(declaration) }
+    e.join_nested()
+    if e.set.code_mode { e.check_nested()? }
+    if c.doc.get(core.json.ROOT, b"output_schema") is .Some(at) { e.set.output_schema = read_schema(c.doc, at)? }
+    e.check_settings()?
+    if Harness.Codex.linked() && c.text("hand_name") is .Some(name) {
+        e.hand.note.clear()
+        if !name.is_empty() {
+            let workspace: Option<Vec<u8>> = match c.text("hand_workspace") {
+                .Some(text) => .Some(text.to_vec()),
+                .None => .None,
+            }
+            let hand = core.harness.codex.Hand { name: name.to_vec(), workspace: move workspace, tools: (c.uint("hand_tools") ?? 0).to_u32() }
+            core.harness.codex.push_hands(mut e.hand.note, [move hand])
+        }
+    }
+    if c.text("resource_id") is .Some(id) && id.is_empty() { fail Error.InvalidCommand }
+    // A plan-only update carries no catalog. Keep the current hand's binding.
+    let named = c.text("hand_name").is_some()
+    if named || c.text("resource_id").is_some() || c.member("tools").is_some() {
+        let workspace: Option<Vec<u8>> = if named { .Some(e.set.workdir.clone()) } else { .None }
+        e.bind_resource(workspace)
+    }
+    if c.member("hooks").is_some() { e.take_hooks(hook_set(c)?) }
+}
+
+/// What no combination of settings may ask for.
+fn Engine.check_settings(e: Engine) fails { Error } {
+    // xAI takes no freeform tool, so the grok harness has no Code Mode.
+    if e.on(.Grok) && e.set.code_mode { fail Error.InvalidCommand }
+    // Agent nodes run the workspace's tools, and a Claude subscription expects Claude Code's prompt.
+    if e.set.agents && !e.set.harness_tools { fail Error.InvalidCommand }
+    if e.set.plan && !e.set.system.is_empty() && e.on(.Claude) { fail Error.InvalidCommand }
+    if !e.set.output_schema.is_empty() && !e.on(.Claude) && !e.on_responses() { fail Error.InvalidCommand }
+}
+
+fn take_text(mut field: Vec<u8>, c: Command, name: str) {
+    let .Some(text) = c.text(name) else { return }
+    field.clear()
+    field.push_bytes(text)
+}
+
+fn one_of(text: [u8], yes: [u8], no: [u8]) -> bool fails { Error } {
+    if text != yes && text != no { fail Error.InvalidCommand }
+    text == yes
+}
+
+fn above_zero(n: u64) -> u64 fails { Error } {
+    if n == 0 { fail Error.InvalidCommand }
+    n
+}
+
+/// A model's list price, or none for an empty text.
+fn read_price(text: [u8]) -> Option<core.price.Price> fails { Error } {
+    if text.is_empty() { return .None }
+    let price = core.price.parse(text)
+    if price.is_none() { fail Error.InvalidCommand }
+    price
+}
+
+/// A structured output schema, minified as Codex CLI serializes it. `null` removes it.
+fn read_schema(doc: core.json.Doc, at: u32) -> Vec<u8> fails { Error } {
+    if doc.kind(at) == .Null { return [] }
+    // A build without the claude and codex harnesses links no schema checker.
+    if !SERVES_CELLS || (try schema.check(doc, at)).is_err() { fail Error.InvalidCommand }
+    minified(doc.raw(at))
+}
+
+/// Moves the model a `switch` named into the settings, where a run reads it from its start.
+fn Engine.take_model(mut e: Engine) {
+    let .Some(next) = std.mem.take(mut e.next) else { return }
+    if e.prompts > 0 && next.model != e.set.model { e.model_switched = true }
+    e.set.model = move next.model
+    e.set.price = next.price
+    if next.provider is .Some(provider) { e.set.provider = provider.clone() }
+    if next.window is .Some(n) { e.set.window_tokens = if n == 0 { .None } else { .Some(n) } }
+}
+
+/// Switches an idle session to another harness. History holds the old one's wire shape, which no model of
+/// the new one reads, so it becomes one user message in the new shape that holds its transcript after the
+/// new harness's context, as a session's first prompt carries it. With `journal` set, a checkpoint that
+/// names the harness stores the new history in one record, so a crash leaves history in one shape or the
+/// other.
+fn Engine.convert(mut e: Engine, to: Harness, move next: Switch, instructions: [u8], skills: [u8]) fails { Error } {
+    if e.phase != .Idle { fail Error.Busy }
+    // Agents run the root's settings, and a refused journal takes no more records.
+    if e.set.agents || (e.set.journal && e.broken.is_some()) { fail Error.InvalidCommand }
+    // Only the claude and codex harnesses offer Code Mode, and they and the grok harness offer structured
+    // output.
+    let direct = !to.runs_cells()
+    if e.set.code_mode && direct { fail Error.InvalidCommand }
+    if !e.set.output_schema.is_empty() && direct && to != .Grok { fail Error.InvalidCommand }
+    // The transcript must fit the new model's window.
+    let window: Option<u64> = match next.window {
+        .Some(n) => .Some(n),
+        .None => match e.next {
+            .Some(earlier) => earlier.window,
+            .None => .None,
+        },
+    }
+    // A transcript leaves out what the SessionStart hooks added, and a text that waits for the next prompt
+    // has the old harness's shape. The hooks answer again, and history says which of their texts it holds
+    // already (K10).
+    e.hooks.session_started = false
+    e.hooks.session_context.clear()
+    let from = std.mem.replace(mut e.set.harness, to)
+    let model = std.mem.replace(mut e.set.model, move next.model)
+    let old_window = e.set.window_tokens
+    if window is .Some(n) { e.set.window_tokens = if n == 0 { .None } else { .Some(n) } }
+    let old_instructions = std.mem.replace(mut e.set.instructions, instructions.to_vec())
+    let old_skills = std.mem.replace(mut e.set.skills, skills.to_vec())
+    let segment = match try e.transcript_of(from) {
+        .Ok(s) => s,
+        .Err(refused) => {
+            e.set.harness = from
+            e.set.model = move model
+            e.set.window_tokens = old_window
+            e.set.instructions = move old_instructions
+            e.set.skills = move old_skills
+            fail refused
+        },
+    }
+    if next.provider is .Some(provider) { e.set.provider = provider.clone() }
+    e.set.price = next.price
+    e.next = .None
+    // History kept in place names no new model, so the next claude prompt does.
+    e.model_switched = segment.is_none() && e.prompts > 0
+    if segment is .Some(s) {
+        e.comp.dropped += e.history.len().to_u32()
+        e.history.clear()
+        // The transcript leads history as a summary does, and the new model reads it.
+        let tokens = core.harness.estimate_tokens(s)
+        e.history.push(s.clone())
+        e.digest = core.journal.Conversation.new()
+        e.log.mark = 1
+        e.comp.compacted = false
+        e.comp.block_model.clear()
+        e.comp.state.summary = true
+        e.comp.state.foreign = false
+        e.comp.state.len = 1
+        e.comp.state.anchor = 1
+        e.comp.state.estimate = tokens
+        // The transcript carried the new harness's context.
+        e.hand.switched = false
+    }
+    // The checkpoint goes out whatever its size, since it records the harness.
+    e.checkpoint(true)
+}
+
+/// History's transcript as one user message in the current harness's shape, after the context a session's
+/// first prompt carries, or none when the harness reads what `from` wrote. It keeps the newest entries
+/// within half the compaction threshold, or 64,000 tokens without one, so the first request leaves room to
+/// compact.
+fn Engine.transcript_of(e: Engine, from: Harness) -> Option<Vec<u8>> fails { Error } {
+    if e.set.code_mode { e.check_nested()? }
+    if e.history.is_empty() || from.shares_history(e.set.harness) { return .None }
+    let tokens = (e.compact_threshold() ?? 128_000) / 2
+    let text = match try reply.transcript(from.protocol(), e.history, tokens.saturating_mul(4)) {
+        .Ok(t) => t,
+        .Err(_) => fail Error.Corrupt,
+    }
+    let out: Vec<u8> = []
+    e.push_first_prompt(mut out, text)
+    .Some(move out)
+}
+
+/// The wire shape the harness writes history in.
+fn Harness.protocol(h: Harness) -> core.protocol.Protocol {
+    match h {
+        .Claude | .Plain => .Messages,
+        .Codex | .Grok => .Responses,
+        .Generic => .Chat,
+        .Gemini => .Interactions,
+    }
+}
+
+/// Whether `b` can send the history `a` wrote as it is. Codex and grok both write Responses items, but
+/// each vendor alone decrypts its reasoning, and xAI takes no freeform call.
+fn Harness.shares_history(a: Harness, b: Harness) -> bool {
+    a.protocol() == b.protocol() && (a == .Grok) == (b == .Grok)
+}
+
+/// The hand a turn runs on.
+struct Hand {
+    /// The hands summary the codex harness sends before the first prompt.
+    note: Vec<u8> = []
+    active: Vec<u8> = []
+    /// The next prompt names the new hand.
+    switched: bool = false
+    /// The hand runs the session's cells (`CELL_FLAG`). In `ask` mode the call's permit comes first, and
+    /// covers the cell's nested calls.
+    cells: bool = false
+    /// The stable target of a cell, independent of the hand's process and VM instance.
+    scope: Vec<u8> = []
+}
+
+/// Named hands are a host's policy. Refresh the harness's context on a switch without rewriting earlier
+/// turns or offering the model a choice of machines.
+fn Engine.apply_hand(mut e: Engine, workdir: [u8]) {
+    assert e.phase == .Selecting
+    let hand = e.requests[e.queue.running.to_u64()].hand.clone()
+    if e.hand.active == hand && e.set.workdir == workdir { return }
+    if e.on(.Codex) {
+        e.hand.note.clear()
+        e.hand.note.push_bytes("Selected hand: ")
+        e.hand.note.push_bytes(hand)
+    }
+    e.hand.active = move hand
+    e.set.workdir = workdir.to_vec()
+    e.hand.switched = true
+    e.bind_resource(.Some(workdir.to_vec()))
+}
+
+/// The application versions semantics the engine cannot inspect. The schema digest catches accidental
+/// drift. Compare the actual target strings, never a digest of a room or path.
+fn Engine.bind_resource(mut e: Engine, workspace: Option<Vec<u8>>) {
+    e.hand.scope.clear()
+    if workspace.is_none() && e.set.resource_id.is_empty() && e.host.messages.is_empty() { return }
+    core.json.push_string(mut e.hand.scope, e.set.resource_id)
+    core.json.push_string(mut e.hand.scope, e.hand.active)
+    core.json.push_string(mut e.hand.scope, workspace ?? [])
+    let contract = std.hash.Fnv64.new()
+    contract.update(e.host.messages)
+    for tool in e.host.tools { contract.update(effect_name(tool.effect)) }
+    contract.update([if e.set.harness_tools { 1 } else { 0 }, if e.set.code_mode { 1 } else { 0 }])
+    let sum = contract.finish()
+    // Zig's `{x}` writes no leading zero.
+    e.hand.scope.push_hex(sum, std.num.max((67 - sum.leading_zeros()) / 4, 1), .Lower)
+}
+
+/// How the session offers the agent tree tools, when it may have children.
+fn Engine.agents(e: Engine) -> Option<core.harness.agents.Offer> from { e } {
+    if !e.set.agents { return .None }
+    .Some(core.harness.agents.Offer { relative: e.set.relative_addressing, provider: e.host.provider.view(), label: e.host.label.view() })
+}
+
+/// The machine and the workspace as the harnesses after Codex's write them.
+fn Engine.environment(e: Engine) -> core.harness.codex.shared.Environment from { e } {
+    core.harness.codex.shared.Environment { workdir: e.set.workdir, shell: e.set.shell, date: e.set.date, timezone: e.set.timezone }
+}
+
+fn Engine.claude_options(e: Engine, effort: [u8]) -> core.harness.claude.Options from { e, effort } {
+    core.harness.claude.Options {
+        model: e.set.model,
+        max_tokens: e.set.max_tokens ?? core.harness.claude.default_max_tokens(e.set.model) ?? 32_768,
+        effort,
+        env: core.harness.claude.Environment {
+            workdir: e.set.workdir,
+            is_git: e.set.is_git,
+            platform: e.set.platform,
+            shell: e.set.shell,
+            os_version: e.set.os_version,
+            date: e.set.date,
+        },
+        device_id: e.set.device_id,
+        session_id: e.set.session_id,
+        agents: e.agents(),
+        host_tools: e.host.messages,
+        host_nested: e.host.code_nested,
+        mcp_servers: e.host.servers,
+        plan: e.set.plan,
+        code_mode: e.set.code_mode,
+        output_schema: e.set.output_schema,
+        session_context: e.hooks.session_context,
+        prompt_context: e.hooks.prompt_context,
+        interrupted: e.interrupted,
+        instructions: e.set.instructions,
+        skills: e.set.skills,
+        system: e.set.system,
+        tools: e.set.harness_tools,
+    }
+}
+
+fn Engine.codex_options(e: Engine, effort: [u8]) -> core.harness.codex.Options from { e, effort } {
+    // A known model without the lite shape reads no namespace tool.
+    let flat = match core.harness.codex.known(e.set.model) {
+        .Some(k) => !k.lite,
+        .None => false,
+    }
+    core.harness.codex.Options {
+        model: e.set.model,
+        effort,
+        env: e.environment(),
+        session_id: e.set.session_id,
+        turn: e.turns,
+        host_tools: if flat { e.host.flat } else { e.host.functions },
+        host_nested: e.host.code_nested[..e.host.code_nested_direct],
+        hands: e.hand.note,
+        instructions: e.set.instructions,
+        skills: e.set.skills,
+        hand_switched: e.hand.switched,
+        session_context: e.hooks.session_context,
+        prompt_context: e.hooks.prompt_context,
+        interrupted: e.interrupted,
+        code_mode: e.set.code_mode,
+        output_schema: e.set.output_schema,
+        agents: e.agents(),
+        system: e.set.system,
+        tools: e.set.harness_tools,
+    }
+}
+
+fn Engine.grok_options(e: Engine, effort: [u8]) -> core.harness.grok.Options from { e, effort } {
+    core.harness.grok.Options {
+        model: e.set.model,
+        effort,
+        max_tokens: e.set.max_tokens,
+        env: e.environment(),
+        session_id: e.set.session_id,
+        host_tools: e.host.messages,
+        mcp_servers: e.host.servers,
+        output_schema: e.set.output_schema,
+        instructions: e.set.instructions,
+        skills: e.set.skills,
+        system: e.set.system,
+        agents: e.agents(),
+        tools: e.set.harness_tools,
+        summary: e.comp.running.is_some(),
+    }
+}
+
+fn Engine.gemini_options(e: Engine, effort: [u8], reader: [u8]) -> core.harness.gemini.Options from { e, effort, reader } {
+    core.harness.gemini.Options {
+        model: e.set.model,
+        reader,
+        env: e.environment(),
+        ask: e.set.ask,
+        host_tools: e.host.interactions,
+        instructions: e.set.instructions,
+        skills: e.set.skills,
+        system: e.set.system,
+        agents: e.agents(),
+        tools: e.set.harness_tools,
+        effort,
+        max_tokens: e.set.max_tokens,
+        summary: e.comp.running.is_some(),
+    }
+}
+
+fn Engine.generic_options(e: Engine, effort: [u8], reader: [u8]) -> core.harness.generic.Options from { e, effort, reader } {
+    core.harness.generic.Options {
+        model: e.set.model,
+        reader,
+        env: e.environment(),
+        ask: e.set.ask,
+        host_tools: e.host.chat,
+        instructions: e.set.instructions,
+        skills: e.set.skills,
+        system: e.set.system,
+        agents: e.agents(),
+        tools: e.set.harness_tools,
+        effort,
+    }
+}
+
+/// The effort that a request to `model` asks for: the host's, or the claude or codex harness's own for the model. Empty where
+/// the provider keeps its default.
+fn Engine.effort(e: Engine, model: [u8]) -> Vec<u8> {
+    if e.set.effort is .Some(effort) { return effort.clone() }
+    if e.on(.Claude) { return std.bytes.of_str(core.harness.claude.default_effort(model) ?? DEFAULT_EFFORT) }
+    if e.on(.Codex) { std.bytes.of_str(core.harness.codex.default_effort(model)) } else { [] }
+}
+
+/// The effort a child inherits, empty when the host set none and the harness leaves it to the API, whose
+/// default depends on the model and which may refuse a level it does not know.
+pub fn Engine.child_effort(e: Engine) -> Vec<u8> {
+    if e.set.effort is .Some(effort) { return effort.clone() }
+    if e.on(.Claude) || e.on(.Codex) { std.bytes.of_str(DEFAULT_EFFORT) } else { [] }
+}
+
+/// The provider and model the session runs on, which a Chat Completions or Interactions reply names.
+fn Engine.chat_tag(e: Engine) -> [u8; 16] { core.protocol.chat.tag_of(e.set.provider, e.set.model) }

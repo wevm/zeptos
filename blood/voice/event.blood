@@ -1,0 +1,120 @@
+// The messages a realtime model sends, reduced to what the voice reads. Each reader refuses a message
+// whose named members have another type, and skips every other member.
+namespace voice
+
+/// One event of GPT-Live's data channel.
+enum Live {
+    Started
+    Words { speaker: Speaker, start_ms: i64, text: Vec<u8> }
+    /// None when the event names no delegation, or the delegation no id.
+    Delegation { id: Option<Vec<u8>>, target: Vec<u8>, offset_ms: i64 }
+    Closed { reason: Vec<u8> }
+    Error { code: Option<Vec<u8>>, message: Vec<u8> }
+    /// An event the voice does not use.
+    Other
+}
+
+fn read_live(json: [u8]) -> Live fails { core.json.Malformed } {
+    let root = core.json.ROOT
+    let d = core.json.parse(json)?
+    core.record.expect_object(d, root)?
+    // An event of one kind with a wrong member of another kind is refused too, so all are read first.
+    let kind = core.record.text_or(d, root, "type", b"")?
+    let delta = core.record.text_or(d, root, "delta", b"")?
+    let start_ms = core.record.int_or(d, root, "start_ms", 0)?
+    let offset_ms = core.record.int_or(d, root, "offset_ms", std.i64.MAX)?
+    let id: Option<Vec<u8>> = .None
+    let target: Vec<u8> = []
+    if core.record.optional(d, root, "delegation")? is .Some(at) {
+        core.record.expect_object(d, at)?
+        id = core.record.optional_text(d, at, "id")?
+        target = core.record.text_or(d, at, "target", b"client")?
+    }
+    let reason = core.record.text_or(d, root, "reason", b"unknown")?
+    let code = core.record.optional_text(d, root, "code")?
+    let message = core.record.text_or(d, root, "message", b"")?
+    if core.record.optional(d, root, "error")? is .Some(at) {
+        core.record.expect_object(d, at)?
+        code = core.record.optional_text(d, at, "code")?
+        message = core.record.text_or(d, at, "message", b"")?
+    }
+    if kind == b"session.started" { return .Started }
+    if kind == b"session.input_transcript.delta" { return .Words { speaker: .User, start_ms, text: delta } }
+    if kind == b"session.output_transcript.delta" { return .Words { speaker: .Assistant, start_ms, text: delta } }
+    if kind == b"session.delegation.created" { return .Delegation { id, target, offset_ms } }
+    if kind == b"session.closed" { return .Closed(reason) }
+    if kind == b"error" { return .Error { code, message } }
+    .Other
+}
+
+/// One message of Gemini's WebSocket (ai.google.dev/api/live, `BidiGenerateContentServerMessage`).
+struct GeminiMessage {
+    started: bool = false
+    user: Option<Vec<u8>> = .None
+    assistant: Option<Vec<u8>> = .None
+    calls: Vec<GeminiCall> = []
+    cancelled: Vec<Vec<u8>> = []
+}
+
+struct GeminiCall {
+    id: Option<Vec<u8>>
+    name: Vec<u8>
+    request: Vec<u8>
+}
+
+fn read_gemini(json: [u8]) -> GeminiMessage fails { core.json.Malformed } {
+    let root = core.json.ROOT
+    let d = core.json.parse(json)?
+    core.record.expect_object(d, root)?
+    let m = GeminiMessage {}
+    if core.record.optional(d, root, "setupComplete")? is .Some(at) {
+        core.record.expect_object(d, at)?
+        m.started = true
+    }
+    if core.record.optional(d, root, "serverContent")? is .Some(at) {
+        core.record.expect_object(d, at)?
+        m.user = read_transcription(d, at, "inputTranscription")?
+        m.assistant = read_transcription(d, at, "outputTranscription")?
+    }
+    if core.record.optional(d, root, "toolCall")? is .Some(at) {
+        core.record.expect_object(d, at)?
+        let list = core.record.member(d, at, "functionCalls")?
+        if list is .Some(calls) {
+            if d.kind(calls) != .Array { fail core.json.Malformed {} }
+            let next = d.first(calls)
+            while next is .Some(call) {
+                next = d.next(calls, call)
+                m.calls.push(read_call(d, call)?)
+            }
+        }
+    }
+    if core.record.optional(d, root, "toolCallCancellation")? is .Some(at) {
+        core.record.expect_object(d, at)?
+        let list = core.record.member(d, at, "ids")?
+        if list is .Some(ids) {
+            if d.kind(ids) != .Array { fail core.json.Malformed {} }
+            let next = d.first(ids)
+            while next is .Some(id) {
+                next = d.next(ids, id)
+                m.cancelled.push(core.record.read_text(d, id)?)
+            }
+        }
+    }
+    m
+}
+
+fn read_transcription(d: core.json.Doc, n: u32, key: [u8]) -> Option<Vec<u8>> fails { core.json.Malformed } {
+    let .Some(at) = core.record.optional(d, n, key)? else { return .None }
+    core.record.expect_object(d, at)?
+    .Some(core.record.text_or(d, at, "text", b"")?)
+}
+
+fn read_call(d: core.json.Doc, n: u32) -> GeminiCall fails { core.json.Malformed } {
+    core.record.expect_object(d, n)?
+    let request: Vec<u8> = []
+    if core.record.optional(d, n, "args")? is .Some(args) {
+        core.record.expect_object(d, args)?
+        request = core.record.text_or(d, args, "request", b"")?
+    }
+    GeminiCall { id: core.record.optional_text(d, n, "id")?, name: core.record.text_or(d, n, "name", b"")?, request }
+}

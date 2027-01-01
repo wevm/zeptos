@@ -1,0 +1,295 @@
+// One device's side of a session that several devices share through a remote store: which pending input it
+// sends next, when an input is sent again, when it leaves the pending list, which log rows join the
+// device's own copy, and when the device asks the server to start the fallback brain. The host reports an
+// event, `step` answers with a `Plan`, and the host carries the plan out. Ports src/core/follow.zig at
+// 1ae7751b.
+//
+// Laws: `specs/009-follow/README.md`, F1 to F9. Each rule below names its law, and `follow_tests.blood`
+// explores the packet's model over this `step`. The lease, the claims and the answers are `core.inbox`'s.
+//
+// The host keeps two scopes in the device's store: the pending list, which it writes before it shows an
+// input and rewrites when one leaves, and the copy of the session's log. After a restart it sends `Restore`
+// for each stored input, oldest first, `Copied` with the copy's length, and `Shown` for each input the copy
+// names.
+//
+// Decisions:
+// - One input is on its way at a time (F3). The next leaves once the holder answered the one before it,
+//   which it does when the journal holds the request, not when its turn ends.
+// - An input leaves the list only with both the holder's answer and a row in the copy. The engine publishes
+//   `input.accepted` before the journal record lands, so a row alone may name a request that a crash loses
+//   (F5). An answer alone would hide the input until the row arrives (F4).
+// - After a restart the device sends an input again even when its message still waits. The journal answers
+//   the second one with the request it holds (`specs/008-inbox` X6).
+namespace core.follow
+
+/// The most inputs a device keeps pending, as many as an inbox holds unclaimed (F8).
+pub const MAX_PENDING: u32 = 64
+
+@derive(Copy, Eq, Hash)
+pub struct Entry {
+    /// The device's number for the input, which grows with each one.
+    pub id: u64
+    /// No attempt of any process of the device to send or admit the input can have worked.
+    pub fresh: bool = true
+    /// This device, as the brain, is admitting the input into the journal.
+    pub admitting: bool = false
+    /// This process appended a message that it has not read back.
+    pub sending: bool = false
+    /// The place in the inbox of the message that carries it, or none when none is on its way.
+    pub sent: Option<u64> = .None
+    /// The holder answered, so the journal holds it.
+    pub admitted: bool = false
+    /// The device's copy of the log names it.
+    pub shown: bool = false
+}
+
+@derive(Eq, Hash)
+pub struct State {
+    /// The most inputs that wait, at most `MAX_PENDING`.
+    pub limit: u32 = MAX_PENDING
+    /// This device holds the session's lease, so it is the brain.
+    pub holding: bool = false
+    /// The rows the device's copy holds.
+    pub copied: u32 = 0
+    /// The inputs that wait, in the order the user sent them.
+    pub entries: Vec<Entry> = []
+}
+
+/// How a message stands, as the device reads it from the inbox.
+@derive(Copy, Eq)
+pub enum Status {
+    /// No holder claimed it.
+    Queued
+    /// A holder claimed it and has not answered.
+    Claimed
+    /// The journal holds the request, admitted by this message or an earlier one.
+    Admitted
+    /// The holder refused the request, such as `queue-full`.
+    Refused
+}
+
+@derive(Copy)
+pub enum Event {
+    /// The user sent the input `id`.
+    Submit { id: u64 }
+    /// An input the device's store holds from before a restart.
+    Restore { id: u64, fresh: bool }
+    /// Whether this device holds the session's lease.
+    Lease { holding: bool }
+    /// The device looks for its next action, once it read the inbox to its end.
+    Next {
+        /// The messages that wait in an inbox that holds `limit` of them.
+        unclaimed: u32
+        limit: u32
+        /// Some process holds the lease.
+        live: bool
+        /// The last holder stopped without a release, so it may have left a turn open.
+        cut: bool
+        /// The copy holds every row of the log.
+        current: bool
+    }
+    /// The device read a message with input `id` in the inbox at `seq`.
+    Sent { id: u64, seq: u64 }
+    /// This device, as the brain, admitted its own input `id` into the journal.
+    Direct { id: u64 }
+    /// The server refused the append of input `id`'s message for good, or this device, as the brain,
+    /// refused to admit the input.
+    Denied { id: u64 }
+    /// The user takes input `id` back.
+    Withdraw { id: u64 }
+    /// How message `seq` stands. `ended`: the term of the holder that claimed it ended.
+    Message { seq: u64, status: Status, ended: bool }
+    /// The device's copy names input `id`.
+    Shown { id: u64 }
+    /// The device's store no longer holds input `id` in the pending list, after a `Drop`.
+    Dropped { id: u64 }
+    /// The device read `count` rows of the log from position `from`.
+    Rows { from: u32, count: u32 }
+    /// The device's copy holds `length` rows.
+    Copied { length: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Plan {
+    None
+    /// Store the input in the pending list, then show it.
+    Keep { id: u64 }
+    /// Refuse the input with `pending-full`.
+    PendingFull
+    /// Append the input to the inbox.
+    Send { id: u64 }
+    /// Admit the input into the journal without the inbox.
+    Admit { id: u64 }
+    /// Ask the server to start the fallback brain.
+    Wake
+    /// Take the input out of the pending list, then report `Dropped`: the copy shows it.
+    Drop { id: u64 }
+    /// Take the input out of the pending list and report its refusal.
+    Refuse { id: u64 }
+    /// Append the rows after the first `skip` to the copy.
+    Copy { skip: u32 }
+    /// Read the log again from this position.
+    Read { at: u32 }
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    match event {
+        .Submit(id) => {
+            // F8: at most `limit` inputs wait.
+            if s.entries.len() >= s.limit { return .PendingFull }
+            s.push(id, true)
+            .Keep(id)
+        },
+        .Restore { id, fresh } => {
+            if s.entries.len() >= MAX_PENDING { return .PendingFull }
+            s.push(id, fresh)
+            .None
+        },
+        .Lease(holding) => {
+            if s.holding && !holding {
+                for e in mut s.entries {
+                    // F7: the brain stopped, so its append to the journal may have landed.
+                    if e.admitting { e.fresh = false }
+                    e.admitting = false
+                }
+            }
+            s.holding = holding
+            .None
+        },
+        .Next { unclaimed, limit, live, cut, current } => {
+            let waiting = s.oldest()
+            if waiting is .Some(i) && s.entries[i].sent is .None {
+                let id = s.entries[i].id
+                // F7: an append before this step had no answer, so it may still land, also once this device
+                // became the brain.
+                if s.entries[i].sending { s.entries[i].fresh = false }
+                if s.holding {
+                    s.entries[i].admitting = true
+                    return .Admit(id)
+                }
+                if unclaimed < limit {
+                    s.entries[i].sending = true
+                    return .Send(id)
+                }
+            }
+            if s.holding || live { return .None }
+            // F9: a holder releases only once every turn ended, so one that stopped without a release may
+            // have left a turn that no device's input waits for.
+            // F1: with no holder nothing moves a waiting message or a full inbox, and no new row wakes the
+            // server.
+            if cut || waiting is .Some(_) && current { .Wake } else { .None }
+        },
+        .Sent { id, seq } => {
+            let .Some(i) = s.find(id) else { return .None }
+            // F7, F3: a message that an earlier process of this device sent says nothing. The input may have
+            // run since that message was refused, or wait behind an older one.
+            if !s.entries[i].sending { return .None }
+            s.entries[i].sending = false
+            s.entries[i].fresh = false
+            s.entries[i].sent = .Some(seq)
+            .None
+        },
+        .Direct(id) => {
+            let .Some(i) = s.find(id) else { return .None }
+            s.entries[i].admitted = true
+            s.entries[i].admitting = false
+            s.entries[i].fresh = false
+            s.settle(i)
+        },
+        .Denied(id) => {
+            let .Some(i) = s.find(id) else { return .None }
+            // F7: an input that was sent before may be in the journal already.
+            if s.entries[i].fresh { s.refuse(i) } else { .None }
+        },
+        .Withdraw(id) => {
+            let .Some(i) = s.find(id) else { return .None }
+            let e = s.entries[i]
+            // F7: an attempt without an answer may still run the input.
+            if e.fresh && !e.sending && !e.admitting { s.refuse(i) } else { .None }
+        },
+        .Message { seq, status, ended } => {
+            // F7: only the latest message of an input speaks for it. An older one may be refused while the
+            // latest runs.
+            let .Some(i) = s.entries.find_index({ e => e.sent == .Some(seq) && !e.admitted }) else { return .None }
+            match status {
+                .Queued => .None,
+                .Claimed => {
+                    // F1: a holder that stopped never answers, so the input is sent again.
+                    if ended { s.entries[i].sent = .None }
+                    .None
+                },
+                .Admitted => {
+                    s.entries[i].admitted = true
+                    s.settle(i)
+                },
+                .Refused => s.refuse(i),
+            }
+        },
+        .Shown(id) => {
+            let .Some(i) = s.find(id) else { return .None }
+            s.entries[i].shown = true
+            s.settle(i)
+        },
+        .Dropped(id) => {
+            if s.find(id) is .Some(i) && s.settle(i) != .None { s.remove(i) }
+            .None
+        },
+        .Rows { from, count } => {
+            // F6: the copy grows only by the row that follows its last one.
+            if from > s.copied { return .Read(s.copied) }
+            let skip = s.copied - from
+            if skip < count { .Copy(skip) } else { .None }
+        },
+        .Copied(length) => {
+            // F6: another process of this device may have copied more rows, never fewer.
+            s.copied = std.num.max(s.copied, length)
+            .None
+        },
+    }
+}
+
+/// F3: the oldest input that the journal is not known to hold, the only one that may leave.
+fn State.oldest(s: State) -> Option<u64> { s.entries.find_index { e => !e.admitted } }
+
+/// F4, F5: an input leaves the list once the journal holds it and the copy shows it. It counts toward
+/// `limit` until the store dropped it, so the stored list stays bounded too (F8).
+fn State.settle(s: State, i: u64) -> Plan {
+    let e = s.entries[i]
+    if e.admitted && e.shown { .Drop(e.id) } else { .None }
+}
+
+fn State.push(mut s: State, id: u64, fresh: bool) {
+    assert s.entries.is_empty() || s.entries[s.entries.len() - 1].id < id
+    s.entries.push(Entry { id, fresh })
+}
+
+fn State.refuse(mut s: State, i: u64) -> Plan {
+    let id = s.entries[i].id
+    s.remove(i)
+    .Refuse(id)
+}
+
+fn State.remove(mut s: State, i: u64) {
+    let last = s.entries.len() - 1
+    s.entries.copy_within(i, i + 1, last - i)
+    s.entries.truncate(last)
+}
+
+/// The place of input `id` in the list.
+pub fn State.find(s: State, id: u64) -> Option<u64> { s.entries.find_index { e => e.id == id } }
+
+/// The invariants of a state between steps: inputs stay in the order they were sent, and at most one
+/// unanswered input is on its way (F3).
+pub fn State.is_valid(s: State) -> bool {
+    let on_way: u32 = 0
+    for i in 0..s.entries.len() {
+        let e = s.entries[i]
+        if i > 0 && s.entries[i - 1].id >= e.id { return false }
+        if e.admitting && !s.holding { return false }
+        if e.sent is .Some(_) {
+            if e.sending || e.fresh { return false }
+            if !e.admitted { on_way += 1 }
+        }
+    }
+    on_way <= 1 && s.entries.len() <= MAX_PENDING && s.limit <= MAX_PENDING
+}

@@ -1,0 +1,399 @@
+// What a restart makes of the cells that a crash cut off (specs/006-journal J10). A cell thaws from its last snapshot, or runs again on its
+// stored answers, and the log answers each nested call it holds. A cell it cannot resume is lost, and its call says what it did.
+namespace engine
+
+/// A cell to thaw once the step that started it begins again: its id, that step, and the record of its latest nested intent that a thaw can start
+/// from.
+@derive(Copy)
+struct Thaw { cell: u32, step: u32, at: u32 }
+
+/// A nested call of a thawed cell: its operation, and the record of the intent that the log holds for it.
+@derive(Copy)
+struct NestReplay { op: u64, at: u32 }
+
+/// The blobs of a nested intent after its cell's id and its tool operation, in order.
+struct Resumed { snapshot: [u8] = b"", output: [u8] = b"", answers: [u8] = b"", start: [u8] = b"" }
+
+/// The cell id of a nested intent.
+fn nest_cell(stored: [u8]) -> Option<u32> {
+    let r = Reader {}
+    let .Ok(id) = try r.blob(stored) else { return .None }
+    .Some(core.json.plain_uint(id, std.u32.MAX.to_u64())?.to_u32())
+}
+
+/// The tool operation of a nested intent, which `check_payload` accepted.
+fn intent_payload(stored: [u8]) -> [u8] from { stored } {
+    let r = Reader {}
+    let _ = try r.blob(stored)
+    match try r.blob(stored) {
+        .Ok(payload) => payload,
+        .Err(_) => b"",
+    }
+}
+
+fn resumed_from(stored: [u8]) -> Resumed from { stored } {
+    let r = Reader {}
+    let out = Resumed {}
+    for i in 0..6 {
+        let .Ok(blob) = try r.blob(stored) else { break }
+        match i {
+            2 => out.snapshot = blob,
+            3 => out.output = blob,
+            4 => out.answers = blob,
+            5 => out.start = blob,
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Checks the blobs of a nested intent after its tool operation: a snapshot, base64, which a thaw sends inside a JSON string, and the cell's
+/// unread output, an array. An intent that carries a replay holds four, adding the answers, an array, and the start, an object, any of them empty.
+/// Without a replay each one present holds bytes.
+fn check_intent_fields(bytes: [u8]) fails { Error } {
+    let blobs: Vec<[u8]> = []
+    let r = Reader {}
+    while !r.at_end(bytes) {
+        if blobs.len() == 4 { fail Error.Corrupt }
+        blobs.push(r.blob(bytes)?)
+    }
+    if blobs.len() == 3 { fail Error.Corrupt }
+    for i in 0..blobs.len() {
+        let blob = blobs[i]
+        if blob.is_empty() {
+            if blobs.len() != 4 { fail Error.Corrupt }
+        } else if i == 0 {
+            if !blob.all({ c => core.text.is_alphanumeric(c) || c == '+' || c == '/' || c == '=' }) { fail Error.Corrupt }
+        } else {
+            let open: u8 = if i == 3 { '{' } else { '[' }
+            if blob.len() < 2 || blob[0] != open || blob[blob.len() - 1] != open + 2 { fail Error.Corrupt }
+        }
+    }
+}
+
+const RUNNING: str = "Script running with cell ID "
+
+/// The highest id of a cell that `text`, a tool result or a history segment, says runs on, or 0. A tool can print the marker with any number, so one past
+/// 31 bits counts as none and ids after it never overflow.
+fn top_cell(text: [u8]) -> u32 {
+    let top: u32 = 0
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find(text, at, text.len(), RUNNING) + RUNNING.len()
+        if at >= text.len() { return top }
+        let end = at
+        while end < text.len() && core.json.is_digit(text[end]) { end += 1 }
+        if leading_id(text[at..end]) is .Some(id) { top = std.num.max(top, id) }
+        at = end
+    }
+    top
+}
+
+/// An id in decimal, which may have leading zeros.
+fn leading_id(digits: [u8]) -> Option<u32> {
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for d in digits {
+        n = n * 10 + (d - '0').to_u64()
+        if n > 2_147_483_647 { return .None }
+    }
+    .Some(n.to_u32())
+}
+
+/// The first text item of a stored cell result, still escaped. It is the status, since a cell's output follows it.
+fn status_text(result: [u8]) -> Option<[u8]> from { result } {
+    if result.starts_with(b"\"") { return .Some(result[1..]) }
+    if !result.starts_with(b"[") { return .None }
+    // An item writes its type before its text, so the first text field is the status's.
+    let field = b"\"text\":\""
+    let at = std.bytes.find(result, 0, result.len(), field)
+    if at == result.len() { .None } else { .Some(result[at + field.len()..]) }
+}
+
+/// Whether a stored cell result leaves its cell running: its status is the running one, or it refuses a second observer. Text that the cell printed follows
+/// the status, so it never matches.
+fn leaves_running(result: [u8]) -> bool {
+    let .Some(first) = status_text(result) else { return false }
+    if first.starts_with(RUNNING) { return true }
+    // A refusal is a JSON string whose body is the one line that the cells wrote.
+    let marker = b"Output:\\n"
+    if !result.starts_with(b"\"Script failed\\n") { return false }
+    let at = std.bytes.find(result, 0, result.len(), marker)
+    if at == result.len() { return false }
+    let body = result[at + marker.len()..]
+    body.starts_with(b"exec cell ") && body.ends_with(b" already has an active observer\"") && !holds(body, b"\\n")
+}
+
+/// Ends each nested call that a crash cut off, numbers new cells after every cell of the turn, and plans the thaws.
+fn Engine.recover_cells(mut e: Engine) {
+    while core.journal.step(mut e.log.state, .Recover) is .Append(record) {
+        e.store(record, new_record())
+        e.emit_cut_nest(record.input)
+    }
+    let top: u32 = 0
+    for i in 0..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.kind == .Nested {
+            if r.tag == .Intent { top = std.num.max(top, nest_cell(e.log.payloads[i]) ?? 0) }
+        } else if r.tag == .Result && !r.kind.is_call() {
+            top = std.num.max(top, top_cell(e.log.payloads[i]))
+        }
+    }
+    e.cells.live.lost_below = std.num.max(e.cells.live.lost_below, top + 1)
+    e.cells.number_after(top)
+    e.plan_thaws()
+}
+
+/// The nested call whose intent is number `nest` of the log had no outcome when the host crashed: its `tool.result`, as a direct call's.
+fn Engine.emit_cut_nest(mut e: Engine, nest: u64) {
+    if !e.set.nested_events { return }
+    let .Some(at) = e.log.records.find_index({ r => r.kind == .Nested && r.tag == .Intent && r.input == nest }) else { return }
+    let .Some(nested) = read_nested(intent_payload(e.log.payloads[at])) else {
+        e.store_failed(b"invalid nested call in the journal")
+        return
+    }
+    e.emit_nested_result(nested.id(), nested.name(), "cancelled", CRASH)
+}
+
+/// J10: the cells of a restarted turn that thaw, each from its latest nested intent that carries something to thaw from.
+fn Engine.plan_thaws(mut e: Engine) {
+    e.cells.thaws.clear()
+    // A session that resumes without Code Mode routes no cell answers, and a hand's cells store no snapshots.
+    if !e.set.code_mode || e.hand.cells { return }
+    // J12: a turn that is cancelled, or that crashed too often, runs nothing more, so its cells stay lost.
+    if e.log.state.cancelling || e.run.crashed_out { return }
+    for i in 0..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.kind != .Nested || r.tag != .Intent { continue }
+        // What the turn stored counts toward its budget, so a restart adds none past it.
+        let from = resumed_from(e.log.payloads[i])
+        let bytes = from.snapshot.len() + from.output.len() + from.answers.len() + from.start.len()
+        e.cells.stored_bytes += bytes
+        if bytes == 0 { continue }
+        let .Some(cell) = nest_cell(e.log.payloads[i]) else { continue }
+        let thaw = Thaw { cell, step: r.step, at: i.to_u32() }
+        match e.cells.thaws.find_index({ t => t.cell == cell }) {
+            .Some(at) => e.cells.thaws[at] = thaw,
+            .None => e.cells.thaws.push(thaw),
+        }
+    }
+}
+
+/// The cell id that `wait` call `index` names.
+fn Engine.waited_cell(e: Engine, index: u64) -> Option<u32> {
+    let input: Vec<u8> = []
+    e.push_input(mut input, index)
+    let .Ok(wait) = try cells.parse_wait(input) else { return .None }
+    if wait.id > MAX_U32 { .None } else { .Some(wait.id.to_u32()) }
+}
+
+/// A stored result of cell call `index` that took its cell's end reached the model before the crash, so the cell does not thaw.
+fn Engine.drop_taken_thaw(mut e: Engine, index: u64, result: [u8]) {
+    if e.cells.thaws.is_empty() || !e.is_cell_call(index) || leaves_running(result) { return }
+    let name = e.reply.tool_name(index)
+    let step = e.reply.calls[index].step
+    let at: Option<u64> = if name == b"wait" {
+        let cell = e.waited_cell(index)
+        if cell.is_none() { e.cells.thaws.find_index({ t => Option.Some(t.step) == step }) } else { e.cells.thaws.find_index({ t => Option.Some(t.cell) == cell }) }
+    } else if name == b"exec" {
+        e.cells.thaws.find_index({ t => Option.Some(t.step) == step })
+    } else {
+        .None
+    }
+    if at is .Some(found) { let _ = try e.cells.thaws.remove(found) }
+}
+
+/// Whether a stored result after thaw `t`'s snapshot gave its cell the running status, so the output that it held at the snapshot reached the model.
+fn Engine.output_read(e: Engine, t: Thaw) -> bool {
+    let status = std.bytes.of_str(RUNNING)
+    core.json.push_uint(mut status, t.cell.to_u64())
+    status.push_bytes("\\n")
+    for i in t.at.to_u64() + 1..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.tag != .Result || r.kind.is_call() || r.kind == .Nested || e.log.payloads[i].is_empty() { continue }
+        if status_text(e.log.payloads[i][1..]) is .Some(first) && first.starts_with(status) { return true }
+    }
+    false
+}
+
+/// J10: thaws each cell that the restarted turn cut off whose starting step began again, at the first step past the stored ones, so the cell runs on beside
+/// the turn. A later call of the batch may have a stored result that took its cell's end, which it reads when it replays.
+fn Engine.thaw_cells(mut e: Engine) {
+    e.configure_cells()
+    let waiting: Vec<Thaw> = []
+    for t in std.mem.take(mut e.cells.thaws) {
+        if t.step >= e.log.state.step { waiting.push(t) } else if !e.stopped { e.thaw_cell(t) }
+    }
+    e.cells.thaws = move waiting
+}
+
+fn Engine.thaw_cell(mut e: Engine, t: Thaw) {
+    let stored = e.log.payloads[t.at.to_u64()].clone()
+    let .Some(nested) = read_nested(intent_payload(stored)) else {
+        e.store_failed(b"invalid nested call in the journal")
+        return
+    }
+    let id = nested.id()
+    let .Some(slash) = std.bytes.rfind(id, b"/code-") else {
+        e.store_failed(b"invalid nested call id in the journal")
+        return
+    }
+    let from = resumed_from(stored)
+    let (start, answers) = e.replay_of(t)
+    if from.snapshot.is_empty() && start.is_empty() { return }
+    let acts: Vec<cells.Act> = []
+    let slot = e.cells.live.thaw(mut acts, mut e.out.next_op, cells.Cut {
+        id: t.cell,
+        call_id: id[..slash].to_vec(),
+        snapshot: from.snapshot.to_vec(),
+        start: move start,
+        answers: move answers,
+        output: if e.output_read(t) { [] } else { from.output.to_vec() },
+    })
+    if slot is .Some(s) { e.cells.steps[s.to_u64()] = t.step }
+    e.carry_acts(move acts)
+}
+
+/// What replaces thaw `t`'s snapshot when it does not thaw: the start that the cell's first intent carries, and the answers that each of its intents up to
+/// this one carries, in order, as one JSON array.
+fn Engine.replay_of(e: Engine, t: Thaw) -> (Vec<u8>, Vec<u8>) {
+    let start: Vec<u8> = []
+    let answers: Vec<u8> = []
+    for i in 0..=t.at.to_u64() {
+        let r = e.log.records[i]
+        if r.kind != .Nested || r.tag != .Intent || r.step != t.step || nest_cell(e.log.payloads[i]) != .Some(t.cell) { continue }
+        let from = resumed_from(e.log.payloads[i])
+        if start.is_empty() { start = from.start.to_vec() }
+        if from.answers.len() <= 2 { continue }
+        answers.push(if answers.is_empty() { '[' } else { ',' })
+        answers.push_bytes(from.answers[1..from.answers.len() - 1])
+    }
+    if !answers.is_empty() { answers.push(']') }
+    (start, answers)
+}
+
+/// The cell's pending call is not the one the log holds.
+struct Diverged {}
+
+/// The record of the intent that the log holds for a call of the cell in `slot`. Only the original step and cell claim it, since providers may reuse the id of
+/// an `exec` call.
+fn Engine.stored_nest(e: Engine, slot: u8, payload: [u8]) -> Option<u32> fails { Diverged } {
+    if e.log.records.is_empty() { return .None }
+    // A call's id comes first, with its number in its cell.
+    let end = std.bytes.find(payload, 0, payload.len(), b",\"name\":")
+    if end == payload.len() { return .None }
+    let key = payload[..end + 1]
+    let step = e.cells.steps[slot.to_u64()]
+    let cell = e.cells.live.state.slots[slot.to_u64()].id
+    for i in 0..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.kind != .Nested || r.tag != .Intent || r.step != step || nest_cell(e.log.payloads[i]) != .Some(cell) { continue }
+        let stored = intent_payload(e.log.payloads[i])
+        if !stored.starts_with(key) { continue }
+        if stored != payload && !same_call(stored, payload) { fail Diverged {} }
+        return .Some(i.to_u32())
+    }
+    .None
+}
+
+/// Whether the log's call and the cell's are one. A PreToolUse hook may have replaced the input, and older intents hold no operation id.
+fn same_call(stored: [u8], payload: [u8]) -> bool {
+    let .Some(was) = read_nested(stored) else { return false }
+    let .Some(now) = read_nested(payload) else { return false }
+    let original = was.doc.get_text(core.json.ROOT, b"original") ?? was.input()
+    if without_base(original) != without_base(now.input()) || was.name() != now.name() { return false }
+    match was.doc.get_text(core.json.ROOT, b"operation_id") {
+        .Some(op) => now.doc.get_text(core.json.ROOT, b"operation_id") == .Some(op),
+        .None => true,
+    }
+}
+
+/// The record of the stored result of the nested call whose intent is record `at`, or none when the log holds no outcome or an interrupted one.
+fn Engine.nest_result_at(e: Engine, at: u32) -> Option<u32> {
+    let nest = e.log.records[at.to_u64()].input
+    for i in at.to_u64() + 1..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.kind == .Nested && r.input == nest { return if r.tag == .Result { .Some(i.to_u32()) } else { .None } }
+    }
+    .None
+}
+
+/// The thawed nested call that the log answers next: the one whose result it stored first, so a race that the cell ran before the crash settles as it did, and then
+/// each that a crash cut off.
+fn Engine.next_replay(e: Engine) -> u64 {
+    let best: u64 = 0
+    let first = std.u32.MAX
+    for i in 0..e.cells.replays.len() {
+        let at = e.nest_result_at(e.cells.replays[i].at) ?? std.u32.MAX
+        if at < first {
+            best = i
+            first = at
+        }
+    }
+    best
+}
+
+/// Answers thawed nested call `r` from the log: its stored result, or the crash text as a failure when a crash cut it off (J4).
+fn Engine.replay_nest(mut e: Engine, r: NestReplay) {
+    e.cells.logged = r.op
+    if e.nest_result_at(r.at) is .Some(at) {
+        let stored = e.log.payloads[at.to_u64()].clone()
+        let _ = e.answer_nested(r.op, stored[0].to_u32(), stored[1..])
+    } else {
+        let _ = e.answer_nested(r.op, 1, CRASH)
+    }
+    e.cells.logged = 0
+}
+
+/// The most bytes of each nested result that the text of a lost cell repeats.
+const LOST_RESULT_BYTES: u64 = 2_000
+
+/// The text of cell call `index`, which a crash cut off: the crash text, whether its cell thawed and runs on, and then each nested call its cell made with its
+/// stored result, or as interrupted. The text is zeptos's own, since Codex CLI has no journal.
+fn Engine.lost_cell_text(e: Engine, index: u64) -> Vec<u8> {
+    let out = std.bytes.of_str(CRASH)
+    // An `exec` names its cell by its step, and a `wait` by the cell's id.
+    let waited = e.reply.tool_name(index) == b"wait"
+    let cell: Option<u32> = if waited { e.waited_cell(index) } else { .None }
+    if waited && cell.is_none() { return out }
+    let step = e.reply.calls[index].step
+    let live: Option<u32> = .None
+    for s in 0..e.cells.live.state.slots.len() {
+        let id = e.cells.live.state.slots[s].id
+        if id == 0 || live.is_some() { continue }
+        if if waited { Option.Some(id) == cell } else { Option.Some(e.cells.steps[s]) == step } { live = .Some(id) }
+    }
+    if live is .Some(id) {
+        out.push_bytes(" Its cell resumed from its last snapshot and runs on as exec cell ${id}: read it with wait. Each nested call below without a result failed in the cell with this text.")
+    }
+    let listed = false
+    for i in 0..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.kind != .Nested || r.tag != .Intent { continue }
+        if if waited { nest_cell(e.log.payloads[i]) != cell } else { Option.Some(r.step) != step } { continue }
+        if !listed {
+            out.push_bytes(if live.is_some() { " The nested calls it made before the crash:" } else { " Its cell is gone and does not run again. The nested calls it made:" })
+        }
+        listed = true
+        out.push_bytes("\n- ")
+        match read_nested(intent_payload(e.log.payloads[i])) {
+            .Some(nested) => out.push_bytes(nested.name()),
+            .None => out.push_bytes("a tool"),
+        }
+        e.push_lost_result(mut out, i.to_u32())
+    }
+    out
+}
+
+fn Engine.push_lost_result(e: Engine, mut out: Vec<u8>, intent: u32) {
+    let .Some(at) = e.nest_result_at(intent) else {
+        out.push_bytes(" was interrupted, so its outcome is unknown.")
+        return
+    }
+    let result = e.log.payloads[at.to_u64()]
+    let text = result[1..]
+    let shown = core.text.floor_prefix(text, LOST_RESULT_BYTES)
+    out.push_bytes(if result[0] == 0 { " returned:\n" } else { " failed:\n" })
+    out.push_bytes(shown)
+    if shown.len() < text.len() { out.push_bytes("\n[${text.len() - shown.len()} more bytes]") }
+}

@@ -41,6 +41,15 @@ void zeptos_blood_result_free(struct zeptos_blood_result *r) {
   zeptos_blood_drop(r, sizeof *r);
 }
 
+uint64_t zeptos_blood_handle_end(struct zeptos_blood_handle *h) {
+  if (h == NULL) return 0;
+  uint64_t box = h->box;
+  // A handle that the host uses again finds no box.
+  h->box = 0;
+  zeptos_blood_drop(h, sizeof *h);
+  return box;
+}
+
 // Copies `bytes` into the result behind `reply`. Returns 0 when no memory is left. An empty text has
 // an address too, since a host reads a NULL one as no result.
 uint32_t zeptos_blood_give(uint64_t reply, const uint8_t *bytes, size_t len) {
@@ -52,4 +61,18 @@ uint32_t zeptos_blood_give(uint64_t reply, const uint8_t *bytes, size_t len) {
   r->text = text;
   r->len = (uint32_t)len;
   return 1;
+}
+
+void zeptos_blood_mark(uint64_t reply, uint32_t kind, uint32_t value, uint64_t id) {
+  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
+  r->kind = kind;
+  r->value = value;
+  r->id = id;
+}
+
+struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box) {
+  if (box == 0) return NULL;
+  struct zeptos_blood_handle *h = zeptos_blood_take(sizeof *h);
+  if (h != NULL) h->box = box;
+  return h;
 }
