@@ -1,0 +1,260 @@
+// Agent events in the envelope of the wire format, `{protocol_version, request_id, seq, type,
+// payload}`, protocol version 1. The order of the members is contract. Ports src/core/events.zig at
+// 1ae7751b.
+//
+// `queued`, `running` and `result` are the lifecycle rows of a request, sent in the same envelope with
+// their fields as the payload.
+namespace core.events
+
+/// The status that ends a run.
+@derive(Copy, Eq, Show)
+pub enum Status { Completed, Cancelled, Failed }
+
+pub fn Status.name(s: Status) -> [u8] {
+    match s {
+        .Completed => b"completed",
+        .Cancelled => b"cancelled",
+        .Failed => b"failed",
+    }
+}
+
+/// What an event says. Every text borrows the engine's bytes.
+@derive(Copy)
+pub enum Payload {
+    /// `steer` names the request that a steered prompt came from, and is none for a request's own
+    /// prompt. `files` is the prompt's files as `attachments.push_blob` writes them. The event names
+    /// each by its media type, name and digest. `meta` is the host's metadata, a JSON object the engine
+    /// checked, or empty.
+    InputAccepted { session_id: [u8], text: [u8], steer: Option<[u8]>, files: [u8], meta: [u8] }
+    /// A UserPromptSubmit hook blocked the prompt of request `steer`, which no model reads.
+    InputBlocked { steer: [u8], reason: [u8] }
+    RunStarted { model: [u8] }
+    AssistantDelta { call_index: u32, text: [u8] }
+    AssistantMessage { call_index: u32, text: [u8] }
+    /// `cost` is the turn's model calls at list price in pico-dollars, or none without a price.
+    /// `output` is the structured output, raw JSON, or empty.
+    RunCompleted { status: Status, model: [u8], input_tokens: u64, output_tokens: u64, cost: Option<u64>, output: [u8] }
+    /// `code` types a failure that a host acts on, such as `model_calls`.
+    RunFailed { status: Status, model: [u8], message: [u8], code: Option<[u8]> }
+    /// A failed attempt of a model call goes again after `delay_ns`. `next_attempt` is `attempt` when
+    /// the machine had no network, since that request never left it. `message` is written as `error`.
+    AttemptRetrying {
+        call_index: u32
+        error_class: [u8]
+        attempt: u8
+        next_attempt: u8
+        max_attempts: u8
+        delay_ns: u64
+        server_requested_delay: bool
+        throttled: bool
+        message: [u8]
+    }
+    /// The request waits behind the running one.
+    Queued
+    /// The queued request starts.
+    Running
+    /// A queued request ended without a run. `steered` says that it went into the running turn.
+    Result { steered: bool }
+    /// The running turn read a steered prompt into its next model call. `steer_index` counts the turn's
+    /// steers from 1.
+    RunSteered { steer_index: u32, instruction_bytes: u64, message_id: [u8] }
+    CompactionStarted { call_index: u32, context_tokens: u64, token_limit: u64 }
+    CompactionCompleted { call_index: u32, usage: core.price.Usage }
+    CompactionFailed { call_index: u32, message: [u8] }
+    /// A piece of a tool call's input as the model writes it.
+    ToolInputDelta { call_index: u32, call_id: [u8], tool: [u8], text: [u8] }
+    /// The turn stopped at a safe point before this model call. The request stays open.
+    RunYielded { call_index: u32 }
+}
+
+/// The event's `type`.
+pub fn Payload.name(p: Payload) -> [u8] {
+    match p {
+        .InputAccepted { .. } => b"input.accepted",
+        .InputBlocked { .. } => b"input.blocked",
+        .RunStarted(_) => b"run.started",
+        .AssistantDelta { .. } => b"assistant.delta",
+        .AssistantMessage { .. } => b"assistant.message",
+        .RunCompleted { .. } => b"run.completed",
+        .RunFailed { .. } => b"run.failed",
+        .AttemptRetrying { .. } => b"model.attempt.retrying",
+        .Queued => b"queued",
+        .Running => b"running",
+        .Result(_) => b"result",
+        .RunSteered { .. } => b"run.steered",
+        .CompactionStarted { .. } => b"model.compaction.started",
+        .CompactionCompleted { .. } => b"model.compaction.completed",
+        .CompactionFailed { .. } => b"model.compaction.failed",
+        .ToolInputDelta { .. } => b"tool.input.delta",
+        .RunYielded(_) => b"run.yielded",
+    }
+}
+
+/// Appends an envelope up to its payload's first member. The caller appends the members and `CLOSE`.
+pub fn push_open(mut out: Vec<u8>, request_id: [u8], seq: u64, name: [u8]) {
+    out.push_bytes("{\"protocol_version\":1,\"request_id\":")
+    core.json.push_string(mut out, request_id)
+    push_count(mut out, ",\"seq\":", seq)
+    out.push_bytes(",\"type\":\"")
+    out.push_bytes(name)
+    out.push_bytes("\",\"payload\":{")
+}
+
+/// What follows the last member of a payload.
+pub const CLOSE: str = "}}"
+
+/// Appends an assistant event up to its text, for a caller that holds the text already escaped. The
+/// caller appends the text and `CLOSE_TEXT`, so a streamed token is copied once.
+pub fn push_open_text(mut out: Vec<u8>, request_id: [u8], seq: u64, name: [u8], call_index: u32) {
+    push_open(mut out, request_id, seq, name)
+    push_count(mut out, "\"model_call_index\":", call_index.to_u64())
+    out.push_bytes(",\"item_id\":null,\"phase\":null,\"text\":\"")
+}
+
+pub const CLOSE_TEXT: str = "\"}}"
+
+/// Appends one event.
+pub fn push(mut out: Vec<u8>, request_id: [u8], seq: u64, payload: Payload) {
+    if payload is .AssistantDelta { call_index, text } | .AssistantMessage { call_index, text } {
+        push_open_text(mut out, request_id, seq, payload.name(), call_index)
+        core.json.push_escaped(mut out, text)
+        out.push_bytes(CLOSE_TEXT)
+        return
+    }
+    push_open(mut out, request_id, seq, payload.name())
+    match payload {
+        .AssistantDelta { .. } | .AssistantMessage { .. } | .Queued | .Running => {},
+        .InputAccepted { session_id, text, steer, files, meta } => {
+            push_text(mut out, "\"session_id\":", session_id)
+            match steer {
+                .Some(id) => push_text(mut out, ",\"kind\":\"steer\",\"request_id\":", id),
+                .None => { out.push_bytes(",\"kind\":\"prompt\"") },
+            }
+            push_text(mut out, ",\"input\":", text)
+            push_files(mut out, files)
+            if !meta.is_empty() {
+                out.push_bytes(",\"meta\":")
+                out.push_bytes(meta)
+            }
+        },
+        .InputBlocked { steer, reason } => {
+            assert !steer.is_empty()
+            push_text(mut out, "\"request_id\":", steer)
+            push_text(mut out, ",\"reason\":", reason)
+        },
+        .RunStarted(model) => push_text(mut out, "\"model\":", model),
+        .RunCompleted { status, model, input_tokens, output_tokens, cost, output } => {
+            push_text(mut out, "\"status\":", status.name())
+            push_text(mut out, ",\"model\":", model)
+            push_count(mut out, ",\"usage\":{\"input_tokens\":", input_tokens)
+            push_count(mut out, ",\"output_tokens\":", output_tokens)
+            if cost is .Some(pico) {
+                out.push_bytes(",\"cost_usd\":")
+                core.price.push_dollars(mut out, pico)
+            }
+            out.push('}')
+            if !output.is_empty() {
+                out.push_bytes(",\"output\":")
+                out.push_bytes(output)
+            }
+        },
+        .RunFailed { status, model, message, code } => {
+            push_text(mut out, "\"status\":", status.name())
+            push_text(mut out, ",\"model\":", model)
+            out.push_bytes(",\"error\":{")
+            if code is .Some(c) {
+                push_text(mut out, "\"code\":", c)
+                out.push(',')
+            }
+            push_text(mut out, "\"message\":", message)
+            out.push('}')
+        },
+        .AttemptRetrying { call_index, error_class, attempt, next_attempt, max_attempts, delay_ns, server_requested_delay, throttled, message } => {
+            // A request that never left the machine is no attempt, so its number goes again.
+            assert next_attempt - attempt <= 1
+            assert attempt >= 1
+            assert next_attempt <= max_attempts
+            push_count(mut out, "\"model_call_index\":", call_index.to_u64())
+            push_text(mut out, ",\"error_class\":", error_class)
+            push_count(mut out, ",\"attempt\":", attempt.to_u64())
+            push_count(mut out, ",\"next_attempt\":", next_attempt.to_u64())
+            push_count(mut out, ",\"max_attempts\":", max_attempts.to_u64())
+            push_count(mut out, ",\"delay_ns\":", delay_ns)
+            push_flag(mut out, ",\"server_requested_delay\":", server_requested_delay)
+            push_flag(mut out, ",\"throttled\":", throttled)
+            push_text(mut out, ",\"error\":", message)
+        },
+        .Result(steered) => {
+            out.push_bytes("\"status\":\"cancelled\",\"cancelled\":true")
+            if steered { out.push_bytes(",\"steered\":true") }
+        },
+        .RunSteered { steer_index, instruction_bytes, message_id } => {
+            assert steer_index >= 1
+            push_count(mut out, "\"steer_index\":", steer_index.to_u64())
+            push_count(mut out, ",\"instruction_bytes\":", instruction_bytes)
+            push_text(mut out, ",\"message_id\":", message_id)
+        },
+        .CompactionStarted { call_index, context_tokens, token_limit } => {
+            push_count(mut out, "\"after_model_call_index\":", call_index.to_u64())
+            push_count(mut out, ",\"active_context_tokens\":", context_tokens)
+            push_count(mut out, ",\"auto_compact_token_limit\":", token_limit)
+        },
+        .CompactionCompleted { call_index, usage } => {
+            push_count(mut out, "\"after_model_call_index\":", call_index.to_u64())
+            out.push_bytes(",\"attempt\":1,\"connection_generation\":0,\"status\":\"completed\",\"usage\":{")
+            push_count(mut out, "\"input_tokens\":", usage.input)
+            push_count(mut out, ",\"cache_creation_input_tokens\":", usage.cache_write)
+            push_count(mut out, ",\"cache_read_input_tokens\":", usage.cache_read)
+            push_count(mut out, ",\"output_tokens\":", usage.output)
+            out.push('}')
+        },
+        .CompactionFailed { call_index, message } => {
+            push_count(mut out, "\"after_model_call_index\":", call_index.to_u64())
+            push_text(mut out, ",\"error\":", message)
+        },
+        .ToolInputDelta { call_index, call_id, tool, text } => {
+            push_count(mut out, "\"model_call_index\":", call_index.to_u64())
+            push_text(mut out, ",\"call_id\":", call_id)
+            push_text(mut out, ",\"tool\":", tool)
+            push_text(mut out, ",\"text\":", text)
+        },
+        .RunYielded(call_index) => push_count(mut out, "\"model_call_index\":", call_index.to_u64()),
+    }
+    out.push_bytes(CLOSE)
+}
+
+/// Appends the `attachments` member of a prompt with files.
+fn push_files(mut out: Vec<u8>, blob: [u8]) {
+    if blob.is_empty() { return }
+    // The engine checked the files when it accepted the command.
+    let .Ok(files) = try core.attachments.read_blob(blob) else {
+        assert false
+        return
+    }
+    out.push_bytes(",\"attachments\":[")
+    for i in 0..files.len() {
+        let file = files[i]
+        out.push_bytes(if i == 0 { "{\"media_type\":\"" } else { ",{\"media_type\":\"" })
+        out.push_bytes(file.kind.media_type())
+        push_text(mut out, "\",\"name\":", file.name)
+        out.push_bytes(",\"sha256\":\"")
+        for b in file.sha256 { out.push_hex(b.to_u64(), 2, .Lower) }
+        out.push_bytes("\"}")
+    }
+    out.push(']')
+}
+
+fn push_text(mut out: Vec<u8>, key: [u8], text: [u8]) {
+    out.push_bytes(key)
+    core.json.push_string(mut out, text)
+}
+
+fn push_count(mut out: Vec<u8>, key: [u8], count: u64) {
+    out.push_bytes(key)
+    core.json.push_uint(mut out, count)
+}
+
+fn push_flag(mut out: Vec<u8>, key: [u8], flag: bool) {
+    out.push_bytes(key)
+    out.push_bytes(if flag { "true" } else { "false" })
+}

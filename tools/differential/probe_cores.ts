@@ -8,6 +8,7 @@ import * as Attachments from './internal/cores/Attachments.ts'
 import * as Cells from './internal/cores/Cells.ts'
 import * as Classify from './internal/cores/Classify.ts'
 import * as Compaction from './internal/cores/Compaction.ts'
+import * as Events from './internal/cores/Events.ts'
 import * as Journal from './internal/cores/Journal.ts'
 import * as Price from './internal/cores/Price.ts'
 import * as Queue from './internal/cores/Queue.ts'
@@ -28,6 +29,7 @@ const scripts = {
   cells: Cells.script,
   classify: Classify.script,
   compaction: Compaction.script,
+  events: Events.script,
   journal: Journal.script,
   price: Price.script,
   queue: Queue.script,
