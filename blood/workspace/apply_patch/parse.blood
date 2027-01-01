@@ -1,0 +1,275 @@
+// The grammar of a patch: its markers, its hunks, and the error for each line that does not fit, with
+// the line's number. It accepts what Codex CLI's parser does in its lenient mode, which also takes a
+// patch wrapped in `<<'EOF'` lines.
+namespace workspace.apply_patch
+
+const BEGIN: str = "*** Begin Patch"
+const END: str = "*** End Patch"
+const ADD: str = "*** Add File: "
+const DELETE: str = "*** Delete File: "
+const UPDATE: str = "*** Update File: "
+const MOVE: str = "*** Move to: "
+const END_OF_FILE: str = "*** End of File"
+const SPACE: [u8; 6] = b" \t\n\r\x0b\x0c"
+
+const NO_BEGIN: str = "invalid patch: The first line of the patch must be '*** Begin Patch'"
+const NO_END: str = "invalid patch: The last line of the patch must be '*** End Patch'"
+const NO_LINES: str = "Update hunk does not contain any lines"
+
+/// Why a patch does not apply.
+pub struct Refused { pub text: Vec<u8> }
+
+fn refused(parts: [[u8]]) -> Refused { Refused { text: core.text.concat(parts) } }
+
+/// A line that a chunk keeps, by its place among the old lines and among the new ones. It stays in the
+/// file with its own ending.
+@derive(Copy)
+struct Kept { old: u64, new: u64 }
+
+/// Where a line lies in the patch.
+@derive(Copy)
+struct Span { from: u64, to: u64 }
+
+fn Span.is_empty(s: Span) -> bool { s.from == s.to }
+
+/// One change of a file: the lines it expects and those it leaves.
+struct Chunk {
+    context: Option<Span> = Option.None
+    old: Vec<Span> = []
+    new: Vec<Span> = []
+    kept: Vec<Kept> = []
+    /// The old lines are the last of the file.
+    at_end: bool = false
+}
+
+fn Chunk.is_empty(c: Chunk) -> bool { c.old.is_empty() && c.new.is_empty() }
+
+@derive(Copy, Eq)
+enum Action {
+    Add
+    Delete
+    Update
+}
+
+struct Hunk {
+    path: Vec<u8>
+    action: Action
+    /// The file that an addition writes.
+    contents: Vec<u8> = []
+    chunks: Vec<Chunk> = []
+    move_to: Option<Vec<u8>> = Option.None
+}
+
+@derive(Copy, Eq)
+enum Mode {
+    Unstarted
+    Header
+    Add
+    Update
+    Ended
+}
+
+struct Parser {
+    mode: Mode = .Unstarted
+    hunks: Vec<Hunk> = []
+    line: u64 = 0
+    /// The line of the last `*** Update File: `.
+    update_line: u64 = 0
+}
+
+/// The hunks of `text`, a patch without white space around it, with their paths normalized.
+fn parse(text: [u8]) -> Vec<Hunk> fails { Refused } {
+    let lines: Vec<[u8]> = []
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        lines.push(without_returns(text[at..end]))
+        starts.push(at)
+        at = end + 1
+    }
+    let from: u64 = 0
+    let to = lines.len()
+    if !is_bounded(lines, from, to) {
+        let wrapped = to >= 4 && (lines[0] == b"<<EOF" || lines[0] == b"<<'EOF'" || lines[0] == b"<<\"EOF\"")
+        if !wrapped || !std.bytes.ends_with(lines[to - 1], "EOF") || !is_bounded(lines, 1, to - 1) {
+            fail refused([if to > 0 && is_marker(lines[0], BEGIN) { NO_END } else { NO_BEGIN }])
+        }
+        from = 1
+        to -= 1
+    }
+    let p = Parser {}
+    // The last line ends the patch whatever white space surrounds it, which an update keeps elsewhere.
+    for i in from..to - 1 { p.take(lines[i], starts[i])? }
+    p.line += 1
+    p.end_update(END, true)?
+    if p.hunks.is_empty() { fail refused(["No files were modified."]) }
+    p.hunks
+}
+
+fn without_returns(line: [u8]) -> [u8] from { line } {
+    let end = line.len()
+    while end > 0 && line[end - 1] == '\r' { end -= 1 }
+    line[..end]
+}
+
+fn is_marker(line: [u8], marker: str) -> bool { std.bytes.eq(core.text.trim(line, SPACE), marker) }
+
+fn is_bounded(lines: Vec<[u8]>, from: u64, to: u64) -> bool {
+    from < to && is_marker(lines[from], BEGIN) && is_marker(lines[to - 1], END)
+}
+
+fn Parser.wrong(p: Parser, parts: [[u8]]) -> Refused {
+    refused(["invalid hunk at line ", core.text.decimal(p.line), ", ", core.text.concat(parts)])
+}
+
+fn Parser.unexpected(p: Parser, line: [u8]) -> Refused {
+    p.wrong([
+        "Unexpected line found in update hunk: '", line
+        "'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+    ])
+}
+
+fn Parser.no_context(p: Parser, line: [u8]) -> Refused {
+    p.wrong(["Expected update hunk to start with a @@ context marker, got: '", line, "'"])
+}
+
+/// Reads the line that starts at `at` of the patch.
+fn Parser.take(mut p: Parser, line: [u8], at: u64) fails { Refused } {
+    p.line += 1
+    match p.mode {
+        .Unstarted => {
+            if !is_marker(line, BEGIN) { fail refused([NO_BEGIN]) }
+            p.mode = .Header
+        },
+        .Header | .Add => {
+            let trimmed = core.text.trim(line, SPACE)
+            if p.header(trimmed)? { return }
+            if p.mode == .Header || line.is_empty() || line[0] != '+' {
+                fail p.wrong([
+                    "'", trimmed
+                    "' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'"
+                ])
+            }
+            let last = p.hunks.len() - 1
+            p.hunks[last].contents.push_bytes(line[1..])
+            p.hunks[last].contents.push('\n')
+        },
+        .Update => p.update(line, at)?,
+        .Ended => if !core.text.trim(line, SPACE).is_empty() { fail refused([NO_END]) },
+    }
+}
+
+/// Reads a line that opens a file or ends the patch, and returns whether it was one.
+fn Parser.header(mut p: Parser, line: [u8]) -> bool fails { Refused } {
+    let is_end = std.bytes.eq(line, END)
+    if !is_end && !std.bytes.starts_with(line, ADD) && !std.bytes.starts_with(line, DELETE) && !std.bytes.starts_with(line, UPDATE) {
+        return false
+    }
+    p.end_update(line, is_end)?
+    if is_end {
+        p.mode = .Ended
+    } else if std.bytes.starts_with(line, ADD) {
+        p.hunks.push(Hunk { path: normal(line[ADD.len()..]), action: .Add })
+        p.mode = .Add
+    } else if std.bytes.starts_with(line, DELETE) {
+        p.hunks.push(Hunk { path: normal(line[DELETE.len()..]), action: .Delete })
+        p.mode = .Header
+    } else {
+        p.hunks.push(Hunk { path: line[UPDATE.len()..].to_vec(), action: .Update })
+        p.mode = .Update
+        p.update_line = p.line
+    }
+    true
+}
+
+/// Whether the last chunk of the last hunk is there and holds no line.
+fn Parser.is_chunk_empty(p: Parser) -> bool {
+    let n = p.hunks.len()
+    if n == 0 || p.hunks[n - 1].chunks.is_empty() { return false }
+    p.hunks[n - 1].chunks[p.hunks[n - 1].chunks.len() - 1].is_empty()
+}
+
+/// Checks the update that `line` ends, and normalizes its path, which its errors quote as it was sent.
+fn Parser.end_update(mut p: Parser, line: [u8], is_end: bool) fails { Refused } {
+    if p.mode != .Update { return }
+    let last = p.hunks.len() - 1
+    if p.hunks[last].chunks.is_empty() {
+        fail refused([
+            "invalid hunk at line ", core.text.decimal(p.update_line), ", Update file hunk for path '", p.hunks[last].path, "' is empty"
+        ])
+    }
+    if p.is_chunk_empty() { fail if is_end { p.wrong([NO_LINES]) } else { p.unexpected(line) } }
+    p.hunks[last].path = normal(p.hunks[last].path)
+}
+
+fn Parser.update(mut p: Parser, line: [u8], at: u64) fails { Refused } {
+    let trimmed = trim_end(line)
+    if p.header(trimmed)? { return }
+    let last = p.hunks.len() - 1
+    let is_context = trimmed == b"@@" || std.bytes.starts_with(trimmed, "@@ ")
+    let is_empty = p.is_chunk_empty()
+    let n = p.hunks[last].chunks.len()
+    if n > 0 && p.hunks[last].chunks[n - 1].at_end {
+        if trimmed.is_empty() { return }
+        if !is_context { fail p.no_context(line) }
+    }
+    if n == 0 && p.hunks[last].move_to is .None && std.bytes.starts_with(trimmed, MOVE) {
+        p.hunks[last].move_to = .Some(normal(trimmed[MOVE.len()..]))
+        return
+    }
+    if is_context {
+        if is_empty { fail p.unexpected(line) }
+        p.hunks[last].chunks.push(Chunk { context: if trimmed.len() == 2 { .None } else { .Some(Span { from: at + 3, to: at + trimmed.len() }) } })
+        return
+    }
+    if std.bytes.eq(trimmed, END_OF_FILE) {
+        if is_empty { fail p.wrong([NO_LINES]) }
+        if n > 0 { p.hunks[last].chunks[n - 1].at_end = true }
+        return
+    }
+    let sign: u8 = if line.is_empty() { ' ' } else { line[0] }
+    if sign != ' ' && sign != '+' && sign != '-' { fail if n > 0 && !is_empty { p.no_context(line) } else { p.unexpected(line) } }
+    if n == 0 {
+        p.hunks[last].chunks.push(Chunk {})
+        n = 1
+    }
+    p.hunks[last].chunks[n - 1].take(sign, Span { from: if line.is_empty() { at } else { at + 1 }, to: at + line.len() })
+}
+
+fn Chunk.take(mut c: Chunk, sign: u8, text: Span) {
+    if sign == ' ' { c.kept.push(Kept { old: c.old.len(), new: c.new.len() }) }
+    if sign != '+' { c.old.push(text) }
+    if sign != '-' { c.new.push(text) }
+}
+
+/// `line` without the ASCII white space at its end.
+fn trim_end(line: [u8]) -> [u8] from { line } {
+    let end = line.len()
+    while end > 0 && core.text.holds(SPACE, line[end - 1]) { end -= 1 }
+    line[..end]
+}
+
+/// `path` with `.` dropped and `..` taking a name away. A relative path keeps the `..` it starts with.
+fn normal(path: [u8]) -> Vec<u8> {
+    if std.bytes.starts_with(path, "/") { return workspace.paths.normalize(path) }
+    let names: Vec<[u8]> = []
+    let at: u64 = 0
+    while at < path.len() {
+        let end = std.bytes.find_byte(path, at, path.len(), '/')
+        let name: [u8] = path[at..end]
+        let n = names.len()
+        if name == b".." && n > 0 && names[n - 1] != b".." {
+            names.truncate(n - 1)
+        } else if !name.is_empty() && name != b"." {
+            names.push(name)
+        }
+        at = end + 1
+    }
+    let out: Vec<u8> = []
+    for i in 0..names.len() {
+        if i > 0 { out.push('/') }
+        out.push_bytes(names[i])
+    }
+    out
+}

@@ -1,0 +1,143 @@
+// `apply_patch` of the codex harness. A patch changes files or does nothing: every hunk is parsed, every
+// file read and every change planned before the first write. Ported from
+// src/workspace/apply_patch.zig at 1ae7751b.
+//
+// A file is read as bytes, so one that is not UTF-8 is patched as it is. The line that names a remote
+// environment is not served.
+namespace workspace.apply_patch
+
+enum Step {
+    Write { path: Vec<u8>, bytes: Vec<u8> }
+    Delete(Vec<u8>)
+    /// A file that a later write replaces, so the patch fails here when none is there.
+    Replace(Vec<u8>)
+}
+
+/// Applies `patch` below the absolute `folder`, and returns the summary.
+pub fn apply(patch: [u8], folder: [u8]) -> Vec<u8> needs { workspace.fs.Files } fails { Refused } {
+    let text = core.text.trim(patch, SPACE)
+    let hunks = parse(text)?
+    let targets = targets_of(hunks, folder)?
+    let originals: Vec<Vec<u8>> = []
+    for h in hunks {
+        if !(h.action == .Update) { continue }
+        let path = workspace.paths.join(folder, h.path)
+        originals.push((read_all(path) catch { e => fail refused(["Failed to read file to update ", path, ": ", e.text()]) }))
+    }
+
+    let steps: Vec<Step> = []
+    let added: Vec<[u8]> = []
+    let modified: Vec<[u8]> = []
+    let deleted: Vec<u64> = []
+    let updates: u64 = 0
+    for i in 0..hunks.len() {
+        let path: [u8] = hunks[i].path
+        match hunks[i].action {
+            .Add => {
+                // An addition after a deletion of the same file is one write.
+                match deleted.find_index({ d => targets[d] == targets[i] }) {
+                    .Some(at) => {
+                        for s in mut steps { if s is .Delete(p) && p == hunks[deleted[at]].path { s = .Replace(p.clone()) } }
+                        let _ = try deleted.remove(at)
+                        modified.push(path)
+                    },
+                    .None => added.push(path),
+                }
+                steps.push(.Write { path: path.to_vec(), bytes: hunks[i].contents.clone() })
+            },
+            .Delete => {
+                steps.push(.Delete(path.to_vec()))
+                deleted.push(i)
+            },
+            .Update => {
+                let bytes = change(originals[updates], text, hunks[i].chunks, path)?
+                updates += 1
+                match hunks[i].move_to {
+                    .Some(to) => {
+                        steps.push(.Write { path: to.clone(), bytes })
+                        steps.push(.Delete(path.to_vec()))
+                        modified.push(to[..])
+                    },
+                    .None => {
+                        steps.push(.Write { path: path.to_vec(), bytes })
+                        modified.push(path)
+                    },
+                }
+            },
+        }
+    }
+    for s in steps { s.run(folder)? }
+
+    let out: Vec<u8> = b"Success. Updated the following files:\n"
+    for path in added { push_line(mut out, 'A', path) }
+    for path in modified { push_line(mut out, 'M', path) }
+    for i in deleted { push_line(mut out, 'D', hunks[i].path) }
+    out
+}
+
+fn push_line(mut out: Vec<u8>, mark: u8, path: [u8]) {
+    out.push(mark)
+    out.push(' ')
+    out.push_bytes(path)
+    out.push('\n')
+}
+
+/// The file that each hunk names. Two hunks may share one only as a deletion and then an addition.
+fn targets_of(hunks: Vec<Hunk>, folder: [u8]) -> Vec<Vec<u8>> fails { Refused } {
+    let targets: Vec<Vec<u8>> = []
+    let named: Vec<Vec<u8>> = []
+    let deleted: Vec<Vec<u8>> = []
+    for h in hunks {
+        let target = normal(workspace.paths.join(folder, h.path))
+        targets.push(target.clone())
+        if h.action == .Add && deleted.find_index({ d => d == target }) is .Some(i) {
+            let _ = try deleted.swap_remove(i)
+            continue
+        }
+        if h.action == .Delete { deleted.push(target.clone()) }
+        claim(mut named, target)?
+        if h.move_to is .Some(to) { claim(mut named, normal(workspace.paths.join(folder, to)))? }
+    }
+    targets
+}
+
+fn claim(mut named: Vec<Vec<u8>>, target: [u8]) fails { Refused } {
+    for n in named { if n[..] == target { fail refused(["multiple operations target ", target]) } }
+    named.push(target.to_vec())
+}
+
+fn read_all(path: [u8]) -> Vec<u8> needs { workspace.fs.Files } fails { workspace.fs.Problem } {
+    let bytes: Vec<u8> = []
+    let chunk: Vec<u8> = std.Vec.zeroed_u8(64 << 10)
+    while true {
+        let n = workspace.fs.Files.read(path, bytes.len(), mut chunk)?
+        if n == 0 { break }
+        bytes.push_bytes(chunk[..n])
+    }
+    bytes
+}
+
+fn Step.run(s: Step, folder: [u8]) needs { workspace.fs.Files } fails { Refused } {
+    match s {
+        .Write { path, bytes } => {
+            let target = workspace.paths.join(folder, path)
+            if std.bytes.rfind_byte(target, '/') is .Some(slash) {
+                workspace.fs.Files.make_path(if slash == 0 { "/" } else { target[..slash] }) catch {
+                    e => fail refused(["Failed to create parent directories for ", target, ": ", e.text()])
+                }
+            }
+            workspace.fs.Files.write_atomic(target, bytes) catch { e => fail refused(["Failed to write file ", target, ": ", e.text()]) }
+        },
+        .Delete(path) => remove(folder, path)?,
+        .Replace(path) => {
+            let target = workspace.paths.join(folder, path)
+            let found = try workspace.fs.Files.stat(target, false)
+            if !(found is .Ok(stat) && stat.kind != .Directory) { remove(folder, path)? }
+        },
+    }
+}
+
+fn remove(folder: [u8], path: [u8]) needs { workspace.fs.Files } fails { Refused } {
+    let target = workspace.paths.join(folder, path)
+    workspace.fs.Files.remove(target) catch { e => fail refused(["Failed to delete file ", target, ": ", e.text()]) }
+}
