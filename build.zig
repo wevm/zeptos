@@ -1897,6 +1897,11 @@ fn zeptosWith(b: *std.Build, name: []const u8, modules: Modules, strip: bool, sa
         program.link_data_sections = true;
         program.link_gc_sections = true;
     }
+    const target = modules.target.result;
+    if (target.os.tag == .macos and target.cpu.arch == .aarch64) program.root_module.addCSourceFile(.{
+        .file = b.path("bindings/zig/cli/late.S"),
+        .language = .assembly_with_preprocessor,
+    });
     return program;
 }
 

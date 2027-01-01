@@ -876,6 +876,14 @@ fn stringValue(field: ?core.json.String) ?[]const u8 {
     return if (field) |f| f.value else null;
 }
 
+/// What a session allocates from. Blood allocates from the system's heap, and a second heap takes
+/// 64 KB more on a Mac.
+fn sessionAllocator(init: std.process.Init) std.mem.Allocator {
+    const builtin = @import("builtin");
+    if (builtin.mode == .debug) return init.gpa;
+    return if (builtin.os.tag == .macos) std.heap.c_allocator else std.heap.smp_allocator;
+}
+
 /// Runs `zeptos exec` or `zeptos send`, and returns whether it completed. Sets `yielded` when the turn
 /// stopped at `--deadline`, which is neither.
 fn exec(
@@ -885,7 +893,7 @@ fn exec(
     send: bool,
     yielded: *bool,
 ) !bool {
-    const gpa = if (@import("builtin").mode == .debug) init.gpa else std.heap.smp_allocator;
+    const gpa = sessionAllocator(init);
     // The deadline counts from the start, before any setup.
     const started_ms = std.Io.Timestamp.now(init.io, .real).toMilliseconds();
     const options = parseOptions(args, send) catch {
@@ -1679,7 +1687,7 @@ fn chatgptIssuer(env: *const std.process.Environ.Map) ?host_mod.login.Issuer {
 /// one at a
 /// time until the process ends. False on a refused option, after printing why.
 fn serveHand(init: std.process.Init, out: *std.Io.Writer, args: []const []const u8) !bool {
-    const gpa = if (@import("builtin").mode == .debug) init.gpa else std.heap.smp_allocator;
+    const gpa = sessionAllocator(init);
     var listen: ?[]const u8 = null;
     var name: []const u8 = "zeptos";
     var token: ?[]const u8 = init.environ_map.get("ZEPTOS_RUNNER_TOKEN");
