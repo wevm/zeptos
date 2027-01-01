@@ -89,12 +89,12 @@ pub fn hand_cancel_turn(reply: u64, id: u64, bits: u32, session: [u8]) -> u32 ne
 /// A result without a text, which only its kind describes: 1 for a frame the brain skips, and 2 for bytes
 /// that end the call.
 fn give_kind(reply: u64, kind: u32) -> u32 needs { Shim } {
-    Shim.mark(reply, kind, 0, 0)
+    Shim.mark(reply, kind, 0, 0, 0)
     Shim.give(reply, "")
 }
 
 fn give_outcome(reply: u64, text: [u8], is_error: bool) -> u32 needs { Shim } {
-    if is_error { Shim.mark_error(reply) }
+    Shim.mark(reply, 0, 0, if is_error { 1 } else { 0 }, 0)
     Shim.give(reply, text)
 }
 
@@ -108,9 +108,9 @@ pub fn hand_catalog(reply: u64, text: [u8]) -> u32 needs { Shim } {
     let .Ok(d) = try parse_frame(text) else { return give_kind(reply, 1) }
     let .Ok(.Catalog(catalog)) = try core.remote.read_frame(d) else { return give_kind(reply, 1) }
     if d.kind(catalog.definitions) != .Array { return give_kind(reply, 1) }
-    Shim.mark(reply, 0, d.count(catalog.definitions), 0)
+    Shim.mark(reply, 0, d.count(catalog.definitions), if catalog.tools_only { 1 } else { 0 }, 0)
     if catalog.workspace is .Some(workspace) && Shim.give_extra(reply, workspace) == 0 { return 0 }
-    give_outcome(reply, catalog.name ?? b"hand", catalog.tools_only)
+    Shim.give(reply, catalog.name ?? b"hand")
 }
 
 /// Reads the reply to request `id`: what the model reads for `what` 0, a cell's output JSON for 1, and the
@@ -226,7 +226,7 @@ fn give_step(reply: u64, step: Option<core.offload.Step>) -> u32 needs { Shim } 
     match step {
         .None => 0,
         .Some(.Call { side, input }) => {
-            Shim.mark(reply, if side == .Here { 1 } else { 2 }, 0, 0)
+            Shim.mark(reply, if side == .Here { 1 } else { 2 }, 0, 0, 0)
             Shim.give(reply, input)
         },
         .Some(.Done { text, is_error }) => give_outcome(reply, text, is_error),

@@ -25,11 +25,11 @@ pub fn hand_server_close(raw: u64) {
 pub fn hand_server_pricing_error(reply: u64, text: [u8]) -> u32 needs { Shim } {
     match move try hand.Pricing.parse(text) {
         .Ok(_) => {
-            Shim.mark(reply, 1, 0, 0)
+            Shim.mark(reply, 1, 0, 0, 0)
             Shim.give(reply, "")
         },
         .Err(bad) => {
-            Shim.mark_error(reply)
+            Shim.mark(reply, 0, 0, 1, 0)
             Shim.give(reply, bad.text)
         },
     }

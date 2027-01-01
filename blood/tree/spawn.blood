@@ -1,0 +1,312 @@
+// How a child starts: the `spawn_agent` tool of a model, and the children that the host creates under a
+// key of its own.
+namespace tree
+
+/// A provider by its id, empty for the root's, and the harness that runs the child's model there.
+pub struct Placement {
+    pub provider: Vec<u8>
+    pub harness: Harness
+}
+
+/// Where the host puts the child of a `spawn_agent` call, which names a provider by its id and whose
+/// models only the host knows.
+pub enum Place {
+    /// The parent's provider, which the call named or left out.
+    Parent
+    Other { placement: Placement }
+    /// The call names a provider that the tool does not list.
+    Unknown
+    /// The call names another provider and no model.
+    NoModel
+    /// The named provider does not run the model for agents of this tree.
+    Unserved
+    /// The call names no provider, and its model belongs to this one, not to the parent's. The tree never
+    /// guesses who pays.
+    Elsewhere { provider: Vec<u8> }
+}
+
+/// What the host tells of a caller, and of the child that a call can start.
+pub struct Context {
+    /// The caller's.
+    pub model: Vec<u8>
+    pub effort: Vec<u8>
+    pub hand: Vec<u8>
+    /// The session id of a child, as 32 hexadecimal digits.
+    pub session: Vec<u8>
+    pub place: Place = Place.Parent
+}
+
+/// A child that the host creates.
+pub struct Child {
+    /// Names the creation under this parent, so a repeat returns the same child.
+    pub key: Vec<u8>
+    pub prompt: Vec<u8>
+    /// Its first turn is a conversation with the host.
+    pub foreground: bool = false
+    pub completion: Option<Vec<Target>> = .None
+    pub model: Option<Vec<u8>> = .None
+    /// None keeps the parent's provider. Another one needs `model`.
+    pub placement: Option<Placement> = .None
+    pub hand: Option<Vec<u8>> = .None
+}
+
+@derive(Copy)
+pub enum Creation {
+    Created { id: u32 }
+    Refused { reason: core.tree.Refusal }
+    /// The host cannot run another session.
+    Failed
+}
+
+/// Why no child was created.
+@derive(Copy, Eq)
+pub enum CreateError {
+    /// The key names a child that was created otherwise.
+    Conflict
+    Invalid
+    /// The parent or a recipient is no node.
+    Unknown
+}
+
+const TEXT_SCHEMA: str = "{\"type\":\"string\"}"
+/// The key of a child that a model spawned in the foreground.
+const FOREGROUND_KEY: str = "agent-foreground"
+const MAX_KEY: u64 = 96
+
+/// What a new node starts with, its inherited values filled in.
+struct Start {
+    task: Vec<u8>
+    schema: Vec<u8>
+    key: Vec<u8> = []
+    foreground: bool
+    route: Vec<u32>
+    model: Vec<u8>
+    effort: Vec<u8>
+    hand: Vec<u8>
+    /// None for the parent's provider.
+    placement: Option<Placement>
+    label: Vec<u8> = []
+    session: Vec<u8>
+}
+
+/// Creates a child of `parent` for the host, or finds the one that its key created. The saved row is the
+/// receipt of the creation and the task to resume before the child's journal has an entry.
+pub fn Table.create_child(mut t: Table, parent: u32, move child: Child, context: Context) -> Creation needs { Hooks } fails { CreateError } {
+    if !t.has(parent) { fail CreateError.Unknown }
+    let fallback: Target = if child.prompt.is_empty() { .Host } else { .Parent }
+    let route = match child.completion {
+        .Some(targets) => resolve(parent, targets),
+        .None => resolve(parent, [fallback]),
+    }
+    if child.prompt.is_empty() && (!child.foreground || !route.is_empty()) { fail CreateError.Invalid }
+    if !is_host_key(child.key) { fail CreateError.Invalid }
+    if child.model is .Some(model) { if model.is_empty() { fail CreateError.Invalid } }
+    // A model of one provider means nothing on another, so a change of provider names both.
+    let moves = match child.placement {
+        .Some(p) => p.provider != t.agents[parent.to_u64()].provider,
+        .None => false,
+    }
+    if moves && child.model.is_none() { fail CreateError.Invalid }
+    if t.created_id(parent, child.key) is .Some(id) {
+        if !t.is_same(id, child, route) { fail CreateError.Conflict }
+        return .Created(id)
+    }
+    if !t.status(parent).is_open() { return .Refused(.NotRunning) }
+    if !t.reaches(route) { fail CreateError.Unknown }
+    let Child { key, prompt, foreground, model, placement, hand, .. } = move child
+    let above = t.agents[parent.to_u64()]
+    let root = parent == core.tree.ROOT
+    let start = Start {
+        task: prompt,
+        schema: std.bytes.of_str(TEXT_SCHEMA),
+        key,
+        foreground,
+        route,
+        model: model ?? (if root { context.model.clone() } else { above.model.clone() }),
+        // An effort of the parent's model may not exist on the child's.
+        effort: if moves { [] } else if root { context.effort.clone() } else { above.thinking.clone() },
+        hand: hand ?? (if root { context.hand.clone() } else { above.hand.clone() }),
+        placement: if moves { placement } else { .None },
+        session: context.session.clone(),
+    }
+    t.start_child(parent, start)
+}
+
+/// Whether a host's creation can use `key`. The tree keeps two prefixes for itself.
+fn is_host_key(key: [u8]) -> bool {
+    if key.is_empty() || key.len() > MAX_KEY { return false }
+    for b in key { if b < 32 || b == 127 { return false } }
+    !std.bytes.starts_with(key, "agent-") && !std.bytes.starts_with(key, "host-message-")
+}
+
+fn Table.created_id(t: Table, parent: u32, key: [u8]) -> Option<u32> {
+    for i in 1..t.agents.len() {
+        if t.state.nodes[i].parent == parent && t.agents[i].create_id == key { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Whether `child` asks for what node `id` was created with.
+fn Table.is_same(t: Table, id: u32, child: Child, route: [u32]) -> bool {
+    let a = t.agents[id.to_u64()]
+    if child.placement is .Some(p) { if p.provider != a.provider { return false } }
+    if child.model is .Some(model) { if model != a.model { return false } }
+    if child.hand is .Some(hand) { if hand != a.hand { return false } }
+    child.foreground == a.conversation && a.initial == route && child.prompt == a.task
+}
+
+fn Table.start_child(mut t: Table, parent: u32, move start: Start) -> Creation needs { Hooks } {
+    let above = parent.to_u64()
+    // D-10 applies only to a model's call in a conversation. A child of the host reports as usual.
+    let chat = start.key.is_empty() && parent != core.tree.ROOT && t.agents[above].chat
+    let hosted = !start.key.is_empty()
+    if t.is_full() || !t.reserve() { return .Refused(.Full) }
+    let caller = if chat || hosted { core.tree.HOST } else { parent }
+    let id = t.state.count()
+    if t.state.step(.Spawn { caller, parent, grant: 0 }) is .Refused(reason) { return .Refused(reason) }
+    assert t.state.count() == id + 1
+    let Start { task, schema, key, foreground, route, model, effort, hand, placement, label, session } = move start
+    let host_only = foreground || route != [parent]
+    let provider = t.agents[above].provider.clone()
+    let harness = t.harness(parent)
+    if move placement is .Some(p) {
+        let Placement { provider: other, harness: its } = move p
+        provider = other
+        harness = its
+    }
+    let at = id.to_u64()
+    t.agents.push(Agent {
+        task,
+        create_id: key,
+        foreground,
+        initial: if hosted { route.clone() } else { [] },
+        conversation: foreground,
+        host_only,
+        virgin: foreground,
+        schema,
+        model,
+        harness: if provider.is_empty() { .None } else { .Some(harness) },
+        provider,
+        hand,
+        label,
+        thinking: effort,
+        session,
+        to_chat: chat,
+    })
+    if host_only && !route.is_empty() { t.track(id, "agent-task", route) }
+    if !t.agents[at].task.is_empty() {
+        let command = t.task_command(id)
+        t.agents[at].mail.push(.Command(command))
+    }
+    if foreground {
+        t.state.nodes[at].status = .Completed
+        t.state.nodes[at].parked = t.agents[at].task.is_empty()
+    } else {
+        t.state.step(.Start { node: id })
+    }
+    if hosted { t.save(id) }
+    if t.state.node(id).parked { return .Created(id) }
+    let posted = Hooks.post(id)
+    if !hosted { t.save(id) }
+    if posted { return .Created(id) }
+    // No drive runs and none starts, so the node closes before anyone sees it run.
+    let _ = try t.close_subtree(core.tree.HOST, id)
+    .Failed
+}
+
+const BAD_COMPLETION: str = "Use host, parent or an open agent ID, alone or in a list of 1 to 16."
+const BAD_MODE: str = "mode must be foreground or background"
+
+/// Runs the `spawn_agent` of `caller`.
+fn Table.spawn(mut t: Table, caller: u32, d: core.json.Doc, context: Context) -> Vec<u8> needs { Hooks } fails { Rejected } {
+    let top = core.json.ROOT
+    let foreground = false
+    if d.get(top, "mode").is_some() {
+        let mode = d.get_text(top, "mode") ?? fail rejected(BAD_MODE)
+        foreground = mode == b"foreground"
+        if !foreground && mode != b"background" { fail rejected(BAD_MODE) }
+    }
+    let prompt = text_or(d, "prompt", "prompt must be a string")?
+    if d.get(top, "role").is_some() || d.get(top, "task").is_some() { fail rejected("Use prompt instead of role and task.") }
+    if !foreground && prompt.is_empty() { fail rejected("A background agent needs a prompt.") }
+    let fallback: Target = if prompt.is_empty() { .Host } else { .Parent }
+    let route = resolve(caller, read_completion(d, fallback)?)
+    if prompt.is_empty() && !route.is_empty() { fail rejected("A child without a prompt has no result to report.") }
+    // The core checks the parent at the spawn (E5). Only an explicit route can add peers.
+    if d.get(top, "completion").is_some() && !t.reaches(route) { fail rejected(BAD_COMPLETION) }
+    let harness = t.harness(caller).name()
+    if d.get_text(top, "harness") is .Some(name) {
+        if !std.slice.eq(name, harness) {
+            fail joined(["harness ", name, " is not served for agents; omit it to inherit ", harness])
+        }
+    }
+    let provider = text_or(d, "provider", "provider must be a string")?
+    let named = d.get_text(top, "model")
+    let placement: Option<Placement> = match context.place {
+        .Parent => .None,
+        .Other(p) => .Some(p.clone()),
+        .Unknown => fail joined(["provider ", provider, " is not one that spawn_agent lists"]),
+        .NoModel => fail joined(["Name a model of provider ", provider, ". Yours does not run there."]),
+        .Unserved => fail joined(["provider ", provider, " does not run ", named ?? [], " for agents here"]),
+        .Elsewhere(id) => fail joined([named ?? [], " is a model of provider ", id, ". Set provider to run the child there."]),
+    }
+    let label = text_or(d, "label", "label must be a string")?
+    if d.get(top, "label").is_some() && !t.config.labels.contains(label.to_vec()) {
+        fail joined(["label ", label, " is not one that spawn_agent lists"])
+    }
+    // No host meters what its agents spend, so a budget is refused before the child exists.
+    if d.get(top, "budget_usd") is .Some(budget) {
+        if d.kind(budget) != .Null { fail rejected("budget_usd is not offered here: this host does not meter what agents spend") }
+    }
+    let schema = read_contract(d, foreground)?
+    let above = t.agents[caller.to_u64()]
+    let root = caller == core.tree.ROOT
+    // An agent without an effort runs on its model's default, and so do the agents it starts. An effort
+    // of the parent's model may not exist on another provider's.
+    let inherited: [u8] = if placement.is_some() { [] } else if root { context.effort } else { above.thinking }
+    let start = Start {
+        task: prompt.to_vec(),
+        schema,
+        key: if foreground { std.bytes.of_str(FOREGROUND_KEY) } else { [] },
+        foreground,
+        route,
+        model: (named ?? context.model).to_vec(),
+        effort: (d.get_text(top, "thinking") ?? inherited).to_vec(),
+        hand: if root { context.hand.clone() } else { above.hand.clone() },
+        placement,
+        label: label.to_vec(),
+        session: context.session.clone(),
+    }
+    match t.start_child(caller, start) {
+        .Created(id) => t.start_receipt(id),
+        .Refused(reason) => fail Rejected { text: refusal_text(reason, caller) },
+        .Failed => fail rejected("the host cannot start another agent session"),
+    }
+}
+
+/// The recipients that a call names as `completion`, or `fallback`.
+fn read_completion(d: core.json.Doc, fallback: Target) -> Vec<Target> fails { Rejected } {
+    match d.get(core.json.ROOT, "completion") {
+        .Some(at) => targets_of(d, at) ?? fail rejected(BAD_COMPLETION),
+        .None => [fallback],
+    }
+}
+
+/// The string member `name` of a call, empty when missing. Another kind is refused with `problem`.
+fn text_or(d: core.json.Doc, name: [u8], problem: str) -> [u8] from { d } fails { Rejected } {
+    if d.get_text(core.json.ROOT, name) is .Some(text) { return text }
+    if d.get(core.json.ROOT, name).is_some() { fail rejected(problem) }
+    []
+}
+
+fn read_contract(d: core.json.Doc, foreground: bool) -> Vec<u8> fails { Rejected } {
+    let found = d.get(core.json.ROOT, "output_contract")
+    let at = found ?? core.json.ROOT
+    if found.is_none() || d.kind(at) == .Null { return std.bytes.of_str(TEXT_SCHEMA) }
+    if foreground { fail rejected("Only background agents take output_contract.") }
+    contract_schema(d, at) catch {
+        BadContract.Invalid => fail rejected("output_contract is not a valid contract node"),
+        BadContract.Duplicate => fail rejected("duplicate output_contract field name"),
+        BadContract.EmptyEnum => fail rejected("output_contract string_enum requires at least one value"),
+    }
+}
