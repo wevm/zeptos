@@ -1,0 +1,67 @@
+// A host tool's entry in Code Mode's `exec` description: its heading, its description, and its TypeScript
+// declaration, as Codex CLI renders a nested tool (`build_exec_tool_description_and_definitions` in
+// codex-rs/code-mode-protocol/src/description.rs, openai/codex rust-v0.174.0). Ports src/core/declaration.zig
+// at 1ae7751b.
+//
+// The declaration is `declare const tools: { name(args: T): Promise<unknown>; };`, where `T` is the input
+// schema as TypeScript (schema.blood). An action's stands in its namespace (name.blood).
+namespace core.declaration
+
+/// The most arrays and objects that may hold one another in a schema, as serde_json bounds them.
+const MAX_DEPTH: u64 = 127
+
+fn parse_schema(schema: [u8]) -> core.json.Doc fails { core.json.Malformed } {
+    let d = core.json.parse(schema)?
+    if d.depth() > MAX_DEPTH { fail core.json.Malformed {} }
+    d
+}
+
+/// Appends the entry of tool `name`. `schema` is its input schema. With `nest`, an action's entry declares
+/// it in its namespace.
+pub fn push_entry(mut out: Vec<u8>, name: [u8], description: [u8], schema: [u8], nest: bool) fails { core.json.Malformed } {
+    let d = parse_schema(schema)?
+    let nested: Option<Action> = if nest { action(name) } else { .None }
+    out.push_bytes("### `")
+    if nested is .Some(a) {
+        out.push_bytes(a.space)
+        out.push('.')
+        out.push_bytes(a.name)
+    } else {
+        push_global_name(mut out, name)
+    }
+    out.push('`')
+    if nested.is_some() || !is_global_name(name, name) {
+        out.push_bytes(" (`")
+        out.push_bytes(name)
+        out.push_bytes("`)")
+    }
+    // An empty description leaves the declaration first.
+    let sample = description.to_vec()
+    sample.push_bytes("\n\n")
+    push_rendered(mut sample, name, nested, render_schema(d), UNKNOWN)
+    out.push('\n')
+    out.push_bytes(core.text.trim(sample, WHITESPACE))
+}
+
+/// Appends the declaration of tool `name`, whose promise resolves to `output`, such as `CallToolResult` for
+/// an MCP tool.
+pub fn push_declaration(mut out: Vec<u8>, name: [u8], schema: [u8], output: [u8]) fails { core.json.Malformed } {
+    let d = parse_schema(schema)?
+    push_rendered(mut out, name, .None, render_schema(d), output)
+}
+
+fn push_rendered(mut out: Vec<u8>, name: [u8], nested: Option<Action>, args: [u8], output: [u8]) {
+    out.push_bytes("exec tool declaration:\n```ts\ndeclare const tools: { ")
+    if nested is .Some(a) {
+        out.push_bytes(a.space)
+        out.push_bytes(": { ")
+        out.push_bytes(a.name)
+    } else {
+        push_global_name(mut out, name)
+    }
+    out.push_bytes("(args: ")
+    out.push_bytes(args)
+    out.push_bytes("): Promise<")
+    out.push_bytes(output)
+    out.push_bytes(if nested.is_some() { ">; }; };\n```" } else { ">; };\n```" })
+}
