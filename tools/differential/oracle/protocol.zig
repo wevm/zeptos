@@ -55,7 +55,7 @@ fn string(w: *Writer, text: []const u8) !void {
 
 fn finished(w: *Writer, reason: messages.StopReason, raw: []const u8, usage: messages.Usage) !void {
     try w.print("finished {d} {d} {d} {d} {d} ", .{
-        @backingInt(reason),      usage.input_tokens,       usage.output_tokens,
+        @backingInt(reason),     usage.input_tokens,       usage.output_tokens,
         usage.cache_read_tokens, usage.cache_write_tokens,
     });
     try string(w, raw);
