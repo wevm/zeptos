@@ -1,0 +1,79 @@
+// What a process says about itself: its version and its login, in answer to `initialize`.
+namespace claude_code
+
+/// The oldest Claude Code whose `tools/call` names its `tool_use_id`.
+const MIN_VERSION: [u32; 3] = [2, 1, 302]
+
+/// Reads `2.1.337` or `2.1.337 (Claude Code)`. A suffix after the patch is ignored.
+fn read_version(text: [u8]) -> Option<[u32; 3]> {
+    let version: [u32; 3] = [0; 3]
+    let i: u64 = 0
+    for part in 0..3 {
+        while i < text.len() && core.text.holds(b". -+(", text[i]) { i += 1 }
+        let digits: Vec<u8> = []
+        let from = i
+        while i < text.len() && !core.text.holds(b". -+(", text[i]) {
+            // Zig's `parseInt` skips a `_` between two digits.
+            if text[i] != '_' { digits.push(text[i]) }
+            i += 1
+        }
+        if from == i || text[from] == '_' || text[i - 1] == '_' { return .None }
+        version[part] = core.json.plain_uint(digits, std.u32.MAX.to_u64())?.to_u32()
+    }
+    .Some(version)
+}
+
+/// Whether `version` is the oldest one the bridge drives, or later.
+fn is_supported(version: [u32; 3]) -> bool {
+    for i in 0..3 { if version[i] != MIN_VERSION[i] { return version[i] > MIN_VERSION[i] } }
+    true
+}
+
+/// Whether the account `n` is signed in, with a token or a key.
+fn is_signed_in(d: core.json.Doc, n: u32) -> bool {
+    if d.kind(n) != .Object { return false }
+    d.get_text(n, "apiKeySource").is_some() || (d.get_text(n, "tokenSource") ?? b"") != b"none"
+}
+
+/// What a probe found: the version, and the account it is signed in to, if any.
+pub struct Status {
+    pub version: Option<Vec<u8>> = .None
+    pub signed_in: bool = false
+    /// The account's email, or none when Claude Code named none.
+    pub email: Option<Vec<u8>> = .None
+    pub subscription: Option<Vec<u8>> = .None
+}
+
+/// The flags of a probe, which sends only `initialize` and so calls no model.
+pub const PROBE_ARGS: [str; 9] = [
+    "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--tools=", "--setting-sources=",
+    "--strict-mcp-config", "--no-session-persistence",
+]
+
+/// The probe's one line of input.
+pub const PROBE_LINE: str = "{\"type\":\"control_request\",\"request_id\":\"zc-probe\",\"request\":{\"subtype\":\"initialize\"}}\n"
+
+/// Reads one line of a probe's output. Returns the status once the answer to `initialize` arrives.
+pub fn read_probe(line: [u8]) -> Option<Status> {
+    let .Ok(d) = try read_object(core.text.trim(line, b" \r\n")) else { return .None }
+    if type_of(d, core.json.ROOT) != b"control_response" { return .None }
+    let response = d.get(core.json.ROOT, "response")?
+    if (d.get_text(response, "request_id") ?? b"") != b"zc-probe" { return .None }
+    let status = Status {}
+    if d.get(response, "response") is .Some(answer) {
+        status.version = owned(d.get_text(answer, "claude_code_version"))
+        if d.get(answer, "account") is .Some(account) {
+            status.signed_in = is_signed_in(d, account)
+            status.email = owned(d.get_text(account, "email"))
+            status.subscription = owned(d.get_text(account, "subscriptionType"))
+        }
+    }
+    .Some(status)
+}
+
+fn owned(text: Option<[u8]>) -> Option<Vec<u8>> {
+    match text {
+        .Some(t) => .Some(t.to_vec()),
+        .None => .None,
+    }
+}

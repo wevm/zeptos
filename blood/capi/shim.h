@@ -48,7 +48,11 @@ struct zeptos_blood_handle {
   uint64_t box;
 };
 
+// Returns NULL for no box. Returns the box of a handle that ends, or 0 for NULL.
 struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box);
+uint64_t zeptos_blood_handle_end(struct zeptos_blood_handle *h);
+
+static inline uint64_t box_of(const void *h) { return h == NULL ? 0 : ((const struct zeptos_blood_handle *)h)->box; }
 
 static inline uint32_t given(const uint8_t *at, uint32_t len) { return at != NULL || len == 0; }
 

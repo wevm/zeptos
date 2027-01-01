@@ -355,6 +355,22 @@ Most of these pass `blood check`. Write the safe form always. Remove an entry wh
 
 - **Report a new miscompile with a minimal case.** Add it to this table with its workaround in the same commit, and to the [slowdown log](https://ampcode.com/artifacts/blood-slowdown-log-fdfd6865-1728-4ea9-9393-ecfbefada322).
 
+### Blood traps met in this port
+
+Each one cost a run. None is a compiler bug.
+
+- **`while true` has type `()`.** A function that returns from inside an endless loop needs `loop`.
+- **Array lengths are written-out numbers.** `[x; n]` takes no constant. Use `Vec.filled(n, x)`.
+- **An `is` binding is a copy.** Write through the owner, not through the name that `is .Some(x)` bound.
+- **Write `(try f()) is .Ok(x)` with its parentheses,** and bind a trailing closure with `let` before an `if` or `match` header.
+- **A `try` over two kinds of failure needs an annotation:** `let x: Option<T> = try f()`.
+- **Two calls of a `mut` method that each return a view cannot both live.** Copy the first text.
+- **`std.bytes.find` returns `to` when it finds nothing,** and `std.bytes.of_str` returns an owned `Vec`.
+- **Write `$` in a string as `$$`.** `"$value"` prints an error as `Error.Name`.
+- **Small helpers of std are large in Wasm.** `std.bytes.find_byte` costs 1.7 kB and `try_box_take` 2.5 kB, and `core.digest` is 5 kB smaller than `std.crypto.Sha256`.
+- **`verify` has no implicit stuttering.** Add a `Rest` action that is always enabled, or liveness misses a system that stops.
+- **Plain `blood test` runs 8 cases of a fuzz test.** Pass `--fuzz 4s` for more.
+
 ### Blood performance
 
 - **Profile first.** Use `blood profile ENTRY --lines`, then `--prove` for the bounds checks left (G:perf).

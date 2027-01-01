@@ -1,0 +1,137 @@
+// Objects read as records, as `std.json` of Zig 0.17.1 fills a struct. A member that the record names
+// may stand once and must have its type. Every other member is skipped, with any keys below it.
+//
+// A text may also come as an array of its bytes, and an integer as a string, since Zig reads both. An
+// integer in a string may use `_` between its digits. Three forms that Zig's float parser reads are refused,
+// since no model writes them: a hexadecimal float, `_` in a decimal with a point or an exponent, and a
+// fraction past the 113 bits of Zig's float.
+namespace core.record
+
+/// Checks that `n` is an object, whose members the other functions read.
+pub fn expect_object(d: core.json.Doc, n: u32) fails { core.json.Malformed } {
+    if d.kind(n) != .Object { fail core.json.Malformed {} }
+}
+
+/// The member `key` of the object `n`, which may stand once.
+pub fn member(d: core.json.Doc, n: u32, key: [u8]) -> Option<u32> fails { core.json.Malformed } {
+    let found: Option<u32> = .None
+    let next = d.first(n)
+    while next is .Some(at) {
+        next = d.next(n, at)
+        if d.key(at) != key { continue }
+        if found.is_some() { fail core.json.Malformed {} }
+        found = .Some(at)
+    }
+    found
+}
+
+/// The member `key` of the object `n`, or none when it is absent or null.
+pub fn optional(d: core.json.Doc, n: u32, key: [u8]) -> Option<u32> fails { core.json.Malformed } {
+    let .Some(at) = member(d, n, key)? else { return .None }
+    if d.kind(at) == .Null { .None } else { .Some(at) }
+}
+
+/// The text member `key` of the object `n`, or none when it is absent or null.
+pub fn optional_text(d: core.json.Doc, n: u32, key: [u8]) -> Option<Vec<u8>> fails { core.json.Malformed } {
+    let .Some(at) = optional(d, n, key)? else { return .None }
+    .Some(read_text(d, at)?)
+}
+
+/// The text member `key` of the object `n`, or `absent` without one. It may not be null.
+pub fn text_or(d: core.json.Doc, n: u32, key: [u8], absent: [u8]) -> Vec<u8> fails { core.json.Malformed } {
+    let .Some(at) = member(d, n, key)? else { return absent.to_vec() }
+    read_text(d, at)?
+}
+
+/// The integer member `key` of the object `n`, or `absent` without one. It may not be null.
+pub fn int_or(d: core.json.Doc, n: u32, key: [u8], absent: i64) -> i64 fails { core.json.Malformed } {
+    let .Some(at) = member(d, n, key)? else { return absent }
+    read_int(d, at)?
+}
+
+/// The bytes of a string, or of an array of bytes, which need not be UTF-8.
+pub fn read_text(d: core.json.Doc, n: u32) -> Vec<u8> fails { core.json.Malformed } {
+    if d.kind(n) == .String { return d.text(n).to_vec() }
+    if d.kind(n) != .Array { fail core.json.Malformed {} }
+    let bytes: Vec<u8> = []
+    let next = d.first(n)
+    while next is .Some(at) {
+        let value = read_int(d, at)?
+        if value < 0 || value > 255 { fail core.json.Malformed {} }
+        bytes.push(value.to_u8())
+        next = d.next(n, at)
+    }
+    bytes
+}
+
+/// The integer that a number or a string holds in decimal, in any form without a fraction.
+pub fn read_int(d: core.json.Doc, n: u32) -> i64 fails { core.json.Malformed } {
+    if d.kind(n) != .Number && d.kind(n) != .String { fail core.json.Malformed {} }
+    let s = d.text(n)
+    if s.is_empty() { fail core.json.Malformed {} }
+    let minus = s[0] == '-'
+    let unsigned = if minus || s[0] == '+' { s[1..] } else { s }
+    let digits = if core.value.is_integer(s) { plain_digits(unsigned)? } else { scaled_digits(unsigned)? }
+    let .Some(size) = core.json.plain_uint(digits, std.i64.MIN.to_u64()) else { fail core.json.Malformed {} }
+    if minus { return size.wrapping_neg().to_i64() }
+    if size == std.i64.MIN.to_u64() { fail core.json.Malformed {} }
+    size.to_i64()
+}
+
+/// The digits of an integer, without the `_` between them.
+fn plain_digits(s: [u8]) -> Vec<u8> fails { core.json.Malformed } {
+    if s.is_empty() || s[0] == '_' || s[s.len() - 1] == '_' { fail core.json.Malformed {} }
+    let digits: Vec<u8> = []
+    for c in s { if c != '_' { digits.push(c) } }
+    digits
+}
+
+/// The digits of the integer that a decimal with a point or an exponent names.
+fn scaled_digits(s: [u8]) -> Vec<u8> fails { core.json.Malformed } {
+    let digits: Vec<u8> = []
+    // The power of ten that the digits so far are short of.
+    let scale: i64 = 0
+    let i: u64 = 0
+    let point = false
+    let seen = false
+    while i < s.len() && s[i] != 'e' && s[i] != 'E' {
+        if s[i] == '.' && !point {
+            point = true
+        } else if core.json.is_digit(s[i]) {
+            seen = true
+            if s[i] != '0' || !digits.is_empty() { digits.push(s[i]) }
+            if point { scale -= 1 }
+        } else {
+            fail core.json.Malformed {}
+        }
+        i += 1
+    }
+    if !seen { fail core.json.Malformed {} }
+    if i < s.len() {
+        // An exponent past `i64` has the sign that decides: no value but zero survives it.
+        let power = exponent_of(s[i + 1..])?
+        scale += power
+    }
+    while !digits.is_empty() && digits[digits.len() - 1] == '0' {
+        digits.truncate(digits.len() - 1)
+        scale += 1
+    }
+    if digits.is_empty() { return b"0" }
+    if scale < 0 || scale > 19 { fail core.json.Malformed {} }
+    for _ in 0..scale.to_u64() { digits.push('0') }
+    digits
+}
+
+/// The value of an exponent, held within a billion.
+fn exponent_of(s: [u8]) -> i64 fails { core.json.Malformed } {
+    let bound: i64 = 1_000_000_000
+    let minus = !s.is_empty() && s[0] == '-'
+    let from: u64 = if minus || !s.is_empty() && s[0] == '+' { 1 } else { 0 }
+    if from == s.len() { fail core.json.Malformed {} }
+    let value: i64 = 0
+    for c in s[from..] {
+        if !core.json.is_digit(c) { fail core.json.Malformed {} }
+        if value < bound { value = value * 10 + (c - '0').to_i64() }
+    }
+    if minus { -value } else { value }
+}
