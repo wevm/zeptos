@@ -15,3 +15,4 @@ MEMORY(probe)
 TEXT(probe)
 
 PROBE(turn)
+PROBE(tools)
