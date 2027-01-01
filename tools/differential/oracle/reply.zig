@@ -48,7 +48,7 @@ fn give(bytes: []const u8) ?*Result {
     return result;
 }
 
-fn failed(w: *Writer, err: anyerror) !void {
+fn failed(w: *Writer, err: reply.Error) !void {
     try w.print("Error.{s}\n", .{@errorName(err)});
 }
 
