@@ -22,7 +22,7 @@ must follow from the session's own history.
 ### Definition
 
 A provider is data: an id, a base URL, the protocols it serves and what is known of its models. The
-[catalog](../../src/core/catalog.zig) holds one definition for each vendor, imported from a public
+[catalog](../../bindings/zig/core/catalog.zig) holds one definition for each vendor, imported from a public
 list, and an application defines others in the same form.
 
 A model runs on the protocol its definition names for it, or on the provider's own when the model is
@@ -45,7 +45,7 @@ request for its length.
 
 The definition also holds each model's list price. The price goes to the engine with the model, so a
 turn's cost adds each call at the price of the model that ran it, also after a restart. A price is a
-text that only [`price.zig`](../../src/core/price.zig) reads. A provider that a subscription pays
+text that only [`price.blood`](../../src/core/price/price.blood) reads. A provider that a subscription pays
 names none, and then a finished turn reports its tokens alone.
 
 ### Connection
@@ -171,8 +171,8 @@ zig build fuzz -Dfuzz-only=openai_chat,openai_chat_details --fuzz=300K
 
 ## References
 
-- [Catalog](../../src/core/catalog.zig): `Definition`, `Route`
-- [Chat Completions reducer](../../src/core/protocol/openai_chat.zig): `Tag`, `Echo`, `writeSegment`
+- [Catalog](../../bindings/zig/core/catalog.zig): `Definition`, `Route`
+- [Chat Completions echo](../../src/core/protocol/chat/echo.blood): `tag_of`, `Echo`, `push_segment`
 - [Retries](../003-retry/README.md), [compaction](../005-compaction/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
 

@@ -1,6 +1,6 @@
 {
   "about": "Planted bugs in the Chat Completions protocol, the engine, and the command line, one per law of specs/014-providers/README.md. Each must be caught by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/protocol/openai_chat.zig",
+  "file": "src/core/protocol/chat/echo.blood",
   "code": [
     {
       "id": "key_of_another",
@@ -15,8 +15,8 @@
     {
       "id": "echo_to_all",
       "breaks": "V2",
-      "find": "        if (tag) |t| if (std.mem.eql(u8, run[0..t.len], t)) try out.raw(run[t.len..end]);\n",
-      "replace": "        if (tag) |t| try out.raw(run[t.len..end]);\n",
+      "find": "if tag is .Some(reader) && end >= from && segment[begin + 1..from] == reader {",
+      "replace": "if tag is .Some(_) && end >= from {",
       "check": [
         "scenarios",
         "-Dscenario=generic-reasoning"
@@ -25,8 +25,8 @@
     {
       "id": "echo_to_all_after_a_cut",
       "breaks": "V2",
-      "find": "        if (tag) |t| if (std.mem.eql(u8, run[0..t.len], t)) try out.raw(run[t.len..end]);\n",
-      "replace": "        if (tag) |t| try out.raw(run[t.len..end]);\n",
+      "find": "if tag is .Some(reader) && end >= from && segment[begin + 1..from] == reader {",
+      "replace": "if tag is .Some(_) && end >= from {",
       "check": [
         "scenarios",
         "-Dscenario=gemini-cut-switch"
@@ -35,8 +35,8 @@
     {
       "id": "echo_by_model",
       "breaks": "V2",
-      "find": "    std.mem.writeInt(u32, &len, @intCast(provider.len), .little);\n    hash.update(&len);\n    hash.update(provider);\n",
-      "replace": "    std.mem.writeInt(u32, &len, @intCast(provider.len - provider.len), .little);\n    hash.update(&len);\n",
+      "find": "    for i in 0..4 { hash = mix(hash, (provider.len() >> 8 * i).to_u8()) }\n    for b in provider { hash = mix(hash, b) }\n",
+      "replace": "    for _ in 0..4 { hash = mix(hash, 0) }\n",
       "check": [
         "scenarios",
         "-Dscenario=gemini-switch"
@@ -45,8 +45,8 @@
     {
       "id": "echo_dropped",
       "breaks": "V3",
-      "find": "        if (tag) |t| if (std.mem.eql(u8, run[0..t.len], t)) try out.raw(run[t.len..end]);\n",
-      "replace": "        if (tag) |t| if (t.len == 0) try out.raw(run[t.len..end]);\n",
+      "find": "if tag is .Some(reader) && end >= from && segment[begin + 1..from] == reader {",
+      "replace": "if tag is .Some(reader) && end >= from && reader.is_empty() {",
       "check": [
         "scenarios",
         "-Dscenario=generic-reasoning"
@@ -66,12 +66,13 @@
     {
       "id": "done_ends_a_cut_call",
       "breaks": "V4",
-      "find": "            if (self.phase != .finished) return error.IncompleteStream;\n",
+      "find": "        if phase != .Finished { fail .IncompleteStream }\n",
       "replace": "",
       "check": [
         "scenarios",
         "-Dscenario=generic-cut-call"
-      ]
+      ],
+      "file": "src/core/protocol/chat/reducer.blood"
     }
   ]
 }

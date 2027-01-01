@@ -137,7 +137,7 @@ zig build mutants -Dpackets=traces -Dtla2tools="$TLA2TOOLS_JAR"
 ### Time in simulations
 
 The simulated I/O layer charged no time for a file call, so two simulated processes never
-overlapped inside one. The [login simulation](../../../src/sim/login.zig) missed a planted fault
+overlapped inside one. The [login simulation](../../../bindings/zig/sim/login.zig) missed a planted fault
 for that reason. A random delay on file calls made the overlap possible, and the simulation then
 caught the fault.
 

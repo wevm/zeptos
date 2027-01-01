@@ -148,7 +148,7 @@ Fifteen planted faults each change one part of these designs, such as the entry 
 the second question to `authorize`. Each breaks the law that the part serves.
 
 Six of the faults were in the Zig or TypeScript server before this chapter. Tests against the real
-servers reproduce five of them in [Zig](../../../src/sdk/test.zig) and
+servers reproduce five of them in [Zig](../../../bindings/zig/sdk/test.zig) and
 [TypeScript](../../../bindings/ts/src/plugins/server.test.ts).
 
 No measurement covers a server with many waiting sessions. The costs above count calls.

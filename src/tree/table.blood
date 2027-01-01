@@ -11,6 +11,51 @@
 // into conversations too (D-10).
 //
 // No hook waits. A close runs in steps, and the host stops each session between them (close.blood).
+//
+// Design choices:
+// - Model and host requests share completion routes within one tree. A foreground child can
+//   start empty. An assignment reports to its parent unless the caller names other recipients.
+// - A parent receives model-created children's completions (D-3) as an `<agent_completion
+//   agent_id="N" status="…" />` marker after the completion prompt, and a list entry ends with
+//   `depth` and `relation` (D-6).
+// - No agent waits on another (jxom, 2026-11-22), so there is no `wait_agent`. A child's
+//   default assignment reports to its parent: steered into a running turn, so it reaches the model
+//   at its next step, or starting a turn of an idle parent. Agents reach each other with
+//   `send_agent_message`, `interrupt_agent`, and `close_agent`. A completion that arrives while a
+//   tool call runs, such as the one an `interrupt_agent` causes, goes into the model call with
+//   that call's answer. A steer the turn had not read when it failed or was cancelled goes again
+//   under the request id suffix `~N`. One the process died before reading is lost, as an unread
+//   message is.
+// - `submit_result` checks the schemas that `output_contract` builds (type, enum, properties,
+//   required, additionalProperties, items), not all of JSON Schema.
+// - A node runs on its parent's provider and harness, unless the host (`ChildOptions.provider`)
+//   or `spawn_agent` names another one. The host places what a call names (`Context.place`),
+//   since it alone knows the models. A `harness` in `spawn_agent` may only name the caller's.
+//   The row of a node on another provider than the root's holds its session under `agent`, where
+//   versions that know one provider per tree miss it and refuse the log. They would otherwise
+//   send the node's history to the root's provider.
+// - A `label` in `spawn_agent` is one of `Config.labels`, which only the host reads a meaning into.
+//   The tree keeps it with the node, and refuses one that the tool does not list.
+// - With `relative_addressing`, `send_agent_message` takes `"parent"` for the caller's parent
+//   and `list_agents` a `relation` filter over `State.relation` (D-7). Off, agents are
+//   addressed by id only.
+// - The host talks to a child alone (jxom, 2026-11-22, D-9). A turn the host's prompt starts on
+//   a child, request id `host-message-N`, is a conversation: its prompt carries no
+//   `submit_result` reminder, its result goes to no parent, and completions wait for the turn
+//   after it. A host steer into a turn the parent assigned joins that turn without the
+//   reminder, and that turn's result goes to the parent.
+// - An agent spawns in a conversation with the host (jxom, 2026-11-23, D-10). The host spawns
+//   the child for it, since the core counts no conversation as a turn, and the child is the
+//   agent's own. Its completions go into the agent's conversations, request id
+//   `host-message-agent-completion-N.R`: steered into a running one, or starting one when the
+//   agent is idle, and waiting out an assigned turn. So their answer stays with the agent, and
+//   its parent hears nothing.
+// - Any agent messages any other, whatever their relation, the root included (jxom,
+//   2026-11-22, D-2). A message to the root waits in its mail and goes as a completion does:
+//   steered into its running turn or starting one, request id `agent-message-N` with N the
+//   message id, as the bare prompt. A delegate message to the root is refused, since nothing
+//   manages it. `list_agents` lists the root first, as foreground agent 0, and lists the
+//   caller under `include_self` whatever its status.
 namespace tree
 
 /// What the table asks of its host.

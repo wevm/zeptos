@@ -22,7 +22,7 @@ Record goldens only for an intended change to what `zeptos` sends. A golden that
 
 ## Exchanges of the hand protocol
 
-The `hand-*` directories hold hand protocol exchanges, not model requests. `frames.jsonl` holds each frame in the order the brain and the hand sent it. A `<name>.steps.jsonl` file holds the frames a test sends to a hand, and `<name>.replies.jsonl` the replies it requires, after the normalizations `src/host/hand_server.zig` names (`nameTasks`, `probe`).
+The `hand-*` directories hold hand protocol exchanges, not model requests. `frames.jsonl` holds each frame in the order the brain and the hand sent it. A `<name>.steps.jsonl` file holds the frames a test sends to a hand, and `<name>.replies.jsonl` the replies it requires, after the normalizations `bindings/zig/host/hand_server.zig` names (`nameTasks`, `probe`).
 
 The native hand server and the TypeScript one (`bindings/ts/src/hand/HandServer.test.ts`) must answer each step with its recorded reply. The catalog frames hold `src/hand/tools.json`.
 

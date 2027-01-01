@@ -21,7 +21,7 @@ without a moment in which a crash loses the session.
 
 ### Frames
 
-The [native host](../../src/host/journal.zig) keeps one file per session,
+The [native host](../../bindings/zig/host/journal.zig) keeps one file per session,
 `<home>/sessions/<id>.journal`. The home is `--home` or `$HOME/.zeptos`. Each append writes one
 **frame**:
 
@@ -198,7 +198,7 @@ The other 15 change syncs, copies or versions. Eighteen planted faults in the pr
 
 ### Simulation
 
-The [store simulation](../../src/sim/store.zig) runs the real file code on a model of a drive. A power loss
+The [store simulation](../../bindings/zig/sim/store.zig) runs the real file code on a model of a drive. A power loss
 keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
 power losses, crashes, failed syncs, full disks, checkpoints and flipped bits. A quarter of the files
 lose their seal before a bit flips.
@@ -228,8 +228,8 @@ zig build mutate -Dpackets=sim-store -Dtla2tools="$TLA2TOOLS_JAR"
 
 ## References
 
-- [Native file](../../src/host/journal.zig): `Journal.open`, `Journal.append`, `Store`
-- [Engine](../../src/engine.zig): `checkpoint`, `writeCheckpoint`, `restoreCheckpoint`
+- [Native file](../../bindings/zig/host/journal.zig): `Journal.open`, `Journal.append`, `Store`
+- [Engine](../../src/engine): `checkpoint`, `write_checkpoint`, `restore_checkpoint`
 - [Journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the file](dst/store.mutations.json) and [in the proof](lean/mutations.json)
 

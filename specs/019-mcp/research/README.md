@@ -114,7 +114,7 @@ TLC checks the [model](../tla/Mcp.tla) of one stdio server and two calls over 13
 propositions are invariants there, M3 and M1. The mutation `write_after_part` keeps a server after a
 cut line and breaks M3. The mutation `give_up_early` gives up a server too soon and breaks M6.
 
-The [simulation](../../../src/sim/mcp.zig) runs the native host against faulty servers. It found
+The [simulation](../../../bindings/zig/sim/mcp.zig) runs the native host against faulty servers. It found
 these faults on 2026-12-25, all fixed since:
 
 | Server | Effect before the fix |
@@ -141,5 +141,5 @@ zig build sim -Dsim=mcp
 - [MCP, stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
   defines one message per line.
 - [JSON-RPC 2.0](https://www.jsonrpc.org/specification) ties an answer to its request by the id.
-- [Native host](../../../src/host/mcp.zig): `stdioExchange` holds the decision after a cut write.
+- [Native host](../../../bindings/zig/host/mcp.zig): `stdioExchange` holds the decision after a cut write.
 - [MCP servers](../README.md) states the laws.

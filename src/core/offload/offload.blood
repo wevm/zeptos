@@ -1,10 +1,27 @@
 // One `run_on_hand` call: a command the model sends to another hand than the one that runs its turn, with
 // the files of the turn's workspace. The two workspaces are clones of one git repository. The host runs
 // each step on one of the two hands and returns the reply, and this file decides the next step, so every
-// binding runs the same call. Ports src/core/offload.zig at 1ae7751b, whose header describes the steps.
+// binding runs the same call. Ports src/core/offload.zig at 1ae7751b.
 //
-// Each step is an `sh.command` call, which every hand serves, with `offload.sh` as its script. Files git
-// ignores never travel. Laws: specs/017-offload/README.md (O1 to O6).
+// Each step is an `sh.command` call (`src/workspace/delegate`), which every hand already
+// serves, with `offload.sh` as its script. The steps:
+//
+// 1. `snapshot` here writes every file git tracks or does not ignore as a git tree.
+// 2. `have` there names a commit both sides hold, and `pack` here packs the tree without it.
+// 3. `get` here and `put` there move the pack in pieces, since a hand reads frames up to 1 MiB.
+// 4. `run` there brings the workspace to the tree, runs the command, and packs what it changed.
+// 5. `get` there and `put` here move that pack, and `land` here applies it, all or nothing. A
+//    path that also changed here in the meantime keeps its version here, and the model reads
+//    which.
+//
+// Files git ignores never travel, so each hand keeps its own installed packages and build output.
+// The user's index, HEAD, and branches never change on either side. A workspace there with
+// changes of its own refuses the call, and nothing runs. Calls to one workspace wait for each
+// other there.
+//
+// Laws: `specs/017-offload/README.md` (O1 to O6). `Lock.tla` models the lock of the workspace there
+// and `Offload.tla` the steps that a cut call can leave half done. `bindings/zig/sim/offload.zig` runs the
+// script over real clones and kills it, and `tests/scenarios` runs whole calls (`hand-offload`).
 namespace core.offload
 
 /// The most bytes of one pack, either way, and the same as the script reads it.

@@ -59,7 +59,7 @@ The **gateway** is the provider's API, which accepts or rejects an access token.
 redeems a refresh token for new tokens. To **rotate** is to redeem and save. To **adopt** is to use
 the login that another process saved.
 
-The [core](../../src/core/login.zig) starts when the gateway answers a request with 401. The process
+The [core](../../bindings/zig/core/login.zig) starts when the gateway answers a request with 401. The process
 takes the lock and reads the file again. Let $r$ be the access token that the 401 rejected, $t$ the
 saved access token, $e$ its deadline and $n$ the time now. Then
 
@@ -265,7 +265,7 @@ The [lab](../../tests/labs/login_lab.zig) walks the core along every edge of `lo
 processes against a mock issuer, and two fail the simulation. No host check reaches the last,
 `resend_forever`: the host starts each 401 afresh, so the core never receives a second one.
 
-The [simulation](../../src/sim/login.zig) runs the real host code with up to five processes and an
+The [simulation](../../bindings/zig/sim/login.zig) runs the real host code with up to five processes and an
 HTTP issuer. It delays, fails, drops and never sends replies, and it kills processes at any file or
 socket call. It pauses a process at any of these calls for longer than its lease, and one process in
 some seeds takes no `flock`, as Node and Swift do. In a part of those, each holder sleeps until its
@@ -297,8 +297,8 @@ zig build mutate -Dpackets=sim-login
 
 ## References
 
-- [Core](../../src/core/login.zig): `State`, `Event`, `Plan`, `step`
-- [Native host](../../src/host/login.zig): `Login.recover`, `takeLock`, `breakStale`, `remove`, `owns`, `reserve`, `signIn`, `signOut`
+- [Core](../../bindings/zig/core/login.zig): `State`, `Event`, `Plan`, `step`
+- [Native host](../../bindings/zig/host/login.zig): `Login.recover`, `takeLock`, `breakStale`, `remove`, `owns`, `reserve`, `signIn`, `signOut`
 - [TypeScript](../../bindings/ts/src/login/Login.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Login.swift) hosts
 - [Retries](../003-retry/README.md), which handle every other provider fault
 - [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [simulation bugs](dst/login.mutations.json)

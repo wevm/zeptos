@@ -120,7 +120,7 @@ jitter. With the jitter, it passed for both and for the TypeScript package on 20
 
 ### Thirty-two engines
 
-The [simulation](../../../src/sim/retry.zig) refuses 32 engines at once. An earlier version used
+The [simulation](../../../bindings/zig/sim/retry.zig) refuses 32 engines at once. An earlier version used
 only a `Retry-After` of 1,200 ms, where the server's term is the largest, and it missed the fault:
 
 | Patience term, 2026-12-08 | `Retry-After` 1,200 ms | `Retry-After` 1 ms |

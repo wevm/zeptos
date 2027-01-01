@@ -57,9 +57,9 @@ rest of a cut sequence must fall in.
 
 ### Replies
 
-The engine reads provider events through a reducer per protocol: [Messages](../../src/core/protocol/anthropic_messages.zig),
-[Responses](../../src/core/protocol/openai_responses.zig) and Chat Completions. Each keeps constant
-state, and the [reply](../../src/reply.zig) owns the only copy of the text.
+The engine reads provider events through a reducer per protocol: [Messages](../../src/core/protocol/messages/reducer.blood),
+[Responses](../../src/core/protocol/responses/reducer.blood) and Chat Completions. Each keeps constant
+state, and the [reply](../../src/reply/reply.blood) owns the only copy of the text.
 
 A reply enters history, and a provider refuses a request whose history breaks its rules. One bad
 reply would then fail every later request of the session. The engine keeps these rules at the end of
@@ -122,13 +122,13 @@ gives 18,641 streams to a copy and its core, and the [frame lab](../../tests/lab
 Nineteen planted faults in the copies each break a proof. Eighteen planted faults in the cores each
 fail a lab.
 
-The [simulation](../../src/sim/streams.zig) drives the engine. Each seed plans a reply, writes it as
+The [simulation](../../bindings/zig/sim/streams.zig) drives the engine. Each seed plans a reply, writes it as
 provider events in any spelling the grammar allows, and serves it whole, byte by byte and in seeded
 pieces. The three transcripts must be equal. It also cuts the stream before its last event, drops,
 repeats, swaps and damages events, and requires a valid request afterwards.
 
 The simulation catches 7 of the 8 planted faults in the framer and all 27 in the reducers, the reply
-and the engine. The eighth changes no event. The [hands simulation](../../src/sim/hands.zig) catches 2
+and the engine. The eighth changes no event. The [hands simulation](../../bindings/zig/sim/hands.zig) catches 2
 of the 10 in the frame reader. The other 8 need a peer that no host runs, so the lab alone catches
 them.
 
@@ -152,7 +152,7 @@ zig build mutate -Dpackets=sim-streams
 ## References
 
 - Cores: [events](../../src/core/sse/sse.blood) and [frames](../../src/core/websocket/websocket.blood)
-- [Engine](../../src/engine.zig): `onFinished`, `answerUnrun`, `checkArguments`
+- [Engine](../../src/engine): `on_finished`, `answer_unrun`, `run_tools`
 - [Retries](../003-retry/README.md), [remote hands](../011-hands/README.md) and [tool calls](../002-tools/README.md)
 - Planted bugs in the proofs ([events](lean/sse.mutations.json), [frames](lean/websocket.mutations.json)) and [in the code](dst)
 

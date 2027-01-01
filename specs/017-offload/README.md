@@ -41,7 +41,7 @@ so each machine keeps its own installed packages.
  land       the paths of R - T
 ```
 
-[`offload.zig`](../../src/core/offload.zig) picks each step from the reply to the last one. It does no
+[`offload.blood`](../../src/core/offload/offload.blood) picks each step from the reply to the last one. It does no
 I/O, and every binding uses it. A piece holds 393,216 bytes, since a hand reads frames up to 1 MiB. A
 pack may hold 64 MiB in either direction.
 
@@ -160,7 +160,7 @@ two paths, a person who edits either clone, and a command that writes one path o
 
 Ten planted faults each violate their law, and five witnesses show that the bounds reach each case.
 
-The [simulation](../../src/sim/offload.zig) runs the real script over real clones. Each seed starts 2 to
+The [simulation](../../bindings/zig/sim/offload.zig) runs the real script over real clones. Each seed starts 2 to
 5 calls at once and kills half of the `run` steps at a random time. It then sends one call without
 faults, which must succeed, and one to a workspace with an edit of its own, which must refuse it.
 
@@ -191,7 +191,7 @@ zig build mutate -Dpackets=sim-offload -Dtla2tools="$TLA2TOOLS_JAR"
 
 ## References
 
-- [Decisions](../../src/core/offload.zig): `Call`, `Step`, `Input`
+- [Decisions](../../src/core/offload/offload.blood): `Call`, `Step`, `Input`
 - [Steps](../../src/core/offload.sh): `lock`, `dead`, `snapshot`, `run`, `land`
 - [Delegated commands](../012-delegate/README.md) and [remote hands](../011-hands/README.md) carry each step
 - [Model verdicts](tla/check.tsv) and [planted bugs](dst/offload.mutations.json)

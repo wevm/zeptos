@@ -1,9 +1,49 @@
 // The rules that a repository and its user wrote for coding agents, `AGENTS.md`, `CLAUDE.md` and the
-// skills, as each harness sends them. Ported from src/workspace/rules.zig at 1ae7751b, whose comment
-// lists what Claude Code, Codex CLI and the generic harness read, and where zeptos departs from them.
+// skills, as each harness sends them. Ported from src/workspace/rules.zig at 1ae7751b.
 //
 // A file that cannot be read is skipped, as the upstreams skip it. The order of the host calls is part
 // of the contract, and every loop over files, names and folders has a bound.
+//
+// The `claude` harness follows Claude Code 2.1.337, whose source is not public. What it reads was
+// observed on 2026-12-25 from `claude -p` against `zeptos-mock` in repositories built for it:
+// - `~/.claude/CLAUDE.md` and `~/.claude/rules/**.md` come first. Then each directory from the
+//   filesystem root to the working directory gives `CLAUDE.md`, `.claude/CLAUDE.md`,
+//   `.claude/rules/**.md`, and `CLAUDE.local.md`.
+// - `AGENTS.md` counts only when no directory gave a `CLAUDE.md` or `CLAUDE.local.md` with text.
+// - A rule with `paths` is left out, unless each path is empty or `**`.
+// - Front matter and block comments are cut, and the text is trimmed.
+// - `@path` imports a file, up to four levels deep, after the file that names it. A project
+//   file imports only from inside the working directory, also through a symlink. Code spans and
+//   fences import nothing.
+// - Skills are `~/.claude/skills/NAME/SKILL.md`, then `.claude/skills` from the working directory
+//   up to the git root. The first of a name wins, and `disable-model-invocation` hides one.
+//
+// The `codex` harness follows openai/codex at `rust-v0.178.0`, checked against `codex exec`:
+// - `codex-rs/core/src/agents_md.rs`: `AGENTS.override.md`, else `AGENTS.md`, in `$CODEX_HOME`,
+//   then in each directory from the git root to the working directory, within 32 KiB.
+// - `codex-rs/ext/skills/src/host_roots.rs`, `catalog_prompt.rs`, and `render.rs`: the skill
+//   roots, their aliases, the order of the skills, and the list, which names no description
+//   since `OmitSkillDescriptions` is on by default.
+//
+// The `generic` harness reads `~/.zeptos/AGENTS.md`, each directory below the home directory, and
+// the workspace. The origin and license of its format are in `THIRD_PARTY_NOTICES.md`.
+// The `grok` harness is zeptos's own, and the hosts read the same files for it. Grok Build also
+// reads `CLAUDE.md` and rules directories, which zeptos leaves to the `claude` harness.
+//
+// Differences from the upstreams, each zeptos's choice:
+// - Claude Code loads a skill with its `Skill` tool, which substitutes arguments. zeptos has no
+//   such tool, so the list names each `SKILL.md` and the model reads it. Commands
+//   (`.claude/commands`), managed policy files, and plugins are not read.
+// - The `claude` harness also lists `.agents/skills`, after `.claude/skills`, so one directory
+//   serves every harness.
+// - Claude Code reads a rules directory in the filesystem's order. zeptos sorts it, so two runs
+//   send the same bytes.
+// - Claude Code sends the rules as the first user message and lists the skills in its environment
+//   message. zeptos sends both as the last system blocks, which a summary keeps.
+// - Claude Code adds a subdirectory's rules once a tool reads a file in it. zeptos reads
+//   the rules once, when a session opens.
+// - Codex's `/etc/codex/skills`, its bundled skills, and `agents/openai.yaml` are not read.
+// - The generic harness sends Codex's skills list.
 namespace workspace.rules
 
 @derive(Copy, Eq)

@@ -953,7 +953,7 @@ import Testing
   @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func runsACommandOnASecondHandForAnAgentSavedWithoutIt() async throws {
     // `hand-offload-agents.json`, as "an agent saved without a second hand runs a command there,
-    // with its own hand's files" in `src/sdk/test.zig`.
+    // with its own hand's files" in `bindings/zig/sdk/test.zig`.
     let dir = try HandServers.temporary("zeptos-hands-")
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let made = Process()

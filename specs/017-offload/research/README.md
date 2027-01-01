@@ -140,7 +140,7 @@ reads as dead. Two versions must not share a workspace at the same time.
   two. Both propositions hold in all 4,583 states of three calls and two kills, and in all 545,822
   states of four calls and three kills. As a control, four changed designs must fail, among them
   the one that removes the lock and puts it back.
-- **Simulation.** [The offload simulation](../../../src/sim/offload.zig) runs the script over real
+- **Simulation.** [The offload simulation](../../../bindings/zig/sim/offload.zig) runs the script over real
   clones with two to five calls and kills them at random times. The 1,000 seeds from 36,000,000
   pass on Linux, and seeds 0 to 199 on macOS. The earlier script fails.
 

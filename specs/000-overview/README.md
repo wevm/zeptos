@@ -41,7 +41,7 @@ outcome. An **event** reports what happened to the application and needs no answ
 
 Three calls drive a session: `command` submits work, `complete` answers an operation and `poll`
 runs until no progress is possible. With `open`, `close` and `allocate` they are the whole
-[boundary](../../src/abi.zig). The host's two callbacks only queue, so the engine never reenters itself.
+[boundary](../../src/capi/engine.c). The host's two callbacks only queue, so the engine never reenters itself.
 
 An operation carries an ID, and its answer names that ID. The host may answer in any order, except
 that stores land in the order the engine sent them. An answer to an operation the engine cancelled
@@ -163,7 +163,7 @@ planted bugs ---- must fail ---------+-----> scenario, replay or simulation
 | Model (`tla/`) | The laws hold in every state within the configured bounds | Larger bounds, and the code |
 | [Lab](../../tests/labs) | The core agrees with the model on every edge of the graph | The engine's use of the core |
 | Trace check | The events the engine sent were behaviors of the model | Traces no run produced |
-| [Simulation](../../src/sim) (`dst/` holds its planted bugs) | Real host code keeps the laws under seeded faults | Schedules outside the seeds |
+| [Simulation](../../bindings/zig/sim) (`dst/` holds its planted bugs) | Real host code keeps the laws under seeded faults | Schedules outside the seeds |
 | [Scenarios](../../tests/scenarios) and [replay](../../tests/replay) | The bindings send the same bytes and report the same events | Behavior no fixture reaches |
 | Planted bugs | Each check can fail | Bugs no table lists |
 
@@ -179,8 +179,8 @@ zig build sim
 
 ## References
 
-- [Engine](../../src/engine.zig), [boundary](../../src/abi.zig) and [layers](../../AGENTS.md#layers)
-- Hosts: [native](../../src/host/drive.zig), [TypeScript](../../bindings/ts/src/internal/Engine.ts) and [Swift](../../bindings/swift/Sources/Zeptos)
+- [Engine](../../src/engine), [boundary](../../src/capi/engine.c) and [layers](../../AGENTS.md#layers)
+- Hosts: [native](../../bindings/zig/host/drive.zig), [TypeScript](../../bindings/ts/src/internal/Engine.ts) and [Swift](../../bindings/swift/Sources/Zeptos)
 
 ### Prior art
 

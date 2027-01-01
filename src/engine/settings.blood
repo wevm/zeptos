@@ -3,7 +3,7 @@
 namespace engine
 
 /// The efforts, models and texts change between runs only, except the hooks. A refused command keeps what
-/// it set before the member that refused it, so the order below is `src/engine.zig`'s.
+/// it set before the member that refused it, so the order below is part of the contract.
 fn Engine.settings(mut e: Engine, c: Command) fails { Error } {
     if e.phase != .Idle { fail Error.Busy }
     e.set.journal = c.flag("journal") ?? e.set.journal

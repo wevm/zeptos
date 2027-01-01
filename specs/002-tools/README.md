@@ -78,7 +78,7 @@ each time, when the last call is done: results 1, 2, 3 in one message
 ```
 
 The next batch starts when every call of the current one is done. The reply finishes when no batch
-is left. The [engine](../../src/engine.zig) keeps each result at its call's position, so the message
+is left. The [engine](../../src/engine) keeps each result at its call's position, so the message
 holds them in call order. It emits `tool.call` when a call starts and `tool.result` when it ends.
 
 The last row shows what the [journal](../006-journal/README.md) adds. Its records of one batch must
@@ -139,7 +139,7 @@ set deadlines.
 | Host | Overlaps | A call ends by | A permit ends by |
 | --- | --- | --- | --- |
 | [TypeScript](../../bindings/ts/src/internal/Engine.ts), [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift) | Every call | `toolMs`, 900 s, then an error | `permitMs`, 1,800 s, then denied |
-| [Native loop](../../src/host/drive.zig) | Bash commands and calls on a hand | The command's timeout, 120 s by default and 600 s at most. An MCP call ends by 900 s. | Denied at once, since nobody can answer |
+| [Native loop](../../bindings/zig/host/drive.zig) | Bash commands and calls on a hand | The command's timeout, 120 s by default and 600 s at most. An MCP call ends by 900 s. | Denied at once, since nobody can answer |
 | Zig SDK | Bash commands and calls on a hand | As the native loop. A plugin's own tool has no deadline. | No deadline: `permit` is a Zig call |
 
 A Zig program cannot stop its own function from outside, so an application on the Zig SDK must
@@ -238,7 +238,7 @@ The proof speaks about a Lean copy of `step`. The
 reply of one call and of 3 for two calls, and 4,000 seeded runs with up to 64 calls, to the copy and
 to the core. It requires equal plans and states over 171,808 cases. Twelve planted faults in the copy each break a proof.
 
-The [engine simulation](../../src/sim/engine.zig) reports one tool call in 20 twice and leaves one
+The [engine simulation](../../bindings/zig/sim/engine.zig) reports one tool call in 20 twice and leaves one
 call, permit or hold in 25 without an answer. It fails if a cancel does not release that operation.
 The [differential cases](../../tests/differential/cases.json) `deadline-tool`, `deadline-permit` and
 `tool-wide-cancel` compare deadlines and the 16 slots between TypeScript and Swift.
@@ -271,7 +271,7 @@ zig build sim -Dsim=engine
 ## References
 
 - [Core](../../src/core/tools/tools.blood): `Call`, `Reply`, `Event`, `Plan`, `step`
-- [Engine](../../src/engine.zig): `runTools`, `carryOut`, `pump`, `toolsFinished`
+- [Engine](../../src/engine): `run_tools`, `carry_out`, `pump`, `tools_finished`
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md), [Code Mode cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 

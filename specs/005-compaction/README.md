@@ -114,7 +114,7 @@ when the provider offers one, and otherwise for a local summary.
 | Plain | None | `compact.md` | Nothing |
 | Codex | Always | `compact-prompt.md` | The newest user prompts: 64,000 tokens with a block, 20,000 without |
 | Gemini | None | `gemini/compact.md` | The newest user prompts: 20,000 tokens |
-| Generic | None | Notes request in [summary.zig](../../src/summary.zig) | Every user message and final reply |
+| Generic | None | Notes request in [summary.blood](../../src/reply/summary.blood) | Every user message and final reply |
 
 A local summary must end normally and hold text. The Claude and plain harnesses disable the tools
 and ask once more if the reply calls one. They remove its `<analysis>` part. The gemini harness sends
@@ -350,8 +350,8 @@ zig build traces -Dpackets=compaction -Dtla2tools="$TLA2TOOLS_JAR"
 ## References
 
 - [Core](../../src/core/compaction/compaction.blood): `State`, `Event`, `Plan`, `step`, `threshold`, `shrinks`, `pack`
-- [Engine](../../src/engine.zig): `compactThreshold`, `startSummary`, `commitSummary`, `summaryEstimate`, `trimSummary`, `contextOverflow`
-- [Claude harness](../../src/core/harness/claude.zig): `defaultWindow`, `knownModel`. [Codex harness](../../src/core/harness/codex.zig): `compHash`, `keptPromptTokens`
+- [Engine](../../src/engine): `compact_threshold`, `start_summary`, `commit_summary`, `summary_estimate`, `trim_summary`, `is_overflow`
+- [Claude harness](../../src/core/harness/claude/models.blood): `default_window`, `known_model`. Codex harness: [models](../../src/core/harness/codex/models.blood) with `comp_hash`, and [requests](../../src/core/harness/codex/body.blood) with `push_summary`
 - [Turns](../001-turn/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [engine faults](../../tests/traces/mutations.json)
 

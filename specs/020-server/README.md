@@ -245,7 +245,7 @@ rows `server-forgotten` and `server-forgotten-turn` keep one gap visible: a rest
 `namespaces` breaks B3 and B4.
 
 Three of the planted faults were in both servers until this chapter. The host tests reproduce them
-in [Zig](../../src/sdk/test.zig) and [TypeScript](../../bindings/ts/src/plugins/server.test.ts):
+in [Zig](../../bindings/zig/sdk/test.zig) and [TypeScript](../../bindings/ts/src/plugins/server.test.ts):
 
 - `forget_failed`: a brain whose lease row the store refused left its message waiting for good.
 - `forget_held`: a message under a lease that the server never heard waited for good once the holder died.
@@ -282,8 +282,8 @@ cd bindings/ts && pnpm test --run src/plugins/server.test.ts
 
 ## References
 
-- Servers in [Zig](../../src/sdk/server.zig) (`Server.hear`, `watch`, `runBrain`, `stream`) and [TypeScript](../../bindings/ts/src/internal/Space.ts) (`watch`, `wake`, `recall`) with its [routes](../../bindings/ts/src/plugins/server.ts)
-- [Routes and scope rules](../../src/remote/rules.zig), and the command [`zeptos serve`](../../src/cli/serve.zig)
+- Servers in [Zig](../../bindings/zig/sdk/server.zig) (`Server.hear`, `watch`, `runBrain`, `stream`) and [TypeScript](../../bindings/ts/src/internal/Space.ts) (`watch`, `wake`, `recall`) with its [routes](../../bindings/ts/src/plugins/server.ts)
+- [Routes and scope rules](../../src/remote/rules.blood), and the command [`zeptos serve`](../../bindings/zig/cli/serve.zig)
 - [Session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md), whose F9 rests on B4
 - [Model verdicts](tla/check.tsv)
 

@@ -216,7 +216,7 @@ Eleven planted faults in the core fail the lab and the differential lab. Ten of 
 scenario or simulation that their law names. No host reaches the eleventh, a start while a turn runs,
 since the engine asks only when it is idle.
 
-The [engine simulation](../../src/sim/engine.zig) sends random commands to the real engine and
+The [engine simulation](../../bindings/zig/sim/engine.zig) sends random commands to the real engine and
 crashes it between them. It runs 300 seeds on each change and 1,000 in the full run. The scenarios
 `queue-restart` and `queue-blocked-restart` cover the queue across a restart on every binding.
 
@@ -248,7 +248,7 @@ zig build sim -Dsim=engine
 ## References
 
 - [Core](../../src/core/queue/queue.blood): `State`, `Event`, `Plan`, `step`, `MAX_LIMIT`, `DEFAULT_LIMIT`
-- [Engine](../../src/engine.zig): `Request`, `retire`, `request_window`
+- [Engine](../../src/engine): `Request`, `retire`, `REQUEST_WINDOW`
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 

@@ -175,7 +175,32 @@ fn entry_option(doc: core.json.Doc, holder: u32, name: str) -> Option<[u8]> from
     .Some(doc.text(at))
 }
 
-/// Runs one command. src/engine.zig states what each one does above its own `command`.
+/// Runs one JSON command. `settings` sets the harness, model, system prompt, limits, and the
+/// environment the harness describes. `send` queues a prompt, which starts on the next `poll`
+/// when nothing runs and after the requests before it otherwise. With `steer` it goes into
+/// the running turn instead, when one takes steers. A resend of a known `request_id` with the
+/// same prompt queues nothing. `meta`, an object of at most 4 KiB, returns on the request's
+/// `input.accepted` and never reaches the model. `steer` moves a queued request into the
+/// running turn. `cancel` ends the current run, or with `request_id` that request: a running one stops and a queued
+/// one leaves the queue. With `note` false, the next prompt does not tell the model that the
+/// turn was interrupted. `notice` queues a background notice for the model during a run of the
+/// `claude` harness. `resume`, with `journal` set and before any send, takes the records a
+/// store holds for the session, each base64, in `entries`: history comes back and an
+/// unfinished turn starts again. `seq` sets the next event's seq. `compact` summarizes the
+/// whole history between requests under its `request_id`, which starts on the next `poll`.
+/// `replace` sets a queued request's `text` once per `edit_id`: the same edit
+/// again changes nothing, the edit id with other text is a `Conflict`, and a request that is
+/// not queued is `NotQueued`. It emits no event. `report`, after a `resume`, emits the stored
+/// end of `request_id` again, for a host whose log lost it with the process: that of the last
+/// finished turn, with the `model` that the host's log names, or that of a request that never
+/// ran. `switch` sets `model` for the runs that start after it: at once between requests, and
+/// while one runs or waits, when the next one begins. `provider`, in `settings` or `switch`,
+/// is the host's id of the provider that serves the model. A `switch` without one stays on the
+/// provider. A `switch` may name the new model's `context_window_tokens`, 0 when it is unknown.
+/// `price`, in `settings` or `switch`, is the model's list price (src/core/price), empty when
+/// it is unknown, and each `run.completed` then holds the turn's cost. `agent_providers`, in
+/// `settings`, lists the providers that `spawn_agent` may name, the session's own first.
+/// `agent_labels`, in `settings`, lists the labels that it may give an agent.
 pub fn Engine.command(mut e: Engine, bytes: [u8]) fails { Error } {
     e.out.clear()
     if e.stopped { fail Error.InvalidCommand }

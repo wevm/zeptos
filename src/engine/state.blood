@@ -1,7 +1,6 @@
 // The engine: one session of an agent behind `command`, `complete` and `poll`. It does no I/O and reads
 // no clock. A call leaves its operations and events in `Outbox`, and the host takes them from there
-// once the call returned. Ports src/engine.zig at 1ae7751b, whose header states the rules of each
-// harness, of the queue, of the journal and of compaction. The files here hold them:
+// once the call returned. It started as a port of src/engine.zig at 1ae7751b. The files here hold:
 //
 // - command.blood, settings.blood and tools.blood read what a host sends.
 // - queue.blood holds the requests of the session, and compact.blood the summaries of its history.
@@ -11,9 +10,158 @@
 // - store.blood writes the journal, and restore.blood and replay.blood take a session up from one.
 // - fail.blood ends attempts and turns.
 //
-// Two rules differ from Zig. The engine returns its operations and events after a call where Zig
-// passes each to the host during it, which a host cannot tell apart, since it may not call back. And
-// a failed allocation traps, where Zig fails the turn.
+// The engine returns its operations and events after a call, so a host never answers during one. A failed allocation leaves the
+// engine through the C boundary as an out of memory status (src/capi/engine.c).
+//
+// The `codex` harness speaks OpenAI Responses (src/core/protocol/responses) with the
+// prompt and tools of Codex CLI 0.174.0 and openai/codex at rust-v0.174.0 (src/core/harness/codex):
+// the request goes to `/responses`, a reply's output items go back into history as the API sent
+// them, and each call's result goes back as a `function_call_output` item. A failed attempt is
+// classified by the Responses rules (`core.retry.Cause.ResponsesHttp`, `ResponsesEvent`) and
+// reported with Codex CLI's texts and retry classes.
+//
+// The codex lane:
+// - Retries keep the Claude lane's budget and waits, so both lanes share one retry policy.
+// - Notices are refused, since the harness has no background tasks to report.
+// - The turn metadata counts the turns this engine began, so a host that keeps one engine across
+//   runs numbers them on.
+// - A steered prompt is one user message.
+//
+// Each model call runs `core.retry`: a failed attempt is classified from what the host reports
+// (the HTTP status, its retry headers and body, a transport failure, a stream error event, or a
+// body that ends before `message_stop`), and the plan emits `model.attempt.retrying` and a
+// `wait` operation, sends the same request again, or fails the run with the retry core's text.
+// The turn sees one failure when the call gives up.
+//
+// The retry:
+// - `model_call_index` counts from 0, as in the engine's text events.
+// - An error body is kept up to 4 KiB, so a longer one is cut in the error text.
+// - A transport failure's text is the host's, such as `HttpChunkTruncated`.
+//
+// A retried request carries no `x-stainless-retry-count`, jxom's decision in
+// `specs/003-retry/README.md`.
+//
+// Prompts go through `core.queue`: a send while a request runs waits as `queued` and starts when
+// the requests before it end, a resend of a known id queues nothing, `steer` moves a queued
+// prompt into the running turn, and `cancel` takes one out of the queue. Before each model call
+// after the first, the turn writes its pending steers as user messages, and at a hold they send
+// another call. The goldens `claude-tui-steer` and
+// `claude-tui-queued` record the message shape.
+//
+// The queue:
+// - A request that starts at once emits neither `queued` nor `running`, so a single run's events
+//   are what they were before the queue.
+// - `queued`, `running`, and `result` go in the agent event envelope with their fields as the
+//   payload.
+// - A steer's `input.accepted` has no `turn_id` or `item_id`, as a prompt's has none here.
+// - The engine keeps a prompt while its request waits or runs, and compares a resend's prompt
+//   by its FNV-1a digest. It keeps the newest `REQUEST_WINDOW` ended requests, each as id and
+//   digest, and forgets older ones (Q9). With `journal` set, a request that waits is a record,
+//   so a resume queues it again (J16). The `result` of a request that ended outside a turn goes
+//   out once its record is durable (J7).
+//
+// With `journal` set, every model call and tool call runs a `core.journal` step, the durable
+// step rule. The engine sends each record with its payload as a `store` operation, and the host
+// answers each once it is durable, in order. A model call's input digest covers the
+// conversation, the history segments without cache markers. A tool call's covers the call as
+// dispatched, `{"id","name","input"}`. A model intent carries the history segments the turn
+// added since the last record (the prompt, tool results, notices, and steers), a model result
+// the reply, a tool result its status and text, and the finished record the segments added
+// after the last step. A `resume` command hands the stored records back at session start.
+// Finished turns rebuild history from those payloads, and an unfinished one starts again from
+// its first step under the folded core: a stored outcome replays without acting, a tool call a
+// crash cut off ends with the crash text, and a record made for other input fails the turn.
+// Without `journal` nothing of this runs.
+//
+// The journal:
+// - The calls of a batch begin their steps at once, in call order, so their intents go out
+//   together and a host stores them with one sync, and each call runs once its own intent is
+//   stored. Steps are numbered, and each record names its offset in its batch. A resume that
+//   batches the calls otherwise, as without `parallel_tools` after a run with it, refuses the
+//   turn. A log whose read-only calls each ran alone, as before they shared a batch, keeps its
+//   own batches (`keep_batches`).
+// - A completed model step replays only for the same conversation. A model step with no reply
+//   is sent again with its stored history, never a regenerated prompt.
+// - Replay emits `assistant.message` for a stored reply and no deltas, tool events, or hold, and
+//   a resumed turn emits `running`. A tool call a crash cut off emits `tool.result` with status
+//   `failed` and the crash text.
+// - A refused turn ends journaling for the session: every later run fails, since a record
+//   appended after a turn with no finished record would corrupt the log.
+// - A store that fails stops the engine as a crash does, and the open request does not end, so
+//   the session resumed from the store ends it once, never twice.
+// - A queued request has its own record, as does a request that waits on a hand or prompt hook
+//   before its first intent. A steer or withdrawal supersedes that record before `result`.
+//   A steer at admission has no earlier record. Its result waits for the steer itself.
+// - A pending request binds the application's resource id. The first intent binds the resolved
+//   hand, workspace and host tools too. A mismatch leaves the interrupted turn open.
+// - A cancelled or failed turn stores the outcome it has and a finished record, so a resume never
+//   runs it again.
+//
+// Every turn runs `core.compaction` (`specs/005-compaction`, C1 to C4, C7 to C11, and C15 to
+// C19). At the head of each round, before the turn's first call and after a tool round or a hold
+// that goes on, the core compares the token estimate with the threshold: the host's
+// `context_window_tokens` and `auto_compact_token_limit`, or the harness's window for a known
+// Claude model, less 33,000 tokens. When it is due, a summary call goes out first and does not
+// count toward the step limit. For a known Claude model it asks the API (`compaction: {"type":
+// "summarize"}`), and otherwise, or after a refusal, the history before the cut followed by
+// `compact.md`. The commit swaps the summarized segments for one summary message, keeps the
+// current round verbatim after it, and then the round's call goes out. The events are
+// `model.compaction.started`, `completed`, and `failed`. A failed or cancelled summary fails the
+// turn with history as it was. The goldens `claude-*-compact*` record the requests.
+// With `journal` set the summary call is a step of kind `compact`, whose input digest covers the
+// segments before the cut and the cut. Its result holds the cut, the usage, and the summary's
+// history message, so a resume applies the commit from one record (J5) and a resumed turn
+// replays a stored summary or asks again for one with no result.
+//
+// Compaction:
+// - A steer read at the boundary that compacts follows the kept round (C11), so no steer is lost.
+// - Every summary attempt's usage counts toward the run's usage and is sent on `completed`.
+//   Events carry no durations.
+// - The estimate after a summary counts the new history and the last request's other bytes. A
+//   reply replaces it before the next check.
+// - A summary that the API later refuses leaves an earlier `compaction` block in history, and
+//   the kept round keeps its thinking blocks.
+// - A resumed session estimates its next request from the last stored reply's tokens and the
+//   segments after it, or after a summary from the restored history alone, where a live session
+//   also counts the last request's other bytes.
+// - A manual compaction while a request runs or waits returns `Busy`. It runs between requests
+// under the host's `request_id`, emits no
+//   run events, and a request sent meanwhile waits behind it. With nothing besides an earlier
+//   summary in history it returns `NoRun` and starts nothing.
+// - The codex harness asks the API for its `compaction` item, and the generic harness asks for
+//   compaction notes (src/reply/summary.blood). The codex rules are in src/core/harness/codex.
+// - A failed block falls back to the local summary over the same cut (C16): the claude
+//   harness's `compact.md` and the codex harness's `compact-prompt.md`.
+// - A request refused for its size, an HTTP 413 or a 400 whose body names the context limit as
+//   `is_overflow` reads it, or a Responses `context_length_exceeded` event, compacts
+//   the turn by the local summary and is sent again, once per turn (C9, C17). A second refusal
+//   fails the turn with the refusal's text. With `journal` set the refused model step stores
+//   the result `2`, which a resume replays as the same refusal.
+// - Codex item ids count every history segment ever made, so ids stay unique after a summary
+//   shortens history.
+//
+// `switch` names the model the next run starts on, while a request runs or between requests.
+// The running request keeps its model to its end, so one turn never mixes models. A switch:
+// - The session keeps its history, journal, and queue, and only later requests change.
+// - History stays as the earlier models wrote it: thinking blocks keep their signatures, and a
+//   codex prompt keeps the runtime identity of the model it was sent to. The claude harness
+//   follows the next prompt with its environment message, which names the new model
+//  . The codex harness writes no `configuration_update` for it.
+// - The journal records no model, so a resumed session runs the model its host names in
+//   `settings`.
+//
+// A `switch` that names another `harness` changes harness and model between requests, and
+// returns `Busy` otherwise. History holds the old harness's wire shape, which the new one's
+// model cannot read:
+// - History becomes one user message in the new shape: the context a session's first prompt
+//   carries, then a text transcript of the prompts, replies, tool calls and results, and
+//   readable summaries (src/reply/transcript.blood). Reasoning, images, and the old harness's context drop.
+// - The transcript leads history as a summary does, so a later compaction summarizes it.
+// - With `journal` set a checkpoint stores the new history in one record and names the harness,
+//   and a `resume` whose `settings` name another harness returns `Conflict`. A crash before the
+//   checkpoint is stored leaves the old history, which the old harness resumes. Without a
+//   checkpoint, `grok` refuses the messages of a Chat Completions or Messages session the same way.
+// - Agents, structured output, and Code Mode switch only to a harness that serves them.
 namespace engine
 
 /// Why a command or an answer is refused. A host reads the codes, so they never change.
@@ -41,33 +189,75 @@ pub enum Error {
     Unsupported
 }
 
-/// Every operation the engine asks a host to perform. src/engine.zig states each one's payload and
-/// answers. The numbers are part of the ABI.
+/// Every operation the engine asks a host to perform. The numbers are part of the ABI and never change meaning. Flag 1 of a `Tool`
+/// marks a Code Mode cell's nested call. Flag 2 marks an `exec` or `wait` call that runs on the session's hand, with `hand_cells`
+/// set: the host sends it to the hand as an `Execute` or `Wait` request and answers with the call's result, a JSON string or a JSON
+/// array of content items, status 0 for a result the cell loop marks ok and 1 otherwise. An answer that is not JSON is text.
 @derive(Copy, Eq, Show)
 pub enum OpKind {
-    /// A model request: an HTTP/1.1 style head, then the body.
+    /// Payload: an HTTP/1.1 style head (`POST /v1/messages`, header lines, a blank line) then
+    /// the body. The host adds the base URL and credentials, so the engine never holds a token.
+    /// Completion status: the HTTP status. For a status outside 200 to 299 the payload holds the
+    /// response's `x-should-retry`, `retry-after-ms`, and `retry-after` headers that are present,
+    /// the first of each name, as `name: value` lines. Status 0 is a transport failure that a
+    /// retry may fix, such as a refused connection, 1 one it cannot, such as a malformed head,
+    /// 2 a deadline the host's connect or head wait missed, and 3 a request that never left the
+    /// machine, which has no network. Their payload is the failure's text.
     Fetch
-    /// Read up to `limit` bytes of the body of fetch `stream`.
+    /// Read up to `limit` bytes of the body of fetch `stream`. Completion status 0 with the
+    /// bytes, where zero bytes means the body ended. Status 1 is a transport failure, and 2 a
+    /// read that timed out (a stalled stream). Their payload is the failure's text.
     Read
-    /// Release fetch `stream`.
+    /// Release fetch `stream`. The host need not answer it, and an answer is dropped.
     Close
-    /// Run a tool call.
+    /// Run a tool call. Payload: `{"id":...,"name":...,"input":{...}}`. Completion status 0
+    /// with the result text, or 1 with an error text the model sees as `is_error`.
     Tool
-    /// Ask whether a tool call may run.
+    /// Ask whether a tool call may run. Same payload as `tool`. Completion status 0 allows it,
+    /// 1 denies it, with the reason the model sees as the payload.
     Permit
-    /// Stop operation `stream`, whose answer the engine no longer waits for.
+    /// Stop tool call, hold, or wait `stream`, whose answer the engine no longer waits for. The
+    /// host need not answer it, and an answer is dropped.
     Cancel
-    /// Hold the turn, which would end.
+    /// Hold the turn: the reply had no tool calls and the turn would end. Payload: empty.
+    /// Completion status 0 means the host has nothing to report, and the turn completes. The
+    /// answer bytes are ignored. On cancel the engine sends `cancel` with this operation as
+    /// `stream`.
     Hold
-    /// Wait before the next attempt of a model call.
+    /// Wait before a model call's next attempt. Payload: the delay in milliseconds, as decimal
+    /// digits. The host answers with status 0 when its timer fires, and the answer bytes are
+    /// ignored. On cancel the engine sends `cancel` with this operation as `stream`.
     Wait
-    /// Append one journal record to the session's store.
+    /// Append one journal record to the session's store. Payload: the record, 16 bytes (input
+    /// digest u64, step u32, type u8, kind u8, the step's offset in its batch u16, little
+    /// endian), then its payload. The host stores records in the order the engine sends them
+    /// and answers each with status 0 once it is durable, in that order. Any other status means
+    /// the store failed, with its text as the payload. Only a session with `journal` set sends it.
+    /// For a nested result, `stream` names the tool operation to acknowledge after the append.
     Store
-    /// Run or resume a Code Mode cell.
+    /// Run or resume a Code Mode cell, for an `exec` call. Payload: `{"id":...,"source":...}`
+    /// starts the cell with the call's JavaScript, and `{"id":...,"call":N,"value":...,
+    /// "failed":B}` settles its nested call N with a JSON value, as a rejection whose message is
+    /// the value when `failed`. One cell operation per cell is in flight at a time. Completion
+    /// status 0 means the cell waits on nested calls, 1 that it finished, and 2 that it failed,
+    /// each with the cell's report: `{"calls":[{"id":N,"tool":...,"input":"<JSON text>"}],
+    /// "output":[{"text":...}]}`, or `{"error":...}` for a failure, plus `"wall"`, its run time
+    /// in seconds with one decimal, once it ended. On cancel the engine sends `cancel` with this
+    /// operation as `stream`, and the host drops the cell. A nested call goes out as a `tool`
+    /// operation with flag 1, answered as any `tool` operation, with the direct
+    /// catalog's text.
     Cell
-    /// Run the host's hooks for one event.
+    /// Run the host's hooks for one event, in the order the host keeps them. Payload: Claude
+    /// Code's hook input without the host's facts, `{"hook_event_name":...}` and the event's
+    /// fields (src/core/hooks). Completion status 0 with a JSON array of Claude Code hook outputs,
+    /// one per hook that matched, which the engine merges. Any other status means the hooks
+    /// failed, and they add nothing. Flag 1 marks a Code Mode cell's nested call. On
+    /// cancel the engine sends `cancel` with this operation as `stream`. Only a session whose
+    /// `settings` or last `hooks` command names an event sends it. A `hooks` command replaces the
+    /// events at once, also during a turn.
     Hook
-    /// Attach the named hand for this turn.
+    /// Attach the named hand for this turn. Payload: its UTF-8 id. Status 0 returns the working
+    /// directory, 2 the same for a hand that runs cells. Any other status fails the turn.
     SelectHand
 }
 

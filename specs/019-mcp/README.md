@@ -15,8 +15,8 @@ must not reach the next one.
 
 ## Design
 
-The [client](../../src/mcp/client.zig) renders and reads messages, and every host runs that one copy.
-The [native host](../../src/host/mcp.zig) moves the bytes, over a process's pipes or over HTTP.
+The [client](../../src/mcp) renders and reads messages, and every host runs that one copy.
+The [native host](../../bindings/zig/host/mcp.zig) moves the bytes, over a process's pipes or over HTTP.
 
 ### Opening
 
@@ -160,7 +160,7 @@ exit or stay silent, and answer now, later, twice or never. Three calls with two
 Twelve planted bugs in the model each violate the law they name. Three more rows require that a late
 answer, a second start and a given-up server occur, so no law holds for want of the case.
 
-The [simulation](../../src/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
+The [simulation](../../bindings/zig/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
 servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in pieces, and each
 answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 33
 [planted bugs](dst): 29 in the host, 3 in the client and 1 in the HTTP connections.
@@ -193,8 +193,8 @@ zig build mutate -Dpackets=sim-mcp
 
 ## References
 
-- [Client](../../src/mcp/client.zig): messages, headers and names
-- [Native host](../../src/host/mcp.zig): `open`, `stdioExchange`, `httpExchange` and `stop`
+- [Client](../../src/mcp): messages, headers and names
+- [Native host](../../bindings/zig/host/mcp.zig): `open`, `stdioExchange`, `httpExchange` and `stop`
 - [TypeScript host](../../bindings/ts/src/internal/Mcp.ts) and [Swift host](../../bindings/swift/Sources/Zeptos/Mcp.swift)
 - [Streams](../018-streams/README.md), which split the events of an HTTP answer, and [tool calls](../002-tools/README.md), which order the calls
 - Planted bugs in the model ([rows](tla/check.tsv)) and [in the code](dst)

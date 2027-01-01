@@ -1,6 +1,6 @@
 # Chat Completions streams
 
-The shared corpus for `src/core/protocol/openai_chat.zig` and the reference Chat Completions reducer. Each file is one SSE response body. `tests/openai_chat.zig` reduces every file and compares the result with the golden in `tests/oracle/openai-chat/reducer`.
+The shared corpus for `src/core/protocol/chat` and the reference Chat Completions reducer. Each file is one SSE response body. `tests/openai_chat.zig` reduces every file and compares the result with the golden in `tests/oracle/openai-chat/reducer`.
 
 `tests/fixtures/openai` holds Responses API exchanges (`/v1/responses`), not Chat Completions, so this corpus holds none of them.
 

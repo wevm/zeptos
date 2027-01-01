@@ -1,4 +1,4 @@
-//! Conformance lab for the engine's hooks (`src/engine.zig`) against `specs/015-hooks/tla/Hooks.tla`.
+//! Conformance lab for the engine's hooks (`src/engine`) against `specs/015-hooks/tla/Hooks.tla`.
 //!
 //! Usage: hooks_lab <graph.dot>
 //!

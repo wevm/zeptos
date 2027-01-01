@@ -351,7 +351,7 @@ scenario.
 No host reaches those of R5 and R8, since the engine drops a stale timer first. A planted fault in
 that guard fails the engine simulation.
 
-The [retry simulation](../../src/sim/retry.zig) refuses 32 engines with one 429 and reads the waits
+The [retry simulation](../../bindings/zig/sim/retry.zig) refuses 32 engines with one 429 and reads the waits
 they ask for. It requires at least 8 distinct waits across a tenth of the shortest one. Its first 81
 seeds also answer one call with each of the 162 errors that R11 speaks about, on every lane, and
 compare the engine with a table written from the providers' rules. Four planted faults in the engine
@@ -391,8 +391,8 @@ zig build mutate -Dpackets=sim-retry
 ## References
 
 - [Core](../../src/core/retry/retry.blood): `Kind`, `Failure`, `State`, `Plan`, `step`, and [classifiers](../../src/core/retry/classify.blood): `classify`
-- [Engine](../../src/engine.zig): `attemptFailed`, `backoff`, `send`
-- Hosts: [native deadlines and limiter](../../src/host/net.zig), [native timers](../../src/host/drive.zig), [TypeScript](../../bindings/ts/src/internal/Engine.ts) with its [limiter](../../bindings/ts/src/Provider.ts), and [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift)
+- [Engine](../../src/engine): `attempt_failed`, `arm_wait`, `send`
+- Hosts: [native deadlines and limiter](../../bindings/zig/host/net.zig), [native timers](../../bindings/zig/host/drive.zig), [TypeScript](../../bindings/ts/src/internal/Engine.ts) with its [limiter](../../bindings/ts/src/Provider.ts), and [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift)
 - [Turns](../001-turn/README.md), [compaction](../005-compaction/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [planted simulation bugs](dst/retry.mutations.json)
 

@@ -1,6 +1,6 @@
 # Claude Code sessions recorded over stream-json
 
-`zeptos-mock claude FIXTURE ARGS...` replays these files as the `claude` program (`tools/mock/claude.zig`). Each file is a recording of Claude Code 2.1.337, the `claude-code` pin in `oracle.lock`, driven by the zeptos Claude Code provider (`src/sdk/claude_code.zig`) and answering from `zeptos-mock script` with a stand-in API key, so no recording reached a model provider or cost anything. A proxy between the provider and `claude` wrote each line in the order it read it. No line was edited after the recording.
+`zeptos-mock claude FIXTURE ARGS...` replays these files as the `claude` program (`tools/mock/claude.zig`). Each file is a recording of Claude Code 2.1.337, the `claude-code` pin in `oracle.lock`, driven by the zeptos Claude Code provider (`bindings/zig/sdk/claude_code.zig`) and answering from `zeptos-mock script` with a stand-in API key, so no recording reached a model provider or cost anything. A proxy between the provider and `claude` wrote each line in the order it read it. No line was edited after the recording.
 
 Each file holds a header line with the Claude Code version, then one `spawn` line per process with its arguments, then `{"from":"sdk"|"claude","message":...}` lines.
 

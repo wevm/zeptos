@@ -1276,7 +1276,7 @@ describe('hand', () => {
   )
 
   test("an agent saved without a second hand runs a command there, with its own hand's files", async () => {
-    // `hand-offload-agents.json`, as the test of this name in `src/sdk/test.zig`.
+    // `hand-offload-agents.json`, as the test of this name in `bindings/zig/sdk/test.zig`.
     const dir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hands-')))
     ChildProcess.execFileSync('sh', [
       '-c',

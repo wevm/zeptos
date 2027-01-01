@@ -134,7 +134,7 @@ results but not the context that their hooks added.
 - **Model.** [Hooks.tla](../tla/Hooks.tla) checks that no question repeats once the log answers it, with a crash possible at every step. As a control, a model that asks again must fail, and it does.
 - **Engine against the model.** The [lab](../../../tests/labs/hooks_lab.zig) drives the engine along all 275,046 edges of the model's graphs. After each one it compares the questions that the engine waits for.
 - **Crash at each record.** The scenarios `hook-restart-2` to `hook-restart-7` refuse each append of one batch in turn. `hook-post-restart` and `hook-context-restart` cover the hooks after a tool and the stored context.
-- **Random sessions.** The [engine simulation](../../../src/sim/engine.zig) draws hooks, answers and crashes from a seed, and compares each question with its own account of the answers.
+- **Random sessions.** The [engine simulation](../../../bindings/zig/sim/engine.zig) draws hooks, answers and crashes from a seed, and compares each question with its own account of the answers.
 
 ```sh
 # Check the model, walk the engine along it, and run the crash scenarios.
