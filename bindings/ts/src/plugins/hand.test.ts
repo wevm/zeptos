@@ -539,7 +539,7 @@ describe('hand', () => {
     const providers = [openai({ apiKey: 'sk-test' })]
     expect(() => Client.create({ plugins: [cloud, cloud], providers })).toThrow('hand:cloud')
     expect(() => Client.create({ plugins: [cloud, hand({ command })], providers })).toThrow(
-      'an id on each hand',
+      'a description on each hand',
     )
 
     // An untyped caller can supply selectors the literal types exclude.
