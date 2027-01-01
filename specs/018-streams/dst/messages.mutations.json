@@ -1,54 +1,56 @@
 {
-  "about": "Planted bugs in src/core/protocol/anthropic_messages.zig that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
-  "file": "src/core/protocol/anthropic_messages.zig",
+  "about": "Planted bugs in src/core/protocol/messages/reducer.blood that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
+  "file": "src/core/protocol/messages/reducer.blood",
   "code": [
     {
       "id": "unknown_type_fails",
       "breaks": "a later event type fails no reply",
-      "find": "            else => self.unread(data),",
-      "replace": "            else => error.InvalidEvent,"
+      "find": "else { return r.unread(data)? }",
+      "replace": "else { fail .InvalidEvent }"
     },
     {
       "id": "unknown_block_reads",
       "breaks": "a later block type streams nothing into the reply",
-      "find": "                if (self.skipped == index) return .none;\n                const delta",
-      "replace": "                const delta"
+      "find": "            if r.skips(index) { return }\n            let .Some(delta)",
+      "replace": "            let .Some(delta)"
     },
     {
       "id": "fast_path_skips_escapes",
       "breaks": "the text is the one the provider sent",
-      "find": "    if (json.plainLen(text) != text.len or !std.unicode.utf8ValidateSlice(text)) return null;",
-      "replace": "    if (!std.unicode.utf8ValidateSlice(text)) return null;"
+      "find": "if core.json.find_escape(text, 0) != text.len() || !std.bytes.is_valid_utf8(text) { return .None }",
+      "replace": "if !std.bytes.is_valid_utf8(text) { return .None }",
+      "file": "src/core/protocol/messages/event.blood"
     },
     {
       "id": "skipped_block_text_shown",
       "breaks": "text of a block of an unknown type stays out of the reply",
-      "find": "            return if (self.skipped == out.text.index) .none else out;",
-      "replace": "            return out;"
+      "find": "        if !r.skips(index) { r.outputs.push(.Text(core.text.put(mut r.texts, text))) }\n",
+      "replace": "        assert index <= std.u32.MAX\n        r.outputs.push(.Text(core.text.put(mut r.texts, text)))\n"
     },
     {
       "id": "fast_path_takes_any_bytes",
       "breaks": "history is valid UTF-8",
-      "find": "    if (json.plainLen(text) != text.len or !std.unicode.utf8ValidateSlice(text)) return null;",
-      "replace": "    if (json.plainLen(text) != text.len) return null;"
+      "find": "if core.json.find_escape(text, 0) != text.len() || !std.bytes.is_valid_utf8(text) { return .None }",
+      "replace": "if core.json.find_escape(text, 0) != text.len() { return .None }",
+      "file": "src/core/protocol/messages/event.blood"
     },
     {
       "id": "stop_without_reason",
       "breaks": "a reply without its stop reason is not whole",
-      "find": "const reason = self.stop orelse return error.IncompleteStream;",
-      "replace": "const reason = self.stop orelse if (self.tool_blocks > 0) StopReason.tool_calls else StopReason.stop;"
+      "find": "let .Some(reason) = r.stop else { fail .IncompleteStream }",
+      "replace": "let reason: core.protocol.StopReason = r.stop ?? (if r.called { .ToolCalls } else { .Stop })"
     },
     {
       "id": "error_event_ignored",
       "breaks": "a stream error ends the attempt",
-      "find": "            .@\"error\" => {\n                self.phase = .failed;",
-      "replace": "            .@\"error\" => {\n                if (event.@\"error\" == null) return .none;\n                self.phase = .failed;"
+      "find": "        .Error => {\n            r.phase = .Closed\n",
+      "replace": "        .Error => {\n            if event.error[0].is_none() && event.error[1].is_none() { return }\n            r.phase = .Closed\n"
     },
     {
       "id": "unknown_delta_fails",
       "breaks": "a later event type fails no reply",
-      "find": "        if (known) return error.InvalidEvent;",
-      "replace": "        if (known or !starts) return error.InvalidEvent;"
+      "find": "    if starts { r.skipped = .Some(index) }\n",
+      "replace": "    if !starts { fail .InvalidEvent }\n    r.skipped = .Some(index)\n"
     }
   ]
 }
