@@ -39,11 +39,12 @@ pub fn Framer.new(cap: u64) -> Framer {
     Framer { buffer: [], cap, name: [] }
 }
 
-/// Starts another stream, and keeps the buffer.
+/// Starts another stream, and keeps the buffers.
 pub fn Framer.reset(mut f: Framer) {
     let fresh = Framer.new(f.cap)
     fresh.buffer = std.mem.take(mut f.buffer)
     fresh.buffer.clear()
+    fresh.name = std.mem.take(mut f.name)
     f = move fresh
 }
 
