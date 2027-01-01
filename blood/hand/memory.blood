@@ -31,6 +31,8 @@ fn distance(a: Key, b: Key) -> Key {
     Key { session: b.session - a.session - (if b.id < a.id { 1 } else { 0 }), id: b.id.wrapping_sub(a.id) }
 }
 
+pub const MAX_KEPT_BYTES: u64 = 16_777_216
+
 @derive(Copy, Eq, Show)
 pub struct Bounds {
     /// Replies kept for a `resume`. A brain holds an unacked reply for each call it runs, at most the 16
@@ -41,7 +43,7 @@ pub struct Bounds {
     pub dropped: u64 = 4096
     /// The bytes of the kept replies. The newest reply stays whatever its size. 16 of the largest frames
     /// fit, one for each call that runs at once.
-    pub kept_bytes: u64 = 16_777_216
+    pub kept_bytes: u64 = MAX_KEPT_BYTES
 }
 
 /// What the hand answers for a request id that it may have seen.

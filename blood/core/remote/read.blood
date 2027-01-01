@@ -21,6 +21,10 @@ pub struct Catalog {
     pub definitions: u32
     pub name: Option<[u8]>
     pub workspace: Option<[u8]>
+    /// Names the hand's process, so another one shows a restart.
+    pub runtime_id: Option<[u8]>
+    /// The hand keeps a reply until its ack, and answers `resume`.
+    pub resumable: bool
     /// The hand runs no Code Mode cells.
     pub tools_only: bool
 }
@@ -87,6 +91,8 @@ pub fn read_frame(d: core.json.Doc) -> Frame from { d } fails { core.json.Malfor
             definitions: required(d, "definitions")?,
             name: d.get_text(top, "name"),
             workspace: d.get_text(top, "workspace"),
+            runtime_id: d.get_text(top, "runtime_id"),
+            resumable: flag(d, "resumable"),
             tools_only: flag(d, "tools_only"),
         })
     }

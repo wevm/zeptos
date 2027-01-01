@@ -3,14 +3,15 @@
 // no memory left.
 //
 // - `zs_server_open(options)`: a server from the JSON `{name, workspace, platform, os_version, shell, is_git,
-//   runtime_id, pricing, cells}`, where `pricing` is a rules file's text or null. Null when they do not read.
-//   `zs_server_close` frees it.
+//   runtime_id, pricing, cells, steps, kept_bytes}`, where `pricing` is a rules file's text or null. `steps`
+//   and `kept_bytes` may be left out. Null when they do not read. `zs_server_close` frees it.
 // - `zs_server_pricing_error(text)`: kind 1 for a rules file that reads, or kind 0 with the text of its error.
 // - `zs_server_catalog(server)`: the `catalog` frame.
 // - `zs_server_receive(server, text)`: what to do with one frame from the brain, as the JSON that
 //   blood/hand/action.blood writes: `send`, `start`, `stop`, `after` and `cell`.
 // - `zs_server_finish(server, call, ran)`: the reply frame of `call`, the JSON that `receive` returned, which
-//   ended as `ran`: `{"output","is_error","notices"}`, `{"notices","busy"}` or `{"cancelled":true}`.
+//   ended as `ran`: `{"output","is_error","notices"}`, `{"notices","busy"}`, `{"value"}`, `{"refused"}` or
+//   `{"cancelled":true}`.
 // - `zs_server_stamp(server, text)`: the frame as it goes to the wire, with its charge.
 // - `zs_server_cell_answer(server, op, status, text)`: cell operation `op`, a decimal string, ended with
 //   `status` and `text`. The result is an action.
