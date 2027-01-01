@@ -4,7 +4,9 @@
  * Both take the same commands and answers, and each must return the same statuses and leave the same operations and
  * events, byte for byte. A reply is a recorded one of `tests/fixtures` in pieces of any size, whole, cut or damaged.
  * Tools, permits, hooks, cells, timers and stores answer in any order that the engine's contract allows, and a
- * session ends and resumes from its records. Prints each difference with the call before it, and exits 1.
+ * session ends and resumes from its records. Settings change between turns, and some are malformed or refused. A
+ * session also switches its model, provider and harness, and cancels a compaction. `stalePrompt` names the one
+ * difference that is allowed. Prints each other difference with the call before it, and exits 1.
  * @module
  */
 import * as fs from 'node:fs'
@@ -154,10 +156,11 @@ function settings(r: Random.Random, harness: Harness) {
   const cells = named.some((name) => name !== 'generic' && name !== 'gemini')
   const tools = some(3, () =>
     Array.from({ length: 1 + r.below(3) }, (_, i) => ({
+      // A description and an effect have defaults.
       name: r.pick(['lookup', 'mcp__docs__search', 'mcp__docs__read-page', 'run_on_hand']) + (i > 0 ? i : ''),
-      description: r.pick(['Looks up a name.', 'Searches "docs".\nFast.', '']),
+      ...(r.chance(3) ? {} : { description: r.pick(['Looks up a name.', 'Searches "docs".\nFast.', '']) }),
       input_schema: r.pick([schema, { type: 'object' }]),
-      effect: r.pick(['external', 'read', 'write']),
+      ...(r.chance(3) ? {} : { effect: r.pick(['external', 'idempotent', 'none']) }),
       ...(r.chance(2) && cells ? { server: 'docs' } : {}),
     })),
   )
@@ -204,11 +207,60 @@ function settings(r: Random.Random, harness: Harness) {
   }
 }
 
+type Settings = Partial<ReturnType<typeof settings>> & Record<string, unknown>
+
+/** What a later `settings` command changes: a few members of a session's settings, never its harness or its journal. */
+function change(r: Random.Random, harness: Harness): Settings {
+  const { harness: _, journal: __, tools, servers, ...rest } = settings(r, harness)
+  const some = Object.entries(rest).filter(([name]) => name === 'type' || r.chance(3))
+  // Flags that show in the next reply's events, so a refused command that kept the wrong ones differs soon.
+  const flags = r.chance(2) ? { live_deltas: r.chance(2), nested_events: r.chance(2), tool_input_deltas: r.chance(2) } : {}
+  return { type: 'settings', ...Object.fromEntries(some), ...flags, ...(r.chance(3) ? { servers, tools } : {}) }
+}
+
+/** Members that no engine reads, whatever it does at the time. Each is the text of one or two members. */
+const malformed = [
+  '"agent_providers":[{"models":["m"]}]', '"agent_providers":[{"id":1}]', '"agent_providers":[{"id":"p","models":null}]',
+  '"agent_providers":[{"id":"p","models":[1]}]', '"agent_providers":["p"]', '"agent_labels":[null]', '"agent_labels":"a"',
+  '"tools":[{"description":"d","input_schema":{}}]', '"tools":[{"name":"a","description":null,"input_schema":{}}]',
+  '"tools":[{"name":"a","effect":1,"input_schema":{}}]', '"tools":[{"name":"a","name":"b","input_schema":{}}]', '"tools":{}',
+  '"servers":[{}]', '"servers":[{"name":"s","instructions":null}]', '"servers":[{"name":"s","name":"s"}]', '"servers":[[]]',
+  '"attachments":[{"data":"aGk="}]', '"attachments":[{"media_type":"text/plain","data":"aGk=","name":null}]', '"note":null',
+  '"max_tokens":"5"', '"max_tokens":-1', '"max_tokens":4294967296', '"max_depth":256', '"retry_seed":1e3', '"plan":1',
+  '"model":"m","model":"n"', '"model":["m"]', '"hooks":[1]', '"journal":"yes"', '"date":5', '"entries":[null]',
+]
+/**
+ * Members that every engine skips, or reads in a way of its own, though they look like a mistake. An empty `servers`
+ * is missing, since Zig slices an empty list from 1 (`setMcpServers` in src/engine.zig) and reads past it.
+ */
+const odd = [
+  '"unknown":1,"unknown":2', '"tools":null', '"agent_providers":[{"id":"","other":1,"other":2}]', '"model":null',
+  '"output_schema":null,"output_schema":5', '"mod\\u0065l":"m"', '"agent_providers":[{"id":"p","models":[]},{"id":"q"}]',
+]
+/** Members that the engine refuses only when it takes the settings, which keeps the ones before them. */
+const refused = [
+  '"permission_mode":"x"', '"price":"x"', '"context_window_tokens":0', '"auto_compact_token_limit":0', '"orchestration":"x"',
+  '"harness":"x"', '"harness_tools":false,"max_depth":1', '"max_depth":1,"harness_tools":false,"sandbox_tools":"declare const x: 1;"',
+  '"plan":true,"system":"s"', '"orchestration":"code-mode"', '"resource_id":""', '"hooks":["Nope"]', '"agent_labels":["a","a"]',
+  '"agent_labels":[""]', '"agent_providers":[{"id":""},{"id":"p"}]', '"servers":[{"name":""}]', '"servers":[{"name":"s"},{"name":"s"}]',
+  '"tools":[{"name":"a"}]', '"tools":[{"name":"a","input_schema":[]}]', '"tools":[{"name":"a","input_schema":{},"input_schema":{}}]',
+  '"tools":[{"name":"a","effect":"read","input_schema":{}}]', '"tools":[{"name":"","input_schema":{}}]', '"tools":[{"name":"Bash","input_schema":{}}]',
+  '"tools":[{"name":"mcp__no__a","server":"no","input_schema":{}}]', '"orchestration":"code-mode","tools":[{"name":"a-b","input_schema":{}},{"name":"a_b","input_schema":{}}]',
+  '"output_schema":{"type":"nope"}', '"output_schema":5', '"output_schema":{"type":"object","properties":{"a":{"type":"string"}}}',
+]
+
+/** The settings command `body` with `member` before, among or after its members. A member of `body` that `member` names too goes. */
+function withMember(r: Random.Random, body: Settings, member: string): string {
+  const named = [...member.matchAll(/"(\w+)":/g)].map((match) => match[1])
+  const parts = Object.entries(body).filter(([name, value]) => value !== undefined && !named.includes(name)).map(([name, value]) => `${JSON.stringify(name)}:${JSON.stringify(value)}`)
+  parts.splice(r.below(parts.length + 1), 0, member)
+  return `{${parts.join(',')}}`
+}
+
 /** One session on both engines. Returns the first difference, or none. */
 function session(seed: number, oracle: Machine, port: Machine): string | undefined {
   const r = Random.create(seed)
-  const harness = r.pick(named)
-  const pool = harnesses[harness].pool
+  let harness = r.pick(named)
   const open: Op[] = []
   const streams = new Map<bigint, { at: number; body: Uint8Array }>()
   let records: Uint8Array[] = []
@@ -216,6 +268,12 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
   let sent = 0
   let clock = 1000
   let seq = 0
+  /** A cancel stops a compaction more often than another run. */
+  let compacting = false
+  /** The store refused a record, so it refuses each one that waits behind it. */
+  let refusing = false
+  /** The requests so far, where `stalePrompt` looks for the prompt of an earlier summary. */
+  const fetches: string[] = []
 
   // Makes a call on both, and takes what the oracle left into the host's own state.
   const both = (name: string, call: (machine: Machine) => number) => {
@@ -227,6 +285,13 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
     if (process.env.TRACE) process.stdout.write([name, `= ${want} ${got}`, ...oracle.left.lines].join('\n').slice(0, 20000) + '\n')
     const wanted = [`= ${want}`, ...oracle.left.lines]
     const gotten = [`= ${got}`, ...port.left.lines]
+    wanted.forEach((line, i) => {
+      if (line !== gotten[i] && stalePrompt(line, gotten[i], fetches)) {
+        stale++
+        wanted[i] = gotten[i]!
+      }
+    })
+    fetches.push(...oracle.left.lines.filter((line) => / fetch /.test(line.slice(0, 40))))
     const at = wanted.findIndex((line, i) => line !== gotten[i])
     if (at >= 0 || wanted.length !== gotten.length) {
       const i = at >= 0 ? at : wanted.length
@@ -250,11 +315,12 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
       if ((op.id === id || (kinds[op.kind] === 'read' && op.stream === id)) && !r.chance(8)) open.splice(i, 1)
     }
   }
-  const command = (body: Record<string, unknown>) => {
-    let text = encoder.encode(JSON.stringify(body))
+  const command = (body: Record<string, unknown> | string, polls = !r.chance(8)) => {
+    let text = encoder.encode(typeof body === 'string' ? body : JSON.stringify(body))
     if (r.chance(60)) text = Uint8Array.from(r.damage(text))
     const status = both(`command ${decoder.decode(text)}`, (machine) => machine.command(text))
-    both('poll', (machine) => machine.poll())
+    // A host may give a second command before it polls.
+    if (polls) both('poll', (machine) => machine.poll())
     return status
   }
   const answer = (op: Op, status: number, text: Uint8Array | string) => {
@@ -270,7 +336,7 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
     const kind = kinds[op.kind]
     if (kind === 'fetch') {
       if (r.chance(12)) return answer(op, r.below(4), r.pick(['ConnectionRefused', 'NameServerFailure "x"', '']))
-      let reply = r.pick(pool) as Reply
+      let reply = r.pick(harnesses[harness].pool) as Reply
       if (r.chance(12)) {
         const status = r.pick([400, 401, 404, 408, 413, 429, 500, 503, 529])
         reply = { body: encoder.encode(r.pick(['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'oops', '{"error":{"message":"prompt is too long: 300 tokens > 200","code":"context_length_exceeded"}}', ''])), status }
@@ -278,8 +344,9 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
       let body = reply.body
       if (r.chance(15)) body = body.slice(0, r.below(body.length + 1))
       else if (r.chance(25)) body = Uint8Array.from(r.damage(body))
-      else if (r.chance(6)) {
-        // The stream stays JSON with other values: no text, an object as text, or a long one.
+      else if (reply.status === 200 && r.chance(6)) {
+        // The stream stays JSON with other values: no text, an object as text, or a long one. A refusal keeps its text,
+        // since Zig reports one that outgrows its buffer as the format of its message (`fail` in src/engine.zig).
         const value = r.pick(['', '{}', 'null', 'x'.repeat(3000), '\\u00e9\\n'])
         const rare = 1 + r.below(4)
         body = encoder.encode(
@@ -309,7 +376,10 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
     if (kind === 'hold') return answer(op, 0, '')
     if (kind === 'wait') return answer(op, 0, `${(clock += r.below(4000))}`)
     if (kind === 'store') {
-      if (r.chance(400)) return answer(op, 1, 'disk full')
+      if (refusing || r.chance(400)) {
+        refusing = open.some((other) => kinds[other.kind] === 'store')
+        return answer(op, 1, 'disk full')
+      }
       records.push(op.payload)
       return answer(op, 0, '')
     }
@@ -337,31 +407,43 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
           { hookSpecificOutput: { hookEventName: event, updatedToolOutput: r.pick(['new', { a: 1 }]) } },
         ] as const),
       )
-      return answer(op, r.chance(12) ? 1 : 0, JSON.stringify(outputs))
+      const given = event === 'Stop' && !stops ? outputs.filter((output) => !('decision' in output)) : outputs
+      return answer(op, r.chance(12) ? 1 : 0, JSON.stringify(given))
     }
     if (kind === 'select_hand') return answer(op, r.pick([0, 0, 2, 1]), r.pick(['/Users/me', '/srv/"x"']))
     throw new Error(`no answer for ${kind}`)
   }
 
   const whole = r.chance(2)
+  /**
+   * Stop hooks may block. On a plan, Zig reads the message that such a hook adds as a list of blocks, though its
+   * content is a string (`markTail` in src/core/harness/claude.zig), and its wasm build never returns. So a session
+   * with this has no plan.
+   */
+  const stops = r.chance(2)
+  const planless = (body: Settings): Settings => (stops ? { ...body, plan: undefined } : body)
   const limits = r.chance(6) ? [65536, r.pick([64, 16384]), 65536, r.pick([2000, 1048576]), r.pick([60_000, 33554432]), r.pick([1, 3, 64]), r.pick([4000, 8388608]), r.pick([1, 2, 16]), r.pick([1, 2, 500])] : undefined
-  const given = settings(r, harness)
+  let given = planless(settings(r, harness))
+  /** The later settings that the engine took. A host gives them again after a restart. */
+  let changes: (Settings | string)[] = []
   const start = () => {
     oracle.open(limits)
     port.open(limits)
   }
   start()
   try {
-    // A host whose settings fail drops the engine, and what a refused command leaves set is unspecified.
-    if (command(given) !== 0) return
+    // A host whose settings fail may go on, so a refused command leaves the same settings in both.
+    command(given)
     const prompts = 1 + r.below(4)
     for (let turn = 0; turn < 600; turn++) {
       const idle = open.length === 0
+      if (idle) compacting = false
       if (idle && sent >= prompts && !r.chance(6)) break
       // A cancel while hooks answer stops a wait that few other commands meet.
-      const asking = open.some((op) => kinds[op.kind] === 'hook') && r.chance(12)
+      const asking = (open.some((op) => kinds[op.kind] === 'hook') && r.chance(12)) || (compacting && r.chance(6))
       if (idle || asking || r.chance(25)) {
-        const kind = asking ? 'cancel' : idle && sent < prompts ? 'send' : r.pick(['send', 'send', 'steer', 'cancel', 'replace', 'move', 'compact', 'notice', 'switch', 'yield', 'hooks', 'resume'])
+        const between = idle && sent > 0 && sent < prompts && r.chance(2)
+        const kind = asking ? 'cancel' : between ? r.pick(['switch', 'switch', 'settings', 'settings', 'compact', 'resume']) : idle && sent < prompts ? 'send' : r.pick(['send', 'send', 'steer', 'cancel', 'replace', 'move', 'compact', 'notice', 'switch', 'settings', 'yield', 'hooks', 'resume'])
         if (kind === 'send') {
           const again = r.chance(10)
           if (!again) sent++
@@ -372,9 +454,33 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
           })
         } else if (kind === 'replace') command({ type: kind, request_id: pickId(), edit_id: `e${r.below(3)}`, text: text() })
         else if (kind === 'move') command({ type: kind, request_id: pickId(), ...(r.chance(2) ? { before: pickId() } : {}) })
-        else if (kind === 'compact') command({ type: kind, request_id: `c${turn}` })
+        else if (kind === 'compact') {
+          // A cancel before the next poll leaves Zig's compaction running without a turn. A safe build then stops at an
+          // assertion (`syncForeign` in src/engine.zig), so this host polls first. blood/engine/engine_tests.blood holds
+          // what the port does there.
+          compacting = command({ type: kind, request_id: `c${turn}` }, true) === 0
+        }
         else if (kind === 'notice') command({ type: kind, text: 'Task "b1" ended.' })
-        else if (kind === 'switch') command({ type: kind, model: r.pick(harnesses[harness].models), ...(r.chance(2) ? { context_window_tokens: 100_000 } : {}), ...(r.chance(2) ? { price: '1/2/0.1' } : {}) })
+        else if (kind === 'switch') {
+          const to = r.chance(2) ? r.pick(named) : harness
+          const model = r.pick(harnesses[to].models)
+          const provider = r.chance(3) ? r.pick(['anthropic https://a', 'openai https://b', '']) : undefined
+          const status = command({
+            type: kind, model, provider, ...(to !== harness || r.chance(6) ? { harness: to } : {}), ...(r.chance(2) ? { context_window_tokens: r.pick([0, 3000, 100_000]) } : {}),
+            ...(r.chance(2) ? { price: '1/2/0.1' } : {}), ...(r.chance(3) ? { instructions: 'Other "rules".' } : {}), ...(r.chance(4) ? { skills: '- csv: Reads CSVs.' } : {}),
+          })
+          // A damaged command may name another harness, which this host then does not know. Its replies fit no reader.
+          if (status === 0) {
+            harness = to
+            given = { ...given, harness, model, ...(provider === undefined ? {} : { provider }) }
+          }
+        } else if (kind === 'settings') {
+          const body = planless(change(r, harness))
+          const how = r.below(4)
+          const member = r.pick(how === 1 ? malformed : how === 2 ? refused : odd)
+          const text = how === 0 || (stops && member.includes('"plan":true')) ? body : withMember(r, body, member)
+          if (command(text) === 0) changes.push(text)
+        }
         else if (kind === 'hooks') command({ type: kind, hooks: r.pick([[], ['PreToolUse'], ['Stop', 'PostToolUse']]) })
         else if (kind === 'yield') command({ type: kind })
         else if (kind === 'resume') {
@@ -388,7 +494,9 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
           port.close()
           calls.push('crash')
           start()
-          if (command(r.chance(10) ? settings(r, harness) : given) !== 0) return
+          refusing = false
+          command(r.chance(10) ? planless(settings(r, harness)) : given)
+          for (const text of changes) command(text)
           if (durable.length > 0) {
             const entries = durable.map((row) => Buffer.from(row).toString('base64'))
             command({ type: 'resume', crashes: r.below(9), entries: r.chance(30) ? entries.slice(0, -1) : entries, restore_queue: !r.chance(5), seq })
@@ -416,6 +524,58 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
   return undefined
 }
 
+/**
+ * Whether `want` and `got` differ only by the prompt of a summary that Zig took from another harness. After a summary
+ * and a switch to the claude or the plain harness, Zig's next local summary still ends with the prompt of the earlier
+ * harness (`requestHistory` in src/engine.zig keeps `compact_message`). That is a bug of Zig, and the port sends the
+ * claude harness's message. Without that message the two requests must be equal. An earlier request of the session
+ * must end with the message that Zig sent, or the message is the generic harness's, which Zig writes before the
+ * request and keeps when a cancel comes first.
+ *
+ * Three things follow from the message and may differ too. The harness moves a system message behind the last user
+ * message, which another harness's is not. On a plan, the last message has the cache mark, and `cch` is a digest of
+ * the whole request.
+ */
+function stalePrompt(want: string, got: string | undefined, fetches: readonly string[]): boolean {
+  const zig = readRequest(want)
+  const port = readRequest(got ?? '')
+  if (!zig || !port || zig.rest !== port.rest) return false
+
+  const own = port.messages.lastIndexOf(claudePrompt)
+  if (own < 0) return false
+
+  const rest = port.messages.toSpliced(own, 1).join()
+  const earlier = (message: string) => message.startsWith(genericPrompt) || fetches.some((line) => readRequest(line)?.messages.at(-1) === message)
+  return zig.messages.some((message, i) => message !== claudePrompt && zig.messages.toSpliced(i, 1).join() === rest && earlier(message))
+}
+
+/** The messages of a request, and the rest of it without its digest. None for a request that is no JSON. */
+function readRequest(line: string): { messages: readonly string[]; rest: string } | undefined {
+  const at = line.indexOf('\n\n{')
+  if (at < 0) return undefined
+  try {
+    const { input, messages = input, ...rest } = JSON.parse(line.slice(at + 2).replace(/ cch=[0-9a-f]{5};/, ' cch=;')) as { input?: readonly unknown[]; messages?: readonly unknown[] }
+    return { messages: (messages ?? []).map(readMessage), rest: line.slice(0, at) + JSON.stringify(rest) }
+  } catch {
+    return undefined
+  }
+}
+
+/** A message as JSON without its cache mark and with its members in order, which a plan changes. */
+function readMessage(message: unknown): string {
+  return JSON.stringify(message, (key, value: unknown) => {
+    if (key === 'cache_control') return undefined
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort()) : value
+  })
+}
+/** How the generic harness's message begins, which then names the turns (src/summary.zig). */
+const genericPrompt = '{"content":"You write compaction notes on an AI coding assistant\'s work with a user. '
+const claudePrompt = readMessage({
+  role: 'user',
+  content: [{ type: 'text', text: fs.readFileSync(path.join(import.meta.dirname, '../../src/core/harness/claude/compact.md'), 'utf8') }],
+})
+
+let stale = 0
 let steps = 0
 class Difference extends Error {
   override name = 'Engine.Difference'
@@ -441,5 +601,5 @@ for (let seed = Number(first); seed < Number(first) + Number(count); seed++) {
   if (++failed >= 10) break
   machines = [load(oracleFile), load(portFile)]
 }
-console.log(`${count} sessions, ${steps} calls, ${failed} differ`)
+console.log(`${count} sessions, ${steps} calls, ${failed} differ, ${stale} stale prompts of Zig`)
 process.exit(failed > 0 ? 1 : 0)

@@ -237,8 +237,9 @@ fn HostTools.listing(h: HostTools, o: Offer) -> Listed fails { Error } {
         out.push_bytes("\\n\\n")
         core.json.push_escaped(mut out, declaration)
     } else {
-        for part in [o.description[..], instructions[..], declaration[..]] {
-            if !out.is_empty() { out.push_bytes(r"\n\n") }
+        core.json.push_escaped(mut out, o.description)
+        for part in [instructions[..], declaration[..]] {
+            out.push_bytes(r"\n\n")
             core.json.push_escaped(mut out, part)
         }
     }
