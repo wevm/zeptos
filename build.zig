@@ -1826,13 +1826,20 @@ fn zeptosLibrary(b: *std.Build, target: std.Build.ResolvedTarget, families: Fami
     return scripted(b, b.fmt("library {s}", .{name}), &.{ "tools/built.sh", "library", name }, "libzeptos.a");
 }
 
+/// The files of `scripted`, by name. Two steps with one command write one path, and a program that links it while the
+/// second writes reads half a library.
+var scripted_files: std.StringHashMapUnmanaged(std.Build.LazyPath) = .empty;
+
 /// The file that `command` writes, whose script builds only what changed, so it runs every time.
 fn scripted(b: *std.Build, name: []const u8, command: []const []const u8, file: []const u8) std.Build.LazyPath {
+    const known = scripted_files.getOrPut(b.allocator, name) catch @panic("OOM");
+    if (known.found_existing) return known.value_ptr.*;
     const run = b.addSystemCommand(command);
     run.setName(name);
     run.setCwd(b.path("."));
     run.has_side_effects = true;
-    return run.addOutputFileArg(file);
+    known.value_ptr.* = run.addOutputFileArg(file);
+    return known.value_ptr.*;
 }
 
 /// `zeptos` on the given modules. With `counted_task_ids` its task ids are `b11111111`,
@@ -2085,13 +2092,16 @@ fn zembedModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         if (!checkout(b)) break :directory pinned(b, b.fmt("zembedcore-{s}-{t}", .{ name, image }), "") orelse
             return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = image }).module("sdk");
         // The pinned commit has no release, so the checkout builds its library.
+        const step = b.fmt("zembed {s}", .{name});
+        const known = scripted_files.getOrPut(b.allocator, step) catch @panic("OOM");
+        if (known.found_existing) break :directory known.value_ptr.*;
         const run = b.addSystemCommand(&.{"tools/zembed.sh"});
-        run.setName(b.fmt("zembed {s}", .{libraryTarget(target.result)}));
+        run.setName(step);
         run.setCwd(b.path("."));
         run.has_side_effects = true;
-        const out = run.addOutputDirectoryArg("zembed");
+        known.value_ptr.* = run.addOutputDirectoryArg("zembed");
         run.addArg(name);
-        break :directory out;
+        break :directory known.value_ptr.*;
     };
     return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = image, .libraries = directory }).module("sdk");
 }

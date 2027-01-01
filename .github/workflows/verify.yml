@@ -442,9 +442,12 @@ jobs:
           - { name: 'Mutations · inbox hands 2', args: 'mutate -Dpackets=inbox,hands -Dmutate-shard=1/2' }
           - { name: 'Mutations · login tools delegate 1', args: 'mutate -Dpackets=login,tools,delegate -Dmutate-shard=0/2' }
           - { name: 'Mutations · login tools delegate 2', args: 'mutate -Dpackets=login,tools,delegate -Dmutate-shard=1/2' }
-          - { name: 'Mutations · hooks 1', args: 'mutate -Dpackets=hooks -Dmutate-shard=0/3' }
-          - { name: 'Mutations · hooks 2', args: 'mutate -Dpackets=hooks -Dmutate-shard=1/3' }
-          - { name: 'Mutations · hooks 3', args: 'mutate -Dpackets=hooks -Dmutate-shard=2/3' }
+          - { name: 'Mutations · hooks 1', args: 'mutate -Dpackets=hooks -Dmutate-shard=0/6' }
+          - { name: 'Mutations · hooks 2', args: 'mutate -Dpackets=hooks -Dmutate-shard=1/6' }
+          - { name: 'Mutations · hooks 3', args: 'mutate -Dpackets=hooks -Dmutate-shard=2/6' }
+          - { name: 'Mutations · hooks 4', args: 'mutate -Dpackets=hooks -Dmutate-shard=3/6' }
+          - { name: 'Mutations · hooks 5', args: 'mutate -Dpackets=hooks -Dmutate-shard=4/6' }
+          - { name: 'Mutations · hooks 6', args: 'mutate -Dpackets=hooks -Dmutate-shard=5/6' }
           - { name: 'Mutations · sim engine 1', args: 'mutate -Dpackets=sim-engine -Dmutate-shard=0/2' }
           - { name: 'Mutations · sim engine 2', args: 'mutate -Dpackets=sim-engine -Dmutate-shard=1/2' }
           - { name: 'Mutations · sim voice 1', args: 'mutate -Dpackets=sim-voice -Dmutate-shard=0/3' }
