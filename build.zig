@@ -955,6 +955,8 @@ pub fn build(b: *std.Build) void {
     // measured 1,420,552 bytes here and 1,549,832 on a CI runner.
     var bench_query = target.query;
     bench_query.cpu_model = .baseline;
+    // A Linux release is static, on musl. The system's libc would add 1.6 MB to each process.
+    if (target.result.os.tag == .linux) bench_query.abi = .musl;
     const bench_target = b.resolveTargetQuery(bench_query);
     const bench_zeptos = zeptosFor(b, bench_target, .ReleaseSafe, all_families);
     const bench_mock = mockFor(b, "zeptos-mock", target, .ReleaseSafe, true);
