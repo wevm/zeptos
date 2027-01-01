@@ -39,11 +39,6 @@ pub fn Protocol.word(p: Protocol) -> [u8] {
     }
 }
 
-pub fn parse_protocol(name: [u8]) -> Option<Protocol> {
-    for p in PROTOCOLS { if p.name() == name { return .Some(p) } }
-    .None
-}
-
 fn protocol_of(word: [u8]) -> Option<Protocol> {
     for p in PROTOCOLS { if p.word() == word { return .Some(p) } }
     .None

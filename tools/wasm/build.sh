@@ -6,16 +6,18 @@
 # anywhere. It needs the pinned `blood` (tools/toolchain.sh), `zig`, Clang 22 in BLOOD_CC,
 # wasm-opt 133, and LLVM's tools in ZEPTOS_LLVM_BIN (/usr/lib/llvm-22/bin). ZEPTOS_RAW names a file that
 # receives the linked module with its symbol names. `workspace-counted` is `workspace` with counted task
-# ids, for the TypeScript suite alone.
+# ids, for the TypeScript suite alone. `engine-anthropic`, `-openai`, `-chat` and `-gemini` are the engine
+# with one protocol family, for an embedder that needs no other.
 #
 # The program comes from a copy of the tree that keeps the module's own files of blood/capi, so
 # Blood compiles nothing for another module. The copy only hints at each inline that the native
 # build forces.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,11s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=${tools%/tools/wasm}
-module=${1%-counted}
+module=${1%%-*} variant=
+case $1 in *-*) variant=${1#*-} ;; esac
 from=$root/blood/capi
 [ -f "$from/$module.c" ] || from=$root/tools/differential/probes
 [ -f "$from/$module.c" ] || { echo "build: no module $module" >&2; exit 1; }
@@ -46,12 +48,22 @@ for file in "$tree"/blood/capi/*.sh.inc; do
   sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' "$file" >"$file.short"
   mv "$file.short" "$file"
 done
-if [ "$1" != "$module" ]; then
-  file="$tree/blood/capi/$module.blood"
-  grep -q '^const COUNTED_TASK_IDS: bool = false$' "$file" || { echo "build: $module counts nothing" >&2; exit 1; }
-  sed 's/^const COUNTED_TASK_IDS: bool = false$/const COUNTED_TASK_IDS: bool = true/' "$file" >"$file.counted"
-  mv "$file.counted" "$file"
-fi
+# change FILE FROM TO: changes the lines of a file that are FROM, of which it must have one.
+change() {
+  grep -q "^$2\$" "$1" || { echo "build: $module has no $variant" >&2; exit 1; }
+  sed "s/^$2\$/$3/" "$1" >"$1.changed"
+  mv "$1.changed" "$1"
+}
+case $module-$variant in
+*-) ;;
+workspace-counted) change "$tree/blood/capi/workspace.blood" 'const COUNTED_TASK_IDS: bool = false' 'const COUNTED_TASK_IDS: bool = true' ;;
+engine-anthropic | engine-openai | engine-chat | engine-gemini)
+  kept=$(echo "$variant" | tr '[:lower:]' '[:upper:]')
+  for family in ANTHROPIC OPENAI CHAT GEMINI; do
+    [ "$family" = "$kept" ] || change "$tree/blood/engine/families.blood" "const $family: bool = true" "const $family: bool = false"
+  done ;;
+*) echo "build: $module has no $variant" >&2; exit 1 ;;
+esac
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
   mv "$file.hint" "$file"
