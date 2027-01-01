@@ -1,0 +1,97 @@
+// What a streamed token costs, as two tests of src/engine.zig at 1ae7751b state it: once the buffers reached a reply's size, the
+// engine reads tokens without the heap.
+namespace engine
+
+const TOKENS: u64 = 10_000
+
+/// Takes the next piece of the reply's body.
+@budget(max_heap_allocs: 0)
+fn Engine.take_without_heap(mut e: Engine, bytes: [u8]) fails { Error } { e.complete(e.run.waiting, 0, bytes)? }
+
+/// The events that the last call left.
+fn Engine.events(e: Engine) -> u64 {
+    let count: u64 = 0
+    for at in 0..e.items() { if e.item_op(at) is .None { count += 1 } }
+    count
+}
+
+/// Answers every operation with `body`, and returns the events of the turn.
+fn Engine.serve(mut e: Engine, body: [u8]) -> u64 fails { Error } {
+    let events: u64 = 0
+    let offset: u64 = 0
+    while e.poll() != 0 {
+        events += e.events()
+        // Only a fetch, its reads and the hold of the turn's end wait here.
+        while e.run.waiting != 0 {
+            let id = e.run.waiting
+            match e.phase {
+                .Fetching => { e.complete(id, 200, b"")? },
+                .Streaming => {
+                    let to = std.num.min(offset + 4096, body.len())
+                    e.complete(id, 0, body[offset..to])?
+                    offset = to
+                },
+                _ => { e.complete(id, 0, b"")? },
+            }
+            events += e.events()
+        }
+    }
+    events + e.events()
+}
+
+/// Serves a first turn whole, and then the tokens of a second one without the heap. `settings` may be empty, and the reply's tokens end
+/// before `tail`. Returns the events of both turns.
+fn stream_twice(settings: [u8], head: [u8], token: [u8], tail: [u8]) -> u64 fails { Error } {
+    let body = head.to_vec()
+    for _ in 0..TOKENS { body.push_bytes(token) }
+    let tokens_end = body.len()
+    body.push_bytes(tail)
+    let e = Engine.open(Limits {})?
+    if !settings.is_empty() { e.command(settings)? }
+    e.command(b"{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"warm\"}")?
+    let events = e.events()
+    events += e.serve(body)?
+    e.command(b"{\"type\":\"send\",\"request_id\":\"r2\",\"text\":\"measure\"}")?
+    events += e.events()
+    // The start of a turn may allocate, since history grows with each.
+    let _ = e.poll()
+    events += e.events()
+    e.complete(e.run.waiting, 200, b"")?
+    events += e.events()
+    let offset: u64 = 0
+    while offset < tokens_end {
+        let to = std.num.min(offset + 4096, tokens_end)
+        e.take_without_heap(body[offset..to])?
+        events += e.events()
+        offset = to
+    }
+    events
+}
+
+test "a streamed token allocates nothing once buffers have reached the reply's size" {
+    let head = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+    let token = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"tok\"}}\n\n"
+    let tail = b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":10000}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    // The first run emits 10,004 events, and the second 2 and one delta per token.
+    assert stream_twice(b"", head, token, tail)? == 10_004 + 2 + TOKENS
+}
+
+test "a streamed Responses token allocates nothing once buffers have reached the reply's size" {
+    let head = b"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\"}}\n\n"
+    let token = b"data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"tok \"}\n\n"
+    let tail = b"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    let settings = b"{\"type\":\"settings\",\"harness\":\"codex\",\"model\":\"custom-gpt\"}"
+    assert stream_twice(settings, head, token, tail)? == 10_004 + 2 + TOKENS
+}
+
+test "an engine opens with a queue of 1 to 64 requests" {
+    for (queue, opens) in [(0u32, false), (1u32, true), (64u32, true), (65u32, false)] {
+        match try Engine.open(Limits { queue }) {
+            .Ok(_) => { assert opens },
+            .Err(refused) => {
+                assert !opens
+                assert refused == .InvalidCommand
+            },
+        }
+    }
+}
