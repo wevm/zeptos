@@ -28,7 +28,7 @@ const waits = [
 export function script(random: Random.Random): Uint8Array {
   const code = () => (random.chance(6) ? random.json(1) : random.chance(8) ? random.quote(random.pick(codes)) : JSON.stringify(random.pick(codes)))
   // Strings whose escapes fill the room.
-  const long = () => random.pick(['\\n', '\\u00e9', 'ab\\t', '\\ud83d\\ude00', 'x'.repeat(40) + '\\"']).repeat(random.below(random.pick([20, 700, 2800])))
+  const long = () => random.pick(['\\n', '\\\\n', '\\/a', '\\u00e9', 'ab\\t', '\\ud83d\\ude00', 'x'.repeat(40) + '\\"']).repeat(random.below(random.pick([20, 700, 2800])))
   const upstream = () => {
     const status = random.chance(9) ? random.json(0) : `${random.pick(statuses)}`
     const key = random.chance(9) ? `"c\\u006fde"` : '"code"'
@@ -65,9 +65,14 @@ export function script(random: Random.Random): Uint8Array {
     const digits = (most: number) => Array.from({ length: random.below(most) }, () => random.below(10)).join('')
     return `${random.pick(['', '', '-', '+'])}${digits(random.pick([4, 26]))}${random.pick(['', '.'])}${digits(random.pick([3, 20]))}${random.pick(['', `e${random.pick(['', '-'])}${random.pick([random.below(30), 300 + random.below(50)])}`])}`
   }
+  // A whole error body, as a provider sends one with a 429.
+  const plain = () => {
+    const error = `{"type":${JSON.stringify(random.pick(codes))},"code":${JSON.stringify(random.pick(codes))},"message":${message()}}`
+    return new TextEncoder().encode(random.chance(4) ? error : `{"error":${error}}`)
+  }
   const http = () => [
-    ...Script.int(random.chance(20) ? random.below(65_536) : random.pick(statuses), 2),
-    ...Script.text(body()),
+    ...Script.int(random.chance(20) ? random.below(65_536) : random.chance(3) ? 429 : random.pick(statuses), 2),
+    ...Script.text(random.chance(3) ? plain() : body()),
     ...Script.maybe(random.chance(5) ? random.pick(['true', 'false', 'True', ' true']) : undefined),
     ...Script.maybe(wait()),
     ...Script.maybe(wait()),

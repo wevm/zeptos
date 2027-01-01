@@ -20,10 +20,17 @@ export function script(random: Random.Random): Uint8Array {
     return `>${random.chance(20) ? rate() : above}${random.chance(20) ? '' : ':'}${rates()}`
   }
   const count = () => Script.int(random.chance(9) ? BigInt(random.below(2 ** 32)) << 32n : random.chance(3) ? above + random.below(2) : random.below(400_000), 8)
+  // A context that meets the last tier's bound or passes it by one token, in two parts.
+  const edge = () => {
+    const read = random.below(above + 1)
+    return [...Script.int(above - read + random.below(2), 8), ...count(), ...Script.int(read, 8), ...Script.int(0, 8)]
+  }
   const text = `${rates()}${Array.from({ length: random.chance(2) ? 0 : random.below(5) }, tier).join('')}`
   return Uint8Array.from([
     ...Script.text(text),
     ...Script.int(random.chance(4) ? BigInt(random.below(40)) * 10n ** BigInt(random.below(19)) : BigInt(random.below(2 ** 32)) << BigInt(random.below(33)), 8),
-    ...Array.from({ length: random.below(5) }, () => [...count(), ...count(), ...count(), ...count()]).flat(),
+    ...Array.from({ length: random.below(5) }, () =>
+      random.chance(3) ? edge() : [...count(), ...count(), ...count(), ...count()],
+    ).flat(),
   ])
 }

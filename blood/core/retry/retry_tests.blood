@@ -284,3 +284,18 @@ test "fuzz: a body, a header and an event of any bytes end in a class" (seed: u6
         assert !f.opened || f.retry_after_ms.is_none()
     }
 }
+
+// The most repeats of an escape that the Zig reads, measured on its module.
+test "an error body reads until its escapes pass the room" {
+    let cases: [(str, u64); 4] = [("\\n", 3212), ("\\\\n", 1635), ("ab\\n", 1081), ("\\u00e9", 1635)]
+    for (unit, most) in cases {
+        for extra in 0..2u64 {
+            let body: Vec<u8> = []
+            body.push_str("{\"error\":{\"type\":\"invalid_prompt\",\"message\":\"")
+            for _ in 0..most + extra { body.push_str(unit) }
+            body.push_str("\"}}")
+            let f = classify(.ResponsesHttp(Http { status: 429, body }))
+            assert f.kind == if extra == 0 { Kind.Rejected } else { Kind.Throttled }
+        }
+    }
+}

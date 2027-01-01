@@ -9,9 +9,11 @@ import * as Script from './Script.ts'
 /** Writes one script. */
 export function script(random: Random.Random): Uint8Array {
   const flag = () => random.below(2)
+  // Round numbers meet the threshold exactly.
+  const round = random.chance(3)
   const size = () =>
-    random.pick([random.below(60_000), 33_000, 200_000, 1_000_000, 2n ** 64n - 1n, 99, random.below(2 ** 32)] as const)
-  const tokens = () => Script.int(random.chance(4) ? random.below(65_536) : random.below(9_000), 2)
+    round ? 1_000 * (1 + random.below(40)) : random.pick([random.below(60_000), 33_000, 200_000, 1_000_000, 2n ** 64n - 1n, 99, random.below(2 ** 32)] as const)
+  const tokens = () => round ? Script.int(1_000 * random.below(9), 2) : Script.int(random.chance(4) ? random.below(65_536) : random.below(9_000), 2)
   const count = () => random.below(4)
   return Uint8Array.from([
     random.below(3),
