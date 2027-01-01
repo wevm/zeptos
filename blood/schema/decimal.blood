@@ -9,7 +9,7 @@ struct Decimal {
 }
 
 /// The number that the JSON literal `s` writes. An exponent past `i64` reads as the largest `i32`, also a
-/// negative one.
+/// negative one. An exponent that leaves `i64` with the digits added saturates, where the Zig overflows.
 fn Decimal.of(s: [u8]) -> Decimal {
     let digits: Vec<u8> = []
     let exp: i64 = 0
