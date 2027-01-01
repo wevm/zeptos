@@ -308,11 +308,11 @@ pub fn build(b: *std.Build) void {
     _ = served(engine, library);
 
     // The tool semantics over a host filesystem interface, shared by the native and wasm hosts.
-    const workspace = b.addModule("zeptos-workspace", .{
-        .root_source_file = b.path("src/workspace/workspace.zig"),
+    const workspace = served(b.addModule("zeptos-workspace", .{
+        .root_source_file = b.path(if (library == null) "src/workspace/workspace.zig" else "bindings/zig/workspace.zig"),
         .target = target,
         .optimize = optimize,
-    });
+    }), library);
 
     // The agent tree's semantics over `core.tree`, shared by the native and wasm hosts.
     const tree = b.addModule("zeptos-tree", .{ .target = target, .optimize = optimize });
@@ -731,7 +731,7 @@ pub fn build(b: *std.Build) void {
     const sim_engine = b.createModule(.{ .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = sim_cells } } });
     _ = served(sim_engine, library);
     const sim_contract = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = b.graph.host, .optimize = sim_mode });
-    const sim_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "workspace", .module = b.createModule(.{ .root_source_file = b.path("src/workspace/workspace.zig"), .target = b.graph.host, .optimize = sim_mode }) }, .{ .name = "tree", .module = sim_tree }, .{ .name = "hand", .module = handModule(b, sim_core, sim_cells, b.graph.host, sim_mode, library) }, .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) } } });
+    const sim_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "workspace", .module = served(b.createModule(.{ .root_source_file = b.path(if (library == null) "src/workspace/workspace.zig" else "bindings/zig/workspace.zig"), .target = b.graph.host, .optimize = sim_mode }), library) }, .{ .name = "tree", .module = sim_tree }, .{ .name = "hand", .module = handModule(b, sim_core, sim_cells, b.graph.host, sim_mode, library) }, .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) } } });
     const sim_inbox = inboxModule(b, b.graph.host, sim_mode, sim_core, library);
     const sim_remote = remoteModule(b, b.graph.host, sim_mode, sim_core, sim_inbox, library);
     const sim_sdk = b.createModule(.{ .root_source_file = b.path("src/sdk/zeptos.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host }, .{ .name = "inbox", .module = sim_inbox }, .{ .name = "remote", .module = sim_remote } } });
@@ -1669,6 +1669,15 @@ fn labEngine(b: *std.Build) *std.Build.Module {
             .{ .name = "cells", .module = cellsModule(b, core, host, .ReleaseSafe) },
         },
     });
+}
+
+/// Links `module` with the C library behind it, when it has one.
+fn served(module: *std.Build.Module, library: ?[]const u8) *std.Build.Module {
+    if (library) |path| {
+        module.addObjectFile(.{ .cwd_relative = path });
+        module.link_libc = true;
+    }
+    return module;
 }
 
 /// The Code Mode cell loop (src/cells) over `core`.

@@ -32,6 +32,10 @@ pub const Command = struct {
     workdir: []const u8,
     summary: []const u8,
     max_output_tokens: u64,
+
+    /// Frees nothing, since the arena holds the slices. A command of the C library holds more
+    /// (`bindings/zig/workspace.zig`).
+    pub fn deinit(_: Command) void {}
 };
 
 pub const Prepared = union(enum) {

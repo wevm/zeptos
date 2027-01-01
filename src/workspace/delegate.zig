@@ -68,6 +68,10 @@ pub const Command = struct {
     tree: []const u8,
     /// The base as the call sent it, JSON text.
     base: []const u8,
+
+    /// Frees nothing, since the arena holds the slices. A command of the C library holds more
+    /// (`bindings/zig/workspace.zig`).
+    pub fn deinit(_: Command) void {}
 };
 
 /// A reply, its text owned by the caller and freed with gpa.
