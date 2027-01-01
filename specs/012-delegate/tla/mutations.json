@@ -50,7 +50,7 @@
       "breaks": "G3",
       "file": "bindings/zig/sdk/sandbox.zig",
       "find": "    if (applied.status == .conflict) {\n        const paths = try std.mem.join(arena, \", \", applied.paths);\n        return .{ .reject = try arena.print(\"the sandbox changed {s} after the command started, \" ++\n            \"so none of its changes applied\", .{if (paths.len > 0) paths else \"the mount's revision\"}) };\n    }\n    std.debug.assert(applied.status == .committed);\n",
-      "replace": "",
+      "replace": "    _ = applied;\n",
       "check": [
         "sim",
         "-Dsim=delegate"
