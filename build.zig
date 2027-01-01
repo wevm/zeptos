@@ -1671,15 +1671,6 @@ fn labEngine(b: *std.Build) *std.Build.Module {
     });
 }
 
-/// Links `module` with the C library behind it, when it has one.
-fn served(module: *std.Build.Module, library: ?[]const u8) *std.Build.Module {
-    if (library) |path| {
-        module.addObjectFile(.{ .cwd_relative = path });
-        module.link_libc = true;
-    }
-    return module;
-}
-
 /// The Code Mode cell loop (src/cells) over `core`.
 fn cellsModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("src/cells/cells.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });

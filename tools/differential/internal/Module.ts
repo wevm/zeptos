@@ -107,7 +107,7 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
       },
     ]),
   )
-  const start = (): Exports => new WebAssembly.Instance(module, files?.imports(() => exports.memory) ?? { env }).exports as unknown as Exports
+  const start = (): Exports => new WebAssembly.Instance(module, { env: files?.imports(() => exports.memory) ?? env }).exports as unknown as Exports
   let exports = start()
 
   const make = (name: string, ...values: (bigint | number)[]) => {
