@@ -121,7 +121,14 @@ if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|zeptos
   head "$work/missing" >&2
   exit 1
 fi
-comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zeptoscore.&/' >"$work/names"
+if [ $format = elf ]; then
+  comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zeptoscore.&/' >"$work/names"
+else
+  # A linker leaves a name that starts with `l` out of the program. Zig's keeps every other name of an archive, also in a
+  # stripped program, and the 29,000 of this library and Zembed's took 1.1 MB of `zeptos`.
+  "$bin/llvm-nm" "$work"/objects/* --defined-only --just-symbol-name 2>/dev/null | sed '/:$/d; /^$/d; /^[lL]/d' | sort -u >"$work/all"
+  comm -23 "$work/all" "$work/kept" | sed 's/.*/& l_zeptoscore.&/' >"$work/names"
+fi
 # Blood's crash report finds the program at the start of its `__TEXT`. For that symbol, Zig 0.17.1's linker adds a
 # second `__TEXT` segment, and no Mac starts the program. Both linkers place this one at the same address.
 [ $format = elf ] || echo 'segment$start$__TEXT ___dso_handle' >>"$work/names"
@@ -139,9 +146,13 @@ if [ -n "${ZEPTOS_ALLOCATOR:-}" ]; then
   } >"$work/allocator.c"
   compile "$@" -c "$work/allocator.c" -o "$work/allocator.o"
 fi
+if [ $target = macos-arm64 ]; then
+  compile "$@" -c "$tools/link/late.S" -o "$work/late.o"
+  sed -En 's/^(late|entry) (.*)/_\2 l_zeptoscore.late._\2/p' "$tools/link/late.S" >>"$work/names"
+fi
 strip=--strip-debug
 [ -z "${ZEPTOS_SYMBOLS:-}" ] || strip=--enable-deterministic-archives
 for object in "$work"/objects/*; do "$bin/llvm-objcopy" $strip --redefine-syms="$work/names" "$object"; done
-[ ! -f "$work/allocator.o" ] || mv "$work/allocator.o" "$work/objects"
+for object in allocator late; do [ ! -f "$work/$object.o" ] || mv "$work/$object.o" "$work/objects"; done
 rm -f "$out"
 "$ZEPTOS_AR" rcsD "$out" "$work"/objects/*

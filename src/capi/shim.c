@@ -27,7 +27,7 @@ uint32_t zeptos_blood_stop(void) {
   // `std.rt.TRAP_ARENA_OUT_OF_MEMORY`.
   if (zeptos_last_trap_code() == 7) return 1;
   const char *text = zeptos_last_trap_msg();
-  fprintf(stderr, "zeptos: %s\n", text == NULL ? "trap" : text);
+  dprintf(2, "zeptos: %s\n", text == NULL ? "trap" : text);
   abort();
 #endif
 }
