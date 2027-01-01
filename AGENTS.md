@@ -294,7 +294,7 @@ node tools/harness/main.ts --check    # the texts of the harnesses against their
 
 ### Blood toolchain
 
-- **Pin the fork, on the commit Zembed pins.** Both build with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.29 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit. Check that `blood --version` prints `wevm/blood` before a measurement.
+- **Pin the fork, on the commit Zembed pins.** Both build with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.30 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit, which adds the growing table of Wasm handles on the fork's branch `wasm-slots`. Keep the pin before 9e410645a until Blood releases 0.0.31: that commit changes `std.Gen`, and the `verify` package of 0.0.30 no longer compiles. Check that `blood --version` prints `wevm/blood` before a measurement.
 - **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs every suite, the differential calls and the benchmarks, and moves Zembed too.
 - **Compiler fixes go to the fork.** Upstream takes issues and no outside pull request. Draft the issue, and jxom approves it before it is filed.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`.
@@ -326,7 +326,7 @@ node tools/harness/main.ts --check    # the texts of the harnesses against their
 
 - **No `std.Unsafe` outside `capi` and the host.** Blood's repository allows none (BA, Zero `unsafe`).
 - **Pure packages reach the outside through a service.** A library cannot `provide` an extern service, so the program's layer provides it.
-- **Pass state down as `mut e: Engine`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`. Claim it with a `BoxKey` constant and `try_box_lease`: `try_box_take` hashes the type, about 150 ns a call.
+- **Pass state down as `mut e: Engine`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`. Claim it with a `BoxKey` constant and `try_box_lease`: `try_box_take` hashes the type, about 150 ns a call. The table of handles holds 65,533 boxes of one native process or one Wasm instance, whose table grows as they open. The next open fails as out of memory does.
 - **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Keep an index or a span, end the view, then write.
 - **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.
 - **Never pass a field of a returned view to a call.** `f(vars.at(i).items)` copies the whole field. Pass the place, or bind the view with `let` first. A copy per step of a long history is the likeliest slowdown here.
@@ -391,6 +391,8 @@ Each one cost a run. None is a compiler bug.
 - **Small helpers of std are large in Wasm.** `std.bytes.find_byte` costs 1.7 kB and `try_box_take` 2.5 kB, and `core.digest` is 5 kB smaller than `std.crypto.Sha256`.
 - **`verify` has no implicit stuttering.** Add a `Rest` action that is always enabled, or liveness misses a system that stops.
 - **Plain `blood test` runs 8 cases of a fuzz test.** Pass `--fuzz 4s` for more.
+- **Rare states need tens of thousands of cases.** Three defects of the engine first showed after 1,500 to 11,700 cases. Run `blood test src/engine -k 'fuzz:' --release --seeds START:COUNT` with 40,000 after a change to a resume or a record.
+- **Zig's linker for macOS misreads `segment$start$__TEXT`.** The program links, and no Mac starts it. `tools/library.sh` renames the symbol, as Zembed does. Start a program on a Mac after a compiler bump.
 
 ### Blood performance
 

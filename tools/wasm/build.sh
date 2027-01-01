@@ -92,7 +92,7 @@ fi
 cp "$linker" "$BLOOD_WASM_LD"
 "$BLOOD_WASM_LD" --self-test
 (cd "$tree" && blood build src/capi --release --emit cdylib --target wasm32-unknown-unknown \
-  --opt z --strip-blame --lto full -o "$work/raw.wasm")
+  --opt z --trap brief --lto full -o "$work/raw.wasm")
 [ -z "${ZEPTOS_RAW:-}" ] || cp "$work/raw.wasm" "$ZEPTOS_RAW"
 
 # The flags include the SIMD that Blood's std uses. The stack comes first, so no object lies in the

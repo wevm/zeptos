@@ -215,6 +215,15 @@ describe('create', () => {
     )
   })
 
+  // The first table of handles in the engine's module holds 1,021 sessions.
+  test('opens more sessions than one table of handles holds', async () => {
+    const client = LiteClient.create({ providers: [anthropic()] })
+
+    for (let at = 0; at < 1_100; at++) await client.session.create({ id: `s${at}` })
+    expect(client.sessions.size).toBe(1_100)
+    await client.dispose()
+  })
+
   test('opens no session with two plugins that give a workspace', async () => {
     const workspace: Plugin.Workspace = {
       environment: { isGit: false, osVersion: '', platform: 'linux', shell: 'bash', workdir: '/' },

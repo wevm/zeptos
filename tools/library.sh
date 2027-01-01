@@ -80,7 +80,7 @@ if [ $format = elf ]; then
     "$tools/link/musl" "$triple" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
-  lines=--strip-blame
+  lines="--trap brief"
   [ -z "${ZEPTOS_SYMBOLS:-}" ] || lines=--symbols
   (cd "$root" && blood build src/capi --release --opt z $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a")
   compile() { zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@"; }
@@ -95,7 +95,7 @@ else
   # Blood refuses a static library for an Intel Mac and a shared one for iOS.
   case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
   echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-  (cd "$root" && blood build src/capi --release --opt z --strip-blame --lto off --emit $emit --rt-prefix zeptos --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
+  (cd "$root" && blood build src/capi --release --opt z --trap brief --lto off --emit $emit --rt-prefix zeptos --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
     grep -Eq 'native link failed|codesign' "$work/log" || { cat "$work/log" >&2; exit 1; }
   "$ZEPTOS_AR" rcsD "$work/blood.a" "$work"/apple/*
   # Blood renames its runtime for `--rt-prefix` in the link that the archive replaces.
@@ -122,6 +122,9 @@ if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|zeptos
   exit 1
 fi
 comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zeptoscore.&/' >"$work/names"
+# Blood's crash report finds the program at the start of its `__TEXT`. For that symbol, Zig 0.17.1's linker adds a
+# second `__TEXT` segment, and no Mac starts the program. Both linkers place this one at the same address.
+[ $format = elf ] || echo 'segment$start$__TEXT ___dso_handle' >>"$work/names"
 if [ -n "${ZEPTOS_ALLOCATOR:-}" ]; then
   lead=
   [ $format = elf ] || lead=_
