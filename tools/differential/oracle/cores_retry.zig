@@ -1,7 +1,7 @@
 //! The attempts of one model call in `src/core/retry.zig` under a script of events.
 const std = @import("std");
 const retry = @import("core").retry;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_retry(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

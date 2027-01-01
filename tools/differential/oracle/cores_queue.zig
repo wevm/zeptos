@@ -1,7 +1,7 @@
 //! The prompt queue of `src/core/queue.zig` under a script of events.
 const std = @import("std");
 const queue = @import("core").queue;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_queue(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

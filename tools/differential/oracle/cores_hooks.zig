@@ -1,7 +1,7 @@
 //! The merge of hook answers in `src/core/hooks.zig`, and its events and sets.
 const std = @import("std");
 const hooks = @import("core").hooks;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_hooks(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

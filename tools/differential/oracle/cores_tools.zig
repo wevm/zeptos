@@ -1,7 +1,7 @@
 //! The tool calls of one reply in `src/core/tools.zig` under a script of events.
 const std = @import("std");
 const tools = @import("core").tools;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_tools(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

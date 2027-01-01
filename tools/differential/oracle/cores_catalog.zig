@@ -1,7 +1,7 @@
 //! The provider catalog of `src/core/catalog.zig`: its definitions, routes and models.
 const std = @import("std");
 const catalog = @import("core").catalog;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_catalog(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

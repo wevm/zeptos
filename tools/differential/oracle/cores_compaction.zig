@@ -2,7 +2,7 @@
 //! that `pack` rewrites at each commit, and its threshold.
 const std = @import("std");
 const compaction = @import("core").compaction;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_compaction(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);
