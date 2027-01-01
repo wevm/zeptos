@@ -3,59 +3,97 @@
 // accurately", 1990), since the tables of `std` take 16 KB in a Wasm module and a float is rare here.
 namespace core.value
 
+/// An integer that the digits of a float are counted in.
+trait Amount {
+    /// `v * 2^shift`.
+    fn shifted(v: u64, shift: u64) -> Self;
+    fn scale(mut a: Self, by: u32);
+    /// Takes `other`, which is no larger, from `a`.
+    fn subtract(mut a: Self, other: Self);
+    /// How `a + extra` compares with `b`.
+    fn compare(a: Self, extra: Self, b: Self) -> Ordering;
+}
+
+/// An integer below 2^128, which holds the amounts of a float near 1 and is ten times as fast.
+@derive(Copy)
+struct Pair { high: u64, low: u64 }
+
+impl Amount for Pair {
+    fn shifted(v: u64, shift: u64) -> Pair {
+        if shift == 0 { return Pair { high: 0, low: v } }
+        if shift >= 64 { return Pair { high: v << (shift - 64), low: 0 } }
+        Pair { high: v >> (64 - shift), low: v << shift }
+    }
+
+    fn scale(mut a: Self, by: u32) {
+        let low = a.low.mul_wide(by.to_u64())
+        a = Pair { high: a.high * by.to_u64() + low.hi, low: low.lo }
+    }
+
+    fn subtract(mut a: Self, other: Self) {
+        let (low, borrow) = a.low.sub_borrow(other.low, 0)
+        a = Pair { high: a.high - other.high - borrow, low }
+    }
+
+    fn compare(a: Self, extra: Self, b: Self) -> Ordering {
+        let (low, carry) = a.low.add_carry(extra.low, 0)
+        let high = a.high + extra.high + carry
+        if high != b.high { high.cmp(b.high) } else { low.cmp(b.low) }
+    }
+}
+
 /// An integer of any size, its lowest 32 bits first and no zero at the end.
 struct Big { limbs: Vec<u32> = [] }
 
-/// `v * 2^shift`.
-fn Big.shifted(v: u64, shift: u64) -> Big {
-    let b = Big { limbs: [v.to_u32(), (v >> 32).to_u32()] }
-    b.trim()
-    for _ in 0..shift / 16 { b.scale(65536) }
-    b.scale(1 << (shift % 16).to_u32())
-    b
-}
-
 fn Big.trim(mut b: Big) { while !b.limbs.is_empty() && b.limbs[b.limbs.len() - 1] == 0 { b.limbs.truncate(b.limbs.len() - 1) } }
-
-fn Big.scale(mut b: Big, by: u32) {
-    let carry: u64 = 0
-    for i in 0..b.limbs.len() {
-        let wide = b.limbs[i].to_u64() * by.to_u64() + carry
-        b.limbs[i] = wide.to_u32()
-        carry = wide >> 32
-    }
-    if carry != 0 { b.limbs.push(carry.to_u32()) }
-}
-
-/// Takes `other`, which is no larger, from `b`.
-fn Big.subtract(mut b: Big, other: Big) {
-    let borrow: u64 = 0
-    for i in 0..b.limbs.len() {
-        let taken = borrow + other.limb(i)
-        let left = (1 << 32) + b.limbs[i].to_u64() - taken
-        b.limbs[i] = left.to_u32()
-        borrow = 1 - (left >> 32)
-    }
-    assert borrow == 0
-    b.trim()
-}
-
-/// How `a + extra` compares with `b`.
-fn compare(a: Big, extra: Big, b: Big) -> Ordering {
-    let side: Ordering = .Equal
-    let carry: u64 = 0
-    for i in 0..std.num.max<u64>(std.num.max<u64>(a.limbs.len(), extra.limbs.len()), b.limbs.len()) {
-        let wide = carry + a.limb(i) + extra.limb(i)
-        carry = wide >> 32
-        // The highest limbs that differ decide.
-        let limb = wide & 0xffff_ffff
-        if limb != b.limb(i) { side = limb.cmp(b.limb(i)) }
-    }
-    if carry != 0 { .Greater } else { side }
-}
 
 /// The 32 bits at place `i`, which are 0 past the end.
 fn Big.limb(b: Big, i: u64) -> u64 { if i < b.limbs.len() { b.limbs[i].to_u64() } else { 0 } }
+
+impl Amount for Big {
+    fn shifted(v: u64, shift: u64) -> Big {
+        let b = Big { limbs: [v.to_u32(), (v >> 32).to_u32()] }
+        b.trim()
+        for _ in 0..shift / 16 { b.scale(65536) }
+        b.scale(1 << (shift % 16).to_u32())
+        b
+    }
+
+    fn scale(mut b: Self, by: u32) {
+        let carry: u64 = 0
+        for i in 0..b.limbs.len() {
+            let wide = b.limbs[i].to_u64() * by.to_u64() + carry
+            b.limbs[i] = wide.to_u32()
+            carry = wide >> 32
+        }
+        if carry != 0 { b.limbs.push(carry.to_u32()) }
+    }
+
+    fn subtract(mut b: Self, other: Self) {
+        let borrow: u64 = 0
+        for i in 0..b.limbs.len() {
+            let taken = borrow + other.limb(i)
+            let left = (1 << 32) + b.limbs[i].to_u64() - taken
+            b.limbs[i] = left.to_u32()
+            borrow = 1 - (left >> 32)
+        }
+        assert borrow == 0
+        b.trim()
+    }
+
+    fn compare(a: Self, extra: Self, b: Self) -> Ordering {
+        let side: Ordering = .Equal
+        let carry: u64 = 0
+        for i in 0..std.num.max<u64>(std.num.max<u64>(a.limbs.len(), extra.limbs.len()), b.limbs.len()) {
+            let wide = carry + a.limb(i) + extra.limb(i)
+            carry = wide >> 32
+            // The highest limbs that differ decide.
+            let limb = wide & 0xffff_ffff
+            if limb != b.limb(i) { side = limb.cmp(b.limb(i)) }
+        }
+        if carry != 0 { .Greater } else { side }
+    }
+}
 
 /// Appends the shortest decimal that reads back as `x`, never with an exponent.
 pub fn push_f64(mut out: Vec<u8>, x: f64) {
@@ -133,6 +171,11 @@ fn push_short(mut out: Vec<u8>, s: [u8]) -> bool {
 
 /// The digits of `mantissa * 2^(exponent - 1075)`, and how many stand before the point.
 fn shortest(mantissa: u64, exponent: u64) -> (Vec<u8>, i64) {
+    // No amount passes ten times 2^119 or ten times 2^117 here.
+    if exponent <= 1139 && exponent >= 961 { digits_in<Pair>(mantissa, exponent) } else { digits_in<Big>(mantissa, exponent) }
+}
+
+fn digits_in<T: Amount + std.Storable>(mantissa: u64, exponent: u64) -> (Vec<u8>, i64) {
     assert mantissa > 0
     // `rest / unit` is the value, and a form at most `below` or `above` away from it reads back as it. Each
     // is a half of the distance to the next float, and below a power of two the next one is nearer. The
@@ -141,13 +184,15 @@ fn shortest(mantissa: u64, exponent: u64) -> (Vec<u8>, i64) {
     let near: u64 = if mantissa == 1 << 52 && exponent > 1 { 1 } else { 0 }
     let up: u64 = if exponent > 1075 { exponent - 1075 } else { 0 }
     let down: u64 = if exponent < 1075 { 1075 - exponent } else { 0 }
-    let rest = Big.shifted(mantissa, up + 1 + near)
-    let unit = Big.shifted(1, down + 1 + near)
-    let below = Big.shifted(1, up)
-    let above = Big.shifted(1, up + near)
+    let rest = Amount.shifted<T>(mantissa, up + 1 + near)
+    let unit = Amount.shifted<T>(1, down + 1 + near)
+    let below = Amount.shifted<T>(1, up)
+    let above = Amount.shifted<T>(1, up + near)
+
+    let zero = Amount.shifted<T>(0, 0)
 
     let point: i64 = 0
-    while reaches(compare(rest, above, unit), even) {
+    while reaches(Amount.compare<T>(rest, above, unit), even) {
         unit.scale(10)
         point += 1
     }
@@ -158,19 +203,19 @@ fn shortest(mantissa: u64, exponent: u64) -> (Vec<u8>, i64) {
         below.scale(10)
         above.scale(10)
         let digit: u8 = 0
-        while compare(rest, Big {}, unit) != .Less {
+        while Amount.compare<T>(rest, zero, unit) != .Less {
             rest.subtract(unit)
             digit += 1
         }
         assert digit < 10
-        let low = reaches(compare(below, Big {}, rest), even)
-        let high = reaches(compare(rest, above, unit), even)
+        let low = reaches(Amount.compare<T>(below, zero, rest), even)
+        let high = reaches(Amount.compare<T>(rest, above, unit), even)
         if !low && !high {
             if digit == 0 && digits.is_empty() { point -= 1 } else { digits.push('0' + digit) }
             continue
         }
         // Both neighbors read back, so the nearer one counts, and the even one of two as near.
-        let side = compare(rest, rest, unit)
+        let side = Amount.compare<T>(rest, rest, unit)
         let rounds = if low && high { side == .Greater || side == .Equal && digit & 1 == 1 } else { high }
         digits.push('0' + digit + if rounds { 1 } else { 0 })
         return (digits, point)

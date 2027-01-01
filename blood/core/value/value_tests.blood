@@ -69,3 +69,14 @@ test "a short number takes the form of its float from its text alone" (seed: u64
         !push_short(mut out, s) || out == wanted
     }
 }
+
+test "an integer below 2^128 gives the digits that one of any size gives" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        // The ends of the range, and powers of two, whose lower neighbor is nearer.
+        let exponent = if t.pick(4) == 0 { if t.bool() { 961 } else { 1139 } } else { 961 + t.pick(179) }
+        let mantissa = 1 << 52 | if t.pick(4) == 0 { t.pick(2) * 0xf_ffff_ffff_ffff } else { t.draw<u64>() >> 12 }
+        let (near, near_point) = digits_in<Pair>(mantissa, exponent)
+        let (far, far_point) = digits_in<Big>(mantissa, exponent)
+        near == far && near_point == far_point
+    }
+}
