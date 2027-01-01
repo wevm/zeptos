@@ -14,14 +14,14 @@
 //!
 //! Each seed runs one of two brains:
 //! - **Client.** The real brain, `Hand` in `src/host/hand.zig`: `Hand.dial`, then `Hand.request`
-//!   for each call, from one to four callers at once, which decides each move with `core.hands`
+//!   for each call, from one to four callers at once, which decides each move with the ledger
 //!   (`specs/011-hands`) and dials again after a drop. A crashed brain's calls in flight end
 //!   interrupted, as `specs/006-journal` reads them, and the next brain goes on with the calls not
 //!   yet sent, as a resumed session does. A second brain may dial the same hand while the first
 //!   runs. Half of these brains hold a lazy hand (`Hand.lazy`), which dials with its first call and
 //!   parks while the callers pause between calls.
 //! - **Frames.** A brain that writes `request`, `ack`, `resume`, and `CancelCall` frames with
-//!   `core.hands`, as a journaled drive loop would: it records a call as sent before it writes the
+//!   the library's writers, as a journaled drive loop would: it records a call as sent before it writes the
 //!   request (`specs/011-hands`, H2), and a new brain resumes each call it sent and has no outcome
 //!   for, or sends its request again under the same id. It never restarts the hand, since it keeps
 //!   no runtime to compare.
@@ -45,11 +45,11 @@
 //!
 //! Usage: hands_sim [first_seed] [count] [--trace | --survey], as `src/sim/tree.zig`.
 const std = @import("std");
-const core = @import("core");
 const host = @import("host");
 const hand_server = host.hand_server;
 const Workspace = host.workspace.Workspace;
 const Hand = host.hand.Hand;
+const protocol = host.protocol;
 const sim_io = @import("io.zig");
 const Sim = sim_io.Sim;
 
@@ -68,7 +68,6 @@ const cancel_base = 1000;
 var root: []const u8 = undefined;
 var ws_path: []const u8 = undefined;
 var log_path: []const u8 = undefined;
-const not_received = core.hands.not_received;
 const call_cancelled = hand_server.call_cancelled;
 
 const Call = struct {
@@ -154,7 +153,7 @@ fn callPath(buf: []u8, x: u64) []const u8 {
 }
 
 /// Call `x`'s `Edit` operation, its strings in `arena`.
-fn editCall(arena: std.mem.Allocator, x: u64) !core.remote.Operation {
+fn editCall(arena: std.mem.Allocator, x: u64) !protocol.Operation {
     assert(x < 2 * max_calls);
     var path: [160]u8 = undefined;
     return .{ .call = .{
@@ -163,12 +162,10 @@ fn editCall(arena: std.mem.Allocator, x: u64) !core.remote.Operation {
             "{{\"file_path\":\"{s}\",\"old_string\":\"END\",\"new_string\":\"run;\\nEND\"}}",
             .{callPath(&path, x)},
         ),
-        .context = .{
-            .model = "claude-opus-5-5",
-            .session_id = "s",
-            .call_id = try arena.print("c{d}", .{x}),
-            .output_token_budget = 10_000,
-        },
+        .harness = "claude",
+        .model = "claude-opus-5-5",
+        .session_id = "s",
+        .call_id = try arena.print("c{d}", .{x}),
     } };
 }
 
@@ -195,25 +192,18 @@ fn sendRequest(hand: *Hand, arena: std.mem.Allocator, id: u64) !void {
     // Id 1 is the opening `Read`, and call `x` is id `x + 2`.
     assert(id >= 1);
     if (id != 1) assert(id - 2 < max_calls);
-    var input_buf: [256]u8 = undefined;
-    const operation = if (id == 1) read: {
-        var op: core.json.Out = .init(try arena.alloc(u8, 1024));
-        try core.remote.writeOperation(&op, .{ .call = .{ .name = "Read", .input = try std.fmt.bufPrint(&input_buf, "{{\"file_path\":\"{s}\"}}", .{log_path}), .context = .{
-            .model = "claude-opus-5-5",
-            .session_id = "s",
-            .call_id = "c-read",
-            .output_token_budget = 10_000,
-        } } });
-        break :read op.written();
-    } else edit: {
-        var op: core.json.Out = .init(try arena.alloc(u8, 4096));
-        try core.remote.writeOperation(&op, try editCall(arena, id - 2));
-        break :edit op.written();
-    };
-    var out: core.json.Out = .init(try arena.alloc(u8, operation.len + 256));
+    const operation: protocol.Operation = if (id == 1) .{ .call = .{
+        .name = "Read",
+        .input = try arena.print("{{\"file_path\":\"{s}\"}}", .{log_path}),
+        .harness = "claude",
+        .model = "claude-opus-5-5",
+        .session_id = "s",
+        .call_id = "c-read",
+    } } else try editCall(arena, id - 2);
     // Resumable, as a brain that resumes asks, so the hand keeps the reply until an ack.
-    try core.hands.writeRequest(&out, id, operation, .{ .resumable = true });
-    try hand.send(out.written());
+    const frame = try operation.frame(id, .{ .resumable = true });
+    defer frame.deinit();
+    try hand.send(frame.bytes());
 }
 
 /// Reads frames until the reply to one of the ids in flight. Returns its id.
@@ -241,7 +231,7 @@ fn readReply(w: *World, hand: *Hand, arena: std.mem.Allocator) !u64 {
                     checkValue(w, r.id - 2, v);
                     c.phase = .value;
                 },
-                .err => |e| if (std.mem.eql(u8, e, not_received)) {
+                .err => |e| if (!r.received) {
                     c.phase = .not_received;
                     totals.not_received += 1;
                 } else if (std.mem.eql(u8, e, call_cancelled)) {
@@ -299,11 +289,10 @@ fn framesRun(w: *World, process: u32, arena: std.mem.Allocator) !void {
         try flight.append(arena, x + 2);
     };
     if (resume_ids.items.len > 0) {
-        var buf: [1024]u8 = undefined;
-        var out: core.json.Out = .init(&buf);
-        try core.hands.writeResume(&out, resume_ids.items);
+        const frame = try protocol.resumeFrame(resume_ids.items);
+        defer frame.deinit();
         totals.resumes += 1;
-        try hand.send(out.written());
+        try hand.send(frame.bytes());
     }
     while (true) {
         const next = for (w.calls, 0..) |c, x| {
@@ -318,10 +307,9 @@ fn framesRun(w: *World, process: u32, arena: std.mem.Allocator) !void {
             };
             _ = flight.orderedRemove(i);
             if (id != 1 and id < cancel_base and w.random().boolean()) {
-                var buf: [64]u8 = undefined;
-                var out: core.json.Out = .init(&buf);
-                try core.hands.writeAck(&out, &.{id});
-                try hand.send(out.written());
+                const frame = try protocol.ack(&.{id});
+                defer frame.deinit();
+                try hand.send(frame.bytes());
             }
         } else if (next) |x| {
             // H2: recorded as sent before the frame goes out.

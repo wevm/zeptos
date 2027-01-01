@@ -1200,9 +1200,6 @@ pub const Session = struct {
             self.hand_context = .{
                 .model = model,
                 .session_id = self.id,
-                .output_token_budget = @import(
-                    "core",
-                ).remote.outputTokenBudget(@tagName(options.harness.?), model),
                 .host_context = &self.host_context,
                 .harness = @tagName(options.harness.?),
                 .fresh = true,
@@ -2956,12 +2953,7 @@ pub const Session = struct {
             w.background = harness != .grok;
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
-        if (hands) {
-            self.hand_context.harness = @tagName(harness);
-            self.hand_context.output_token_budget = @import(
-                "core",
-            ).remote.outputTokenBudget(@tagName(harness), model);
-        }
+        if (hands) self.hand_context.harness = @tagName(harness);
         self.harness = harness;
         self.provider_at = @intCast(at);
     }
@@ -3449,9 +3441,6 @@ pub const Session = struct {
         const model = self.engine.model;
         if (self.hand != null and !std.mem.eql(u8, self.hand_context.model, model)) {
             self.hand_context.model = try self.data.allocator().dupe(u8, model);
-            self.hand_context.output_token_budget = @import(
-                "core",
-            ).remote.outputTokenBudget(self.hand_context.harness, model);
         }
         if (self.workspace) |*w| if (w.codex and !std.mem.eql(u8, w.model, model)) {
             w.model = try self.data.allocator().dupe(u8, model);

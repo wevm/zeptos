@@ -49,9 +49,8 @@
 //! the
 //! workspace, and asks the server what each frame means and how each call's output reads.
 const std = @import("std");
-const core = @import("core");
 const decide = @import("hand");
-const ws = core.websocket;
+const Socket = decide.Socket;
 const Workspace = @import("workspace.zig").Workspace;
 const Wire = @import("hand.zig").Wire;
 const Lines = @import("hand.zig").Lines;
@@ -95,6 +94,8 @@ pub const Options = struct {
     /// The cells, in a Zembed sandbox, which run the brain's Code Mode cells here. Without them
     /// the hand is tools-only.
     cells: ?*CellRuntime = null,
+    /// The bytes of kept replies the hand holds at most: 16 of the largest frames.
+    max_kept_bytes: u64 = 16 * max_frame_bytes,
 
     fn server(o: Options) decide.Options {
         return .{
@@ -108,6 +109,7 @@ pub const Options = struct {
             .pricing = o.pricing,
             .cells = o.cells != null,
             .steps = o.cells != null,
+            .max_kept_bytes = o.max_kept_bytes,
         };
     }
 };
@@ -141,7 +143,7 @@ const Connection = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     wire: Wire,
-    reader: ws.Reader,
+    reader: Socket,
     /// The line being read on the stdio transport, in the reader's buffer.
     lines: Lines = .{ .buffer = &.{} },
     input: [16384]u8 = undefined,
@@ -226,7 +228,7 @@ fn run(
                 .gpa = gpa,
                 .io = io,
                 .wire = .{ .lines = .{ .in = .stdin(), .out = .stdout() } },
-                .reader = .init(.server, buffer),
+                .reader = try .open(.server, max_frame_bytes),
                 .lines = .{ .buffer = buffer },
                 .workspace = workspace,
                 .codex = &codex,
@@ -235,6 +237,7 @@ fn run(
                 .cells = options.cells,
                 .steps = if (steps) |*s| s else null,
             };
+            defer c.reader.deinit();
             journal.outcome(io, session(&c));
             return;
         },
@@ -266,7 +269,7 @@ fn run(
             .gpa = gpa,
             .io = io,
             .wire = .{ .socket = stream },
-            .reader = .init(.server, buffer),
+            .reader = try .open(.server, max_frame_bytes),
             .lines = .{ .buffer = buffer },
             .workspace = workspace,
             .codex = &codex,
@@ -275,6 +278,7 @@ fn run(
             .cells = options.cells,
             .steps = if (steps) |*s| s else null,
         };
+        defer c.reader.deinit();
         journal.outcome(io, session(&c));
     }
 }
@@ -486,17 +490,7 @@ fn perform(c: *Connection, ops: []const decide.cells.Op, self: u64) void {
                     ) catch return;
                 },
                 .tool => {
-                    const call: decide.Call = .{
-                        .id = o.id,
-                        .session = o.session,
-                        .turn = o.turn,
-                        .call_id = o.call_id,
-                        .name = o.name,
-                        .input = o.input,
-                        .budget = o.budget,
-                        .model = o.model,
-                    };
-                    if (!spawnTask(c, o.id, call, 0)) answers.append(
+                    if (!spawnTask(c, o.id, o.call.?, 0)) answers.append(
                         arena,
                         .{
                             .op = o.id,
@@ -766,16 +760,15 @@ fn upgrade(io: std.Io, stream: std.Io.net.Stream, token: []const u8) !bool {
     try w.interface.print(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " ++
             "websocket\r\nSec-WebSocket-Accept: {s}\r\n",
-        .{&ws.acceptKey(key.?)},
+        .{&try Socket.acceptKey(key.?)},
     );
     // A brain that sent the token as a subprotocol gets `bearer` back.
     if (protocol != null) try w.interface.writeAll("Sec-WebSocket-Protocol: bearer\r\n");
     try w.interface.writeAll("\r\n");
     if (refused) {
-        var head_: [ws.max_header]u8 = undefined;
-        const reason = "\x03\xf0invalid runner credential";
-        try w.interface.writeAll(ws.header(&head_, .close, true, reason.len, null));
-        try w.interface.writeAll(reason);
+        const frame = try Socket.frame(.close, "\x03\xf0invalid runner credential", null);
+        defer frame.deinit();
+        try w.interface.writeAll(frame.bytes());
     }
     try w.interface.flush();
     return !refused;
@@ -824,7 +817,7 @@ fn spawn(c: *Connection, call: decide.Call) !void {
 }
 
 /// Answers a cell operation on the reader's own task.
-fn answerCell(c: *Connection, call: decide.Call, result: core.remote.Result) !void {
+fn answerCell(c: *Connection, call: decide.Call, result: decide.Result) !void {
     var arena: std.heap.ArenaAllocator = .init(c.gpa);
     defer arena.deinit();
     c.mutex.lockUncancelable(c.io);
@@ -968,27 +961,23 @@ fn readText(c: *Connection) !?[]const u8 {
         }
         if (c.pending.len > 0) c.pending = c.pending[c.reader.push(c.pending)..];
         const message = try c.reader.next();
-        if (c.reader.reply) |r| {
-            c.reader.reply = null;
-            try writeFrame(c, r.opcode, r.bytes());
-        }
-        if (message != null) c.heard.store(true, .release);
-        if (message) |m| switch (m) {
-            .text => |t| return t,
+        if (message.owed) |owed| try writeFrame(c, owed.opcode, owed.payload);
+        if (message.kind != null) c.heard.store(true, .release);
+        if (message.kind) |kind| switch (kind) {
+            .text => return message.bytes,
             .close => return null,
             else => continue,
         };
         if (c.pending.len > 0) continue;
         const n = try c.wire.read(c.io, &c.input);
         if (n == 0) {
-            try c.reader.finish();
-            return null;
+            return if (c.reader.ended()) null else error.Dropped;
         }
         c.pending = c.input[0..n];
     }
 }
 
-fn writeFrame(c: *Connection, opcode: ws.Opcode, payload: []const u8) !void {
+fn writeFrame(c: *Connection, opcode: Socket.Opcode, payload: []const u8) !void {
     // Calls end on their own tasks, and the heartbeat pings from its own, so one frame is
     // written at a time.
     c.mutex.lockUncancelable(c.io);
@@ -1002,8 +991,9 @@ fn writeFrame(c: *Connection, opcode: ws.Opcode, payload: []const u8) !void {
         if (opcode != .text) return;
         return c.wire.writeFrame(c.io, text, "\n");
     }
-    var head: [ws.max_header]u8 = undefined;
-    try c.wire.writeFrame(c.io, ws.header(&head, opcode, true, text.len, null), text);
+    const frame = try Socket.frame(opcode, text, null);
+    defer frame.deinit();
+    try c.wire.writeAll(c.io, frame.bytes());
 }
 
 /// One connection accepted and served, for the test below.
@@ -1024,14 +1014,12 @@ const TestHand = struct {
     max_kept_bytes: ?u32 = null,
 
     fn run(t: *TestHand, gpa: std.mem.Allocator, io: std.Io) !void {
-        const buffer = try gpa.alloc(u8, max_frame_bytes);
-        defer gpa.free(buffer);
         var codex: Workspace = .init(gpa, io, t.workspace.root);
         defer codex.deinit();
         codex.codex = true;
         const stream = try t.listener.accept(io);
         defer stream.close(io);
-        const options: Options = .{
+        var options: Options = .{
             .name = "h1",
             .token = "t",
             .workspace = t.workspace.root,
@@ -1046,15 +1034,13 @@ const TestHand = struct {
         if (t.steps == null) if (t.cells) |cells| {
             t.steps = .{ .gpa = gpa, .io = io, .runtime = cells.runtime };
         };
-        if (t.server == null) {
-            t.server = try .init(gpa, options.server());
-            if (t.max_kept_bytes) |m| t.server.?.memory.options.max_kept_bytes = m;
-        }
+        if (t.max_kept_bytes) |most| options.max_kept_bytes = most;
+        if (t.server == null) t.server = try .init(gpa, options.server());
         var c: Connection = .{
             .gpa = gpa,
             .io = io,
             .wire = .{ .socket = stream },
-            .reader = .init(.server, buffer),
+            .reader = try .open(.server, max_frame_bytes),
             .workspace = t.workspace,
             .codex = &codex,
             .server = &t.server.?,
@@ -1062,6 +1048,7 @@ const TestHand = struct {
             .cells = t.cells,
             .steps = if (t.steps) |*s| s else null,
         };
+        defer c.reader.deinit();
         const upgraded = upgrade(io, stream, options.token) catch {
             t.outcome = .dropped;
             return;
@@ -1242,13 +1229,7 @@ test "a cell's call on the hand gets the recorded tools-only hand reply" {
     try std.testing.expectEqualStrings("h1", hand.name);
     try std.testing.expectEqual(@as(u32, 12), hand.tools);
     const session_id = "01a1f8c8-bd08-7000-bda7-0c8646608763";
-    const value = try hand.request(arena, .{ .call = .{ .name = "exec_command", .input = "{\"cmd\":\"echo hi\"}", .context = .{
-        .model = "custom-gpt",
-        .session_id = session_id,
-        .call_id = "call_zcCell/code-1",
-        .turn_id = session_id ++ ":1",
-        .output_token_budget = 10000,
-    } } }, .{});
+    const value = try hand.request(arena, .{ .call = .{ .name = "exec_command", .input = "{\"cmd\":\"echo hi\"}", .model = "custom-gpt", .session_id = session_id, .call_id = "call_zcCell/code-1" } }, .{});
     var got = try std.json.parseFromSliceLeaky(std.json.Value, arena, value, .{});
     try nameFacts(arena, &got);
     try std.testing.expectEqualStrings(
@@ -1257,7 +1238,7 @@ test "a cell's call on the hand gets the recorded tools-only hand reply" {
     );
     try std.testing.expectEqualStrings(
         want.items[1],
-        try hand.request(arena, .{ .cancel_turn = .{ .session_id = session_id } }, .{}),
+        try hand.request(arena, .{ .cancel_turn = session_id }, .{}),
     );
     open = false;
     hand.close();
@@ -1346,14 +1327,7 @@ test "a brain whose connection drops mid-call dials again and resumes it, so the
         );
         var dropper = try io.concurrent(dropWhenStarted, .{ io, tmp.dir, hand.wire.socket });
         // The call counts its runs in a file, so a second run shows as a second line.
-        const output = hand.call(arena, .{ .call = .{ .name = "exec_command", .input = "{\"cmd\":\"echo run >> runs; touch started; sleep 0.5; echo done\"}", .context = .{
-            .model = "m",
-            .session_id = "s",
-            .call_id = "c1",
-            .turn_id = "s:1",
-            .output_token_budget = 2500,
-            .host_context = "h",
-        } } }, .{});
+        const output = hand.call(arena, .{ .call = .{ .name = "exec_command", .input = "{\"cmd\":\"echo run >> runs; touch started; sleep 0.5; echo done\"}", .model = "m", .session_id = "s", .call_id = "c1", .host_context = "h" } }, .{});
         dropper.await(io);
         if (restart) {
             // The new runtime lost the call, so its outcome is unknown and it is not sent again.
@@ -1641,16 +1615,12 @@ test "a cell's call to a host tool that runs longer than the heartbeat still end
         }
     };
     var io_ctx = io;
-    const value = try hand.request(arena, .{ .execute = .{
+    const value = try hand.request(arena, .{ .cell = .{
+        .name = "exec",
         .input = "\"const r = await tools.weather({ city: 'Paris' });\\ntext(r);\"",
-        .context = .{
-            .model = "m",
-            .session_id = "s",
-            .call_id = "c1",
-            .turn_id = "s:1",
-            .output_token_budget = 10_000,
-        },
-        .harness = "codex",
+        .model = "m",
+        .session_id = "s",
+        .call_id = "c1",
         .host_tools = &.{"weather"},
     } }, .{
         .alone = true,
