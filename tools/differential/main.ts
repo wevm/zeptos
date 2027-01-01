@@ -6,6 +6,7 @@
  * Each module's calls come from `tools/differential/MODULE.ts`, which exports `calls`.
  * @module
  */
+import * as Crypto from 'node:crypto'
 import * as Fs from 'node:fs'
 import * as Path from 'node:path'
 
@@ -36,7 +37,8 @@ for (const call of suite.calls(random)) {
   }
 
   const seen = results.get(call.name) ?? new Set()
-  results.set(call.name, seen.add(wanted))
+  // A digest stands for each result, since whole requests would fill the memory.
+  results.set(call.name, seen.add(Crypto.hash('sha1', wanted)))
 }
 
 console.log(`${made} equal calls, seed ${seed}`)
