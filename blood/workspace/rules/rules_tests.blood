@@ -1,0 +1,92 @@
+// The rules reader on files in memory, and on a disk where every file holds the same bytes.
+namespace workspace.rules
+
+fn of(harness: Harness) -> Rules needs { workspace.fs.Files } { load(Options { root: b"/h/r/w", home: b"/h", codex_home: b"", harness }) }
+
+test "each harness reads its own files in its order" {
+    let disk = std.sync.Shared.new_mutex(workspace.fs.Disk.new())
+    for f in [
+        ("/h/.claude/CLAUDE.md", "user @/h/r/w/more.md\n")
+        ("/h/.claude/rules/b.md", "---\npaths: src/**\n---\nsome")
+        ("/h/.claude/rules/a/a.md", "---\npaths:\n  - \"**\"\n---\nall")
+        ("/h/r/.git", "gitdir")
+        ("/h/r/CLAUDE.md", "<!-- note -->\n\nroot `@skip.md` @w/in.md\n")
+        ("/h/r/w/in.md", "import")
+        ("/h/r/w/more.md", "more")
+        ("/h/r/AGENTS.md", "agents\n")
+        ("/h/r/w/AGENTS.md", "near")
+        ("/h/r/.claude/skills/lint/SKILL.md", "---\ndescription: 'it''s' # no\nwhen_to_use: >\n  on\n  edits\n---\n# x\n")
+        ("/h/r/w/.agents/skills/deep/fmt/SKILL.md", "---\nname: format\ndescription: d\n---\n")
+    ] {
+        provide { workspace.fs.Files = workspace.fs.Memory(disk) } {
+            let _ = try workspace.fs.Files.make_path(workspace.paths.parent(f.0) ?? "/")
+        }
+        workspace.fs.put(disk, f.0, f.1)
+    }
+    provide { workspace.fs.Files = workspace.fs.Memory(disk) } {
+        let claude = of(.Claude)
+        let user = "user's private global instructions for all projects"
+        let project = "project instructions, checked into the codebase"
+        assert std.bytes.eq(claude.instructions, "<system-reminder>\n$CLAUDE_HEADING\n\nContents of /h/.claude/CLAUDE.md ($user):\n\nuser @/h/r/w/more.md\n\nContents of /h/r/w/more.md ($user):\n\nmore\n\nContents of /h/.claude/rules/a/a.md ($user):\n\nall\n\nContents of /h/r/CLAUDE.md ($project):\n\nroot `@skip.md` @w/in.md\n\nContents of /h/r/w/in.md ($project):\n\nimport\n</system-reminder>")
+        assert std.bytes.eq(claude.skills, "$CLAUDE_SKILLS\n- lint: it's - on edits (file: /h/r/.claude/skills/lint/SKILL.md)")
+        let codex = of(.Codex)
+        assert std.bytes.eq(codex.instructions, "# AGENTS.md instructions for /h/r/w\n\n<INSTRUCTIONS>\nagents\n\n\nnear\n</INSTRUCTIONS>")
+        assert std.bytes.eq(codex.skills, "$CODEX_SKILLS- `r0` = `/h/r/w/.agents/skills`\n### Available skills\n- format: (file: r0/deep/fmt/SKILL.md)\n</skills_instructions>")
+        assert std.bytes.eq(of(.Generic).instructions, "$GENERIC_GUIDANCE\n\n<scoped-rules from=\"/h/r/AGENTS.md\" scope=\"/h/r\">\nagents\n</scoped-rules>\n\n<project-rules from=\"AGENTS.md\">\nnear\n</project-rules>")
+    }
+    std.sync.Shared.release_mutex(move disk)
+}
+
+/// A disk whose rules, skills and imports all hold `bytes`.
+layer Same(bytes: view Vec<u8>): workspace.fs.Files {
+    fn real_path(path: [u8]) -> Vec<u8> fails { workspace.fs.Problem } { path.to_vec() }
+    fn stat(path: [u8], follow: bool) -> workspace.fs.Stat fails { workspace.fs.Problem } {
+        let name = workspace.paths.file_name(path) ?? ""
+        if name == b"AGENTS.override.md" { fail .NotFound }
+        workspace.fs.Stat { kind: if name == b".git" || name == b"lint" { .Directory } else { .File }, size: bytes.len(), modified: 0 }
+    }
+    fn read_link(path: [u8]) -> Vec<u8> fails { workspace.fs.Problem } { fail .NotFound }
+    fn read(path: [u8], offset: u64, mut out: [u8]) -> u64 fails { workspace.fs.Problem } {
+        let from = std.num.min(offset, bytes.len())
+        let n = std.num.min(bytes.len() - from, out.len())
+        for i in 0..n { out[i] = bytes[from + i] }
+        n
+    }
+    fn list(path: [u8]) -> Vec<Vec<u8>> fails { workspace.fs.Problem } {
+        let name = workspace.paths.file_name(path) ?? ""
+        if name == b"skills" { return [b"lint"] }
+        if name == b"lint" { return [b"SKILL.md"] }
+        if name == b"rules" { return [b"all.md"] }
+        fail .NotFound
+    }
+    fn make_path(path: [u8]) fails { workspace.fs.Problem } { fail .NotFound }
+    fn write_atomic(path: [u8], bytes: [u8]) fails { workspace.fs.Problem } { fail .NotFound }
+    fn remove(path: [u8]) fails { workspace.fs.Problem } { fail .NotFound }
+}
+
+const PIECES: [str; 30] = [
+    "---\n", "---", "paths:\n", "paths: [\"{a,b}/**\", 'c'\n", "  - \"**\"\n", "  - src/**\n", "description: >\n", "  Fix\n", "name: 'it''s'\n"
+    "description: \"a\\\"b\\n\" # c\n", "when_to_use: x\n", "disable-model-invocation: true\n", "# Lint\n", "<!-- a", "-->", "\n\n", "```\n", "~~~~\n", "``a`"
+    " @b\\ c*_ ", "@docs/style.md", "@x_", "@~/y ", "    @none.md\n", "- item\n", "\u{e9}", "\x01", "words ", "\t", "1. x\n"
+]
+
+test "fuzz: a load keeps plain text and sends UTF-8" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let bytes: Vec<u8> = []
+        for _ in 0..t.pick(14) { bytes.push_bytes(PIECES[t.pick(PIECES.len())]) }
+        if t.pick(8) == 0 { bytes.push(0xE2) }
+        let plain = std.bytes.is_valid_utf8(bytes) && !std.bytes.starts_with(bytes, "---")
+            && std.bytes.find(bytes, 0, bytes.len(), "<!--") == bytes.len()
+        let sound = true
+        for harness in [Harness.Claude, Harness.Codex, Harness.Generic] {
+            provide { workspace.fs.Files = Same(bytes) } {
+                let found = load(Options { root: b"/w", home: b"", codex_home: b"", harness })
+                let text = trimmed(bytes)
+                if !std.bytes.is_valid_utf8(found.instructions) || !std.bytes.is_valid_utf8(found.skills) { sound = false }
+                if found.skills.len() > MAX_LISTING + 1024 { sound = false }
+                if plain && !text.is_empty() && std.bytes.find(found.instructions, 0, found.instructions.len(), text) == found.instructions.len() { sound = false }
+            }
+        }
+        sound
+    }
+}
