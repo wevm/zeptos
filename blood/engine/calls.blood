@@ -229,7 +229,7 @@ fn Engine.push_input(e: Engine, mut out: Vec<u8>, index: u64) {
         })
         return
     }
-    let _ = core.json.push_unescaped(mut out, escaped)
+    let _ = try e.reply.push_input(mut out, index)
 }
 
 /// The next call of the batch whose verdict the log holds and `poll` has yet to take. Denied calls go first: after a

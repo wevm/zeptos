@@ -178,7 +178,7 @@ fn Engine.on_output(mut e: Engine, stream: Stream, output: core.protocol.Output,
         return false
     }
     match output {
-        .Text(_) => e.emit_delta(),
+        .Text(_) => if !e.reply.delta().is_empty() { e.emit_delta() },
         .ToolStart { id, name } => if e.set.tool_input_deltas { e.start_input(id.of(texts), name.of(texts)) },
         .ToolInput(text) => if e.set.tool_input_deltas { e.emit_input(text.of(texts)) },
         .Finished { reason, raw, usage } => e.on_finished(stream, reason, raw.of(texts), usage),

@@ -515,6 +515,8 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "options", .module = chat_options.createModule() } },
     }) });
     for ([_]*std.Build.Step.Compile{ engine_tests, abi_tests, workspace_tests, tree_tests, hand_tests, inbox_tests, voice_tests, host_tests, cli_tests, chat_tests }) |t| {
+        // The library defines the functions that src/abi.zig exports.
+        if (library != null and t == abi_tests) continue;
         test_step.dependOn(&b.addRunArtifact(t).step);
         check.dependOn(&t.step);
     }
@@ -724,7 +726,11 @@ pub fn build(b: *std.Build) void {
     const sim_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = b.graph.host, .optimize = sim_mode });
     const sim_tree = b.createModule(.{ .root_source_file = b.path("src/tree/tree.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} });
     const sim_cells = cellsModule(b, sim_core, b.graph.host, sim_mode);
-    const sim_engine = b.createModule(.{ .root_source_file = b.path("src/engine.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = sim_cells } } });
+    const sim_engine = b.createModule(.{ .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = sim_cells } } });
+    if (library) |path| {
+        sim_engine.addObjectFile(.{ .cwd_relative = path });
+        sim_engine.link_libc = true;
+    }
     const sim_contract = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = b.graph.host, .optimize = sim_mode });
     const sim_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "workspace", .module = b.createModule(.{ .root_source_file = b.path("src/workspace/workspace.zig"), .target = b.graph.host, .optimize = sim_mode }) }, .{ .name = "tree", .module = sim_tree }, .{ .name = "hand", .module = b.createModule(.{ .root_source_file = b.path("src/hand/server.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "cells", .module = sim_cells } } }) }, .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) } } });
     const sim_inbox = b.createModule(.{ .root_source_file = b.path("src/inbox/log.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} });

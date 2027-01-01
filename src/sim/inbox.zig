@@ -86,7 +86,7 @@ const Proc = struct {
         const io = p.inbox.?.io;
         sleepMs(io, 1);
         try Queue.Writer.flush(&p.writer, e);
-        p.committed = @intCast(e.requests.items.len);
+        p.committed = count(e);
         sleepMs(io, 1);
     }
 
@@ -96,12 +96,26 @@ const Proc = struct {
     }
 
     fn admitted(p: *const Proc, id: []const u8) bool {
-        for (p.engine.requests.items[p.prior..p.committed]) |request| {
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        for (held(&arena, p.engine)[p.prior..p.committed]) |request| {
             if (std.mem.eql(u8, request.id, id)) return true;
         }
         return false;
     }
 };
+
+/// The requests that `e` holds, in the order they came. They stay in `arena`.
+fn held(arena: *std.heap.ArenaAllocator, e: *const engine.Engine) []const engine.Request {
+    const all, _ = e.requests(arena.allocator()) catch @panic("out of memory");
+    return all;
+}
+
+fn count(e: *const engine.Engine) u32 {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    return @intCast(held(&arena, e).len);
+}
 
 const World = struct {
     gpa: std.mem.Allocator,
@@ -252,7 +266,7 @@ fn own(w: *World, p: *Proc, outcome: Outcome) void {
     w.note("p{d} owns ({s})", .{ p.id, @tagName(outcome) });
     restore(p.engine, w.records.items) catch |err|
         return w.fail("p{d} cannot resume: {t}", .{ p.id, err });
-    p.prior = @intCast(p.engine.requests.items.len);
+    p.prior = count(p.engine);
     p.committed = p.prior;
     var journal = host.journal.Journal.memory(w.gpa, io, &w.records);
     p.writer = .{ .queue = &p.brain.queue, .journal = &journal };
@@ -624,7 +638,9 @@ fn check(w: *World) void {
     // X3: each engine admitted the messages it claimed in queue order.
     for (w.procs) |owner| {
         var last: u64 = 0;
-        for (owner.engine.requests.items[owner.prior..owner.committed]) |request| {
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        for (held(&arena, owner.engine)[owner.prior..owner.committed]) |request| {
             const sender = for (w.procs) |q| {
                 if (std.mem.eql(u8, q.request, request.id)) break q;
             } else continue;
