@@ -1,0 +1,260 @@
+// What a failure of each provider means for `step`. Ports the classifiers of src/core/retry.zig at
+// 1ae7751b: Anthropic Messages, OpenAI Responses as Codex CLI 0.169.1 treats it, Chat Completions, and
+// Gemini Interactions by https://ai.google.dev/gemini-api/docs/api-errors, read on 2026-12-28.
+namespace core.retry
+
+/// A response with an error status. Each header is the first of its name.
+@derive(Copy)
+pub struct Http {
+    pub status: u16
+    pub body: [u8]
+    pub should_retry: Option<[u8]> = .None
+    pub retry_after_ms: Option<[u8]> = .None
+    pub retry_after: Option<[u8]> = .None
+}
+
+/// Why one attempt failed.
+@derive(Copy)
+pub enum Cause {
+    /// An error status of the Messages API.
+    Http { http: Http }
+    /// A transport error, before or after the stream opened.
+    Transport { retryable: bool, timeout: bool, unsent: bool, opened: bool }
+    /// The machine has no network, so the request never left it.
+    Offline
+    /// An `error` event of a Messages stream.
+    StreamError { kind: [u8], message: [u8] }
+    /// The stream ended before its last event.
+    Incomplete
+    /// A JSON, protocol or auth error, which is never transient.
+    Invalid
+    /// An error status of the Responses API.
+    ResponsesHttp { http: Http }
+    /// A `response.failed` or `error` event of a Responses stream, its whole JSON.
+    ResponsesEvent { event: [u8] }
+    /// An error status of the Chat Completions API.
+    ChatHttp { http: Http }
+    /// An error status of the Interactions API.
+    InteractionsHttp { http: Http }
+    /// The code of an Interactions `error` event, or a final status that is a failure.
+    InteractionsError { code: [u8] }
+}
+
+pub fn classify(cause: Cause) -> Failure {
+    match cause {
+        .Http(http) => classify_messages(http),
+        .Transport { retryable, timeout, unsent, opened } => Failure {
+            kind: if timeout && !unsent { .Timeout } else if retryable || timeout { .Server } else { .Rejected },
+            opened,
+        },
+        .Offline => Failure { kind: .Offline },
+        .StreamError { kind, message } => Failure { kind: stream_kind(kind, message), opened: true },
+        .Incomplete => Failure { kind: .Server, opened: true },
+        .Invalid => Failure { kind: .Rejected },
+        .ResponsesHttp(http) => classify_responses(http),
+        .ResponsesEvent(event) => Failure {
+            kind: match responses_event_class(event) {
+                .None => .Rejected,
+                // A rate limit or an overload waits as a throttled stream does.
+                .Some(class) => if class == b"api_rate_limit" || class == b"api_overload" { .StreamThrottled } else { .Server },
+            },
+            opened: true,
+        },
+        .ChatHttp(http) => classify_chat(http),
+        .InteractionsHttp(http) => classify_interactions(http),
+        .InteractionsError(code) => Failure { kind: interactions_kind(code), opened: true },
+    }
+}
+
+/// `x-should-retry` decides when it is `true` or `false`. Otherwise a retryable status does, or a payment
+/// problem that passes, unless an upstream provider refused the request.
+fn classify_messages(http: Http) -> Failure {
+    let transient = match should_retry(http) {
+        .Some(asked) => asked,
+        .None => {
+            let fields = read_fields(http.body, ["type", "detail", "error/", "error/message"], .Lax)
+            match fields {
+                .None => is_retryable(http.status),
+                .Some(f) => {
+                    (is_retryable(http.status) || http.status == 402 && is_payment_problem(f.text("type") ?? b"")) &&
+                        !is_upstream_refusal(f.text("detail")) && !is_upstream_refusal(f.text("error/message"))
+                },
+            }
+        },
+    }
+    Failure { kind: status_kind(transient, http.status), retry_after_ms: retry_after(http.retry_after_ms, http.retry_after) }
+}
+
+/// The payment problems that a retry may pass.
+fn is_payment_problem(kind: [u8]) -> bool {
+    kind == b"/reference#description/payment-failed" ||
+        kind == b"https://paymentauth.org/problems/verification-failed" ||
+        kind == b"https://paymentauth.org/problems/session/delta-too-small"
+}
+
+fn stream_kind(kind: [u8], message: [u8]) -> Kind {
+    if is_upstream_refusal(.Some(message)) { return .Rejected }
+    if kind == b"rate_limit_error" || kind == b"overloaded_error" { return .StreamThrottled }
+    if kind == b"api_error" || kind == b"timeout_error" { .Server } else { .Rejected }
+}
+
+/// `x-should-retry`, else a retryable status whose body holds no terminal error.
+fn classify_responses(http: Http) -> Failure {
+    let transient = match should_retry(http) {
+        .Some(asked) => asked,
+        .None => is_retryable(http.status) && !(read_fields(http.body, ENVELOPE_PATHS, .Strict) is .Some(f) && is_terminal(f)),
+    }
+    // 529 is Anthropic's status.
+    let kind: Kind = if transient && http.status == 529 { .Server } else { status_kind(transient, http.status) }
+    Failure { kind, retry_after_ms: retry_after(http.retry_after_ms, http.retry_after) }
+}
+
+/// A 429 and every 5xx but 501 and 505 go again, unless the 429 names a used-up quota. `x-should-retry`
+/// does not count.
+fn classify_chat(http: Http) -> Failure {
+    let transient = http.status == 429 && !is_quota(http.body) ||
+        is_server(http.status) && http.status != 501 && http.status != 505
+    let kind: Kind = if transient && http.status == 529 { .Server } else { status_kind(transient, http.status) }
+    Failure { kind, retry_after_ms: retry_after(http.retry_after_ms, http.retry_after) }
+}
+
+/// 408, 429 and 5xx go again, but not a used-up daily quota or a feature that the API lacks (501).
+fn classify_interactions(http: Http) -> Failure {
+    let transient = http.status == 408 || is_server(http.status) && http.status != 501 ||
+        http.status == 429 && !is_daily_quota(http.body)
+    let kind: Kind = if transient && http.status == 529 { .Server } else { status_kind(transient, http.status) }
+    Failure { kind, retry_after_ms: retry_after(.None, http.retry_after) }
+}
+
+/// The 429 codes but `quota_exceeded` wait as a throttled stream does, and the 5xx codes go again. A
+/// blocked reply, a malformed call and any other code do not.
+fn interactions_kind(code: [u8]) -> Kind {
+    if code == b"rate_limit_exceeded" || code == b"too_many_requests" { return .StreamThrottled }
+    let server = code == b"api_error" || code == b"deadline_exceeded" || code == b"gateway_timeout" ||
+        code == b"service_unavailable"
+    if server { .Server } else { .Rejected }
+}
+
+/// The kind of a status, where 529 is the overload of Anthropic.
+fn status_kind(transient: bool, status: u16) -> Kind {
+    if !transient { return .Rejected }
+    match status {
+        429 | 529 => .Throttled,
+        502 | 503 | 504 => .Unavailable,
+        _ => .Server,
+    }
+}
+
+fn is_server(status: u16) -> bool { status >= 500 && status <= 599 }
+
+/// The statuses that a retry may fix.
+fn is_retryable(status: u16) -> bool { status == 408 || status == 409 || status == 429 || is_server(status) }
+
+/// The exact bytes of `x-should-retry`, or none for any other.
+fn should_retry(http: Http) -> Option<bool> {
+    let value = http.should_retry?
+    if value == b"true" { .Some(true) } else if value == b"false" { .Some(false) } else { .None }
+}
+
+/// Whether `text` is an error that an upstream provider sent back: `<digits>: <json>` whose `code` is a
+/// 4xx status that no retry fixes.
+fn is_upstream_refusal(text: Option<[u8]>) -> bool {
+    let .Some(t) = text else { return false }
+    let digits: u64 = 0
+    while digits < t.len() && core.json.is_digit(t[digits]) { digits += 1 }
+    if digits == 0 || !t[digits..].starts_with(b": ") { return false }
+    let .Some(code) = read_code(t[digits + 2..]) else { return false }
+    code >= 400 && code <= 499 && !is_retryable(code)
+}
+
+/// The member `code` of `json` when it is a plain number that fits.
+fn read_code(json: [u8]) -> Option<u16> {
+    let f = read_fields(json, [], .Loose)?
+    let at = f.doc.get(core.json.ROOT, b"code")?
+    if f.doc.kind(at) != .Number { return .None }
+    .Some(core.json.plain_uint(f.doc.text(at), std.u16.MAX.to_u64())?.to_u16())
+}
+
+/// Whether an Interactions error body names the daily quota.
+fn is_daily_quota(body: [u8]) -> bool {
+    let .Some(f) = read_fields(body, ["error/", "error/code"], .Loose) else { return false }
+    f.text("error/code") == .Some(b"quota_exceeded")
+}
+
+const QUOTA_PATHS: [str; 13] = [
+    "code", "error/", "error/code", "error/type", "error/error/", "error/error/code", "error/error/type",
+    "providerError/", "providerError/code", "providerError/type", "providerError/error/",
+    "providerError/error/code", "providerError/error/type",
+]
+
+/// Whether the first code of a Chat Completions error body is `insufficient_quota`. The codes come in the
+/// order of `QUOTA_PATHS`, and a `type` counts unless it names a wrapper.
+fn is_quota(body: [u8]) -> bool {
+    let .Some(f) = read_fields(body, QUOTA_PATHS, .Loose) else { return false }
+    for path in QUOTA_PATHS {
+        if path.ends_with("/") { continue }
+        let .Some(text) = f.filled(path) else { continue }
+        if path.ends_with("type") && (text == b"error" || text == b"AI_APICallError") { continue }
+        return text == b"insufficient_quota"
+    }
+    false
+}
+
+const ENVELOPE_PATHS: [str; 12] = [
+    "type", "code", "detail", "error/", "error/type", "error/code", "error/message", "response/",
+    "response/error/", "response/error/type", "response/error/code", "response/error/message",
+]
+
+/// Whether the fields of a Responses error name one that no retry fixes.
+fn is_terminal(f: Fields) -> bool {
+    for path in ENVELOPE_PATHS {
+        if path.ends_with("/") { continue }
+        let .Some(text) = f.text(path) else { continue }
+        let refused = if path.ends_with("message") || path == "detail" {
+            is_upstream_refusal(.Some(text))
+        } else {
+            is_terminal_code(text)
+        }
+        if refused { return true }
+    }
+    false
+}
+
+fn is_terminal_code(code: [u8]) -> bool {
+    let codes: [str; 7] = [
+        "context_length_exceeded", "insufficient_quota", "usage_not_included", "cyber_policy",
+        "misalignment_policy_violation", "invalid_prompt", "bio_policy",
+    ]
+    for c in codes {
+        let known: [u8] = c
+        if known == code { return true }
+    }
+    false
+}
+
+/// The class of a Responses error event, which the retrying event reports as `error_class`. It is none for
+/// an event that no retry fixes, and for one that is no error envelope.
+///
+/// Codex CLI 0.169.1 retries a `response.failed` with any other code. It acts on an `error` event only
+/// when its code is terminal, so the stream that then closes without `response.completed` goes again too.
+/// Here both go again as a server error.
+pub fn responses_event_class(event: [u8]) -> Option<[u8]> {
+    let f = read_fields(event, ENVELOPE_PATHS, .Strict)?
+    if is_terminal(f) { return .None }
+    let error = if f.at("error/").is_some() { "error/" } else { "response/error/" }
+    let code = f.text("code") ?? f.text("${error}code") ?? f.text("${error}type") ?? b""
+    let kind = f.text("type") ?? b""
+    .Some(if kind == b"response.incomplete" {
+        b"api_incomplete"
+    } else if code == b"server_is_overloaded" || code == b"slow_down" {
+        b"api_overload"
+    } else if code == b"rate_limit_exceeded" {
+        b"api_rate_limit"
+    } else if code == b"server_error" || code == b"websocket_connection_limit_reached" {
+        b"api_server"
+    } else if kind == b"response.failed" {
+        b"api_failed"
+    } else {
+        b"api_error"
+    })
+}

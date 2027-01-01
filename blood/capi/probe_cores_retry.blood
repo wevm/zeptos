@@ -1,0 +1,78 @@
+// The attempts of one model call under a script of events, and the class of one failure.
+namespace capi
+
+@export("zeptos_blood_probe_retry")
+pub fn probe_retry(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let state = core.retry.State { tools_off: s.flag(), index: s.int(4).to_u32(), seed: s.int(4).to_u32() }
+    while s.more() {
+        let event: core.retry.Event = match s.below(5) {
+            0 => .Start,
+            1 => .Succeeded,
+            2 => .Failed(core.retry.Failure {
+                kind: match s.below(7) {
+                    0 => .Rejected,
+                    1 => .Server,
+                    2 => .Unavailable,
+                    3 => .Throttled,
+                    4 => .StreamThrottled,
+                    5 => .Timeout,
+                    _ => .Offline,
+                },
+                retry_after_ms: if s.flag() { .Some(s.int(8)) } else { .None },
+                opened: s.flag(),
+            }),
+            3 => .TimerFired,
+            _ => .Cancel,
+        }
+        out.push_bytes("${core.retry.step(mut state, event)} ${state}\n")
+    }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_classify")
+pub fn probe_classify(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let kind = s.below(11)
+    let out: Vec<u8> = []
+    if kind < 4 {
+        let status = s.int(2).to_u16()
+        let body = s.text()
+        let should_retry = s.maybe()
+        let after_ms = s.maybe()
+        let after = s.maybe()
+        let http = core.retry.Http {
+            status,
+            body,
+            should_retry: view(should_retry),
+            retry_after_ms: view(after_ms),
+            retry_after: view(after),
+        }
+        out.push_bytes("${core.retry.classify(match kind {
+            0 => .Http(http),
+            1 => .ResponsesHttp(http),
+            2 => .ChatHttp(http),
+            _ => .InteractionsHttp(http),
+        })}")
+        return Shim.give(reply, out)
+    }
+    let text = s.text()
+    let message = s.text()
+    let bits = if kind == 7 { script[1..].to_vec() } else { [] }
+    let cause: core.retry.Cause = match kind {
+        4 => .ResponsesEvent(text),
+        5 => .InteractionsError(text),
+        6 => .StreamError { kind: text, message },
+        7 => .Transport { retryable: bits[0] == 1, timeout: bits[1] == 1, unsent: bits[2] == 1, opened: bits[3] == 1 },
+        8 => .Offline,
+        9 => .Incomplete,
+        _ => .Invalid,
+    }
+    out.push_bytes("${core.retry.classify(cause)}")
+    if kind == 4 {
+        out.push(' ')
+        out.push_bytes(core.retry.responses_event_class(text) ?? b"-")
+    }
+    Shim.give(reply, out)
+}
