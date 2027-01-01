@@ -295,8 +295,8 @@ pub fn build(b: *std.Build) void {
     const cells = cellsModule(b, core, target, optimize);
 
     // The engine composes the cores behind the boundary. The C ABI wraps it.
-    // Blood's C library (tools/library.sh) serves the engine, the voice and the Claude Code bridge when
-    // `-Dlibrary` names one.
+    // Blood's C library (tools/library.sh) serves the engine, the agent tree, the voice and the
+    // Claude Code bridge when `-Dlibrary` names one.
     const library = b.option([]const u8, "library", "The C library that tools/library.sh built, which serves the modules of bindings/zig in place of src");
     const engine = b.addModule("zeptos-engine", .{
         .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"),
@@ -318,12 +318,8 @@ pub fn build(b: *std.Build) void {
     });
 
     // The agent tree's semantics over `core.tree`, shared by the native and wasm hosts.
-    const tree = b.addModule("zeptos-tree", .{
-        .root_source_file = b.path("src/tree/tree.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "core", .module = core }},
-    });
+    const tree = b.addModule("zeptos-tree", .{ .target = target, .optimize = optimize });
+    serveTree(b, tree, core, library);
 
     // A hand's decisions over the hands protocol, shared by `zeptos hand` and the Node hand
     // server (src/hand/server.zig).
@@ -724,7 +720,8 @@ pub fn build(b: *std.Build) void {
     // them ReleaseSafe, as shipped, which takes about 40 s each and runs each seed faster.
     const sim_mode: std.builtin.OptimizeMode = if (full) .ReleaseSafe else optimize;
     const sim_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = b.graph.host, .optimize = sim_mode });
-    const sim_tree = b.createModule(.{ .root_source_file = b.path("src/tree/tree.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} });
+    const sim_tree = b.createModule(.{ .target = b.graph.host, .optimize = sim_mode });
+    serveTree(b, sim_tree, sim_core, library);
     const sim_cells = cellsModule(b, sim_core, b.graph.host, sim_mode);
     const sim_engine = b.createModule(.{ .root_source_file = b.path(if (library == null) "src/engine.zig" else "bindings/zig/engine.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = sim_cells } } });
     if (library) |path| {
@@ -1592,6 +1589,13 @@ fn llvmTwin(b: *std.Build, compile: *std.Build.Step.Compile) *std.Build.Step.Com
         .@"test" => b.addTest(.{ .name = compile.name, .root_module = compile.root_module, .filters = compile.filters, .use_llvm = true }),
         else => b.addExecutable(.{ .name = compile.name, .root_module = compile.root_module, .use_llvm = true }),
     };
+}
+
+/// Gives `tree` the agent tree, in Zig or over the C library `library`.
+fn serveTree(b: *std.Build, tree: *std.Build.Module, core: *std.Build.Module, library: ?[]const u8) void {
+    tree.root_source_file = b.path(if (library == null) "src/tree/tree.zig" else "bindings/zig/tree.zig");
+    tree.addImport("core", core);
+    _ = served(tree, library);
 }
 
 /// `zeptos` with its own module graph, for builds whose mode differs from the command line's.

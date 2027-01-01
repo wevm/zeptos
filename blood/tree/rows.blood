@@ -122,23 +122,26 @@ fn records(blob: [u8]) -> Vec<(u64, u64)> fails { Corrupt } {
     spans
 }
 
-/// Rebuilds a new table from the log's rows before any child runs, then brings each completion that a
-/// parent's journal does not hold to that parent as mail (E3). A record of `journals` starts with its
-/// node's id as a little-endian u32. The table is of no use after a failure.
+/// Rebuilds a new table from the log's rows before any child runs. `Table.restore_mail` ends the restore.
+/// The table is of no use after a failure.
 ///
 /// The log can hold more resident nodes than the limit, which refuses only spawns and prompts.
-pub fn Table.restore(mut t: Table, rows: [u8], journals: [u8]) needs { Hooks } fails { Corrupt } {
-    let entries: Vec<Entry> = []
-    let spans = records(rows)?
-    for (from, to) in records(journals)? {
-        if to - from < 4 { fail Corrupt {} }
-        entries.push(Entry { node: std.bytes.load_u32_le(journals, from), from: from + 4, to })
-    }
-    for (from, to) in spans { t.restore_row(rows[from..to])? }
+pub fn Table.restore_rows(mut t: Table, rows: [u8]) fails { Corrupt } {
+    for (from, to) in records(rows)? { t.restore_row(rows[from..to])? }
     for i in 1..t.agents.len() {
         // A process that died while it closed a subtree stopped every node in it.
         if t.state.nodes[i].status == .Closing { t.state.nodes[i].status = .Closed }
         if t.state.nodes[i].status != .Closed { t.state.nodes[t.state.nodes[i].parent.to_u64()].live += 1 }
+    }
+}
+
+/// Brings each completion that a parent's journal does not hold to that parent as mail (E3). A record of
+/// `journals` starts with its node's id as a little-endian u32.
+pub fn Table.restore_mail(mut t: Table, journals: [u8]) needs { Hooks } fails { Corrupt } {
+    let entries: Vec<Entry> = []
+    for (from, to) in records(journals)? {
+        if to - from < 4 { fail Corrupt {} }
+        entries.push(Entry { node: std.bytes.load_u32_le(journals, from), from: from + 4, to })
     }
     let journal = Journal {}
     for id in 1..t.state.count() {

@@ -1,0 +1,43 @@
+// A close in steps (E5). The host stops each node's session itself, between two calls, so the table is
+// free while it waits: another node may end its turn, and another caller may close more.
+namespace tree
+
+/// Begins to close the subtree of `id` for `caller`. `Table.next_stop` then names each node to stop.
+pub fn Table.begin_close(mut t: Table, caller: u32, id: u32) fails { core.tree.Refusal } {
+    // Only the host removes a child that it keeps, also through a close of an ancestor.
+    if caller != core.tree.HOST && t.has(id) {
+        for i in 1..t.agents.len() {
+            if t.agents[i].create_id.is_empty() || t.state.nodes[i].status == .Closed { continue }
+            if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { fail core.tree.Refusal.Unauthorized }
+        }
+    }
+    if t.state.step(.Close { caller, node: id }) is .Refused(r) { fail r }
+    // Every node of the subtree is told before the first one stops, so a parent whose interrupt ends on a
+    // child that stops does not go on to finish a turn.
+    for i in 1..t.agents.len() { if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { t.agents[i].close = true } }
+}
+
+/// The next node whose session the host stops, leaves first, before it calls `Table.stopped`. None ends
+/// the close. Two closes at once can both name a node.
+pub fn Table.next_stop(mut t: Table) -> Option<u32> needs { Hooks } {
+    if t.state.step(.StopNext) is .Stop(leaf) {
+        assert t.state.node(leaf).live == 0
+        t.agents[leaf.to_u64()].close = true
+        return .Some(leaf)
+    }
+    t.resume_reports()
+    .None
+}
+
+/// Node `id`'s session stopped.
+pub fn Table.stopped(mut t: Table, id: u32) needs { Hooks } {
+    // A closed node runs no more turns, so it keeps only its record. Nobody hears of its dropped
+    // messages, since a send is answered before its delivery.
+    t.agents[id.to_u64()].mail = []
+    t.agents[id.to_u64()].steered = []
+    t.state.step(.Stopped { node: id })
+    t.save(id)
+}
+
+/// The answer to `close_agent` of `caller`, with the nodes in the order that they stopped.
+pub fn Table.closed(t: Table, caller: u32, stopped: [u32]) -> Vec<u8> { t.entries(caller, stopped, false) }

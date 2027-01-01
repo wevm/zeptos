@@ -10,8 +10,7 @@
 // host, whose result stays with the node (D-9), and the completions of a child that was spawned in one go
 // into conversations too (D-10).
 //
-// `Hooks.stop` runs while the table is lent, so a host whose stop must let other nodes call the table
-// cannot run it as the native Zig host does.
+// No hook waits. A close runs in steps, and the host stops each session between them (close.blood).
 namespace tree
 
 /// What the table asks of its host.
@@ -20,8 +19,6 @@ pub service Hooks {
     fn post(node: u32) -> bool;
     /// The node was told to interrupt: stop what its session waits on.
     fn kick(node: u32);
-    /// Stops the node's session, and returns once it stopped.
-    fn stop(node: u32);
     /// Appends a row to the tree's log, before what it records takes effect elsewhere.
     fn save(row: [u8]);
 }

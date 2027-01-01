@@ -628,7 +628,7 @@ pub const Tree = struct {
             if (t.table.nodes[id].status == .closed or t.slots[id].cold) continue;
             if (!t.schedule(id)) {
                 t.slots[id].stopped = true;
-                t.table.nodes[id].status = .closed;
+                t.table.lose(id);
             }
         }
     }

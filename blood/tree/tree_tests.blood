@@ -6,7 +6,6 @@ namespace tree
 priv layer Quiet: Hooks {
     fn post(_node: u32) -> bool { true }
     fn kick(_node: u32) {}
-    fn stop(_node: u32) {}
     fn save(_row: [u8]) {}
 }
 
@@ -86,6 +85,11 @@ test "an event of any bytes leaves the tree whole" (seed: u64) {
     }
 }
 
+priv fn restore(mut t: Table, rows: [u8], journals: [u8]) needs { Hooks } fails { Corrupt } {
+    t.restore_rows(rows)?
+    t.restore_mail(journals)?
+}
+
 test "a log of any bytes restores or is refused" (seed: u64) {
     let row: str = "{\"node\":1,\"parent\":0,\"revision\":1,\"messages\":3,\"status\":\"completed\",\"task\":\"p\",\"schema\":\"true\",\"session\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"create_id\":\"k\",\"initial\":[0],\"reports\":[{\"serial\":1,\"key\":\"k\",\"targets\":[0],\"text\":\"t\"}]}"
     verify.property(seed: seed, trials: 400) { mut t =>
@@ -98,7 +102,7 @@ test "a log of any bytes restores or is refused" (seed: u64) {
         }
         let journal = t.bytes(24)
         let table = Table.new(Config { max_depth: 2, max_nodes: 8 })
-        let done = provide { Quiet } { try table.restore(log, journal) }
+        let done = provide { Quiet } { try restore(mut table, log, journal) }
         done.is_err() || table.agents.len() == table.state.nodes.len()
     }
 }
