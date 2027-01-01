@@ -21,7 +21,7 @@ const modelCalls = 16
  * tools. Code Mode's `exec` description declares the sandbox's tools, and this names the
  * repository's files and the shell commands that suit them.
  */
-export const system = `You answer questions about zeptos, an agent kernel in Zig, in a terminal \
+export const system = `You answer questions about zeptos, an agent kernel in Blood, in a terminal \
 on its website. A copy of its repository is in /workspace: README.md, examples/*.zig, and \
 bindings/ts/examples/*.ts.
 

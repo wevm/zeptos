@@ -1,21 +1,202 @@
 name: Verify
 on:
   push:
-    branches: [main]
+    branches: [main, blood]
   pull_request:
 
-# A newer push to main or to a pull request cancels the run before it.
+# A newer push to main, to blood, or to a pull request cancels the run before it.
 concurrency:
   cancel-in-progress: true
   group: verify-${{ github.ref }}
 
 # The organization runs five macOS jobs at a time, and Release and the Swift binding need them. So
-# only main runs jobs on macOS, and only those whose result depends on the platform.
+# only a push runs jobs on macOS, and only those whose result depends on the platform.
 jobs:
+  # What the Blood compiler and Zembed's own build make for the jobs below, which link it through
+  # tools/built.sh and tools/zembed.sh without a compiler of their own. Linux builds every target, so
+  # the macOS jobs start with their libraries. An output comes from the cache until one of its sources
+  # changes. Zembed's pinned commit takes about 10 minutes for a target, once per pin.
+  libraries:
+    name: Libraries · ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: zembed-linux, outputs: zembed x86_64-unknown-linux-gnu }
+          - { name: zembed-macos, outputs: zembed aarch64-apple-darwin }
+          - name: library-linux
+            outputs: |
+              library x86_64-linux-gnu
+              swept x86_64-linux-gnu
+          - name: library-macos
+            outputs: |
+              library macos-arm64
+              swept macos-arm64
+          - name: library-ios
+            outputs: |
+              library ios-arm64
+              library ios-arm64-simulator
+          # One protocol family each, whose sizes bench checks.
+          - name: families-1
+            outputs: |
+              library x86_64-linux-gnu+anthropic
+              library x86_64-linux-gnu+openai
+          - name: families-2
+            outputs: |
+              library x86_64-linux-gnu+chat
+              library x86_64-linux-gnu+gemini
+          - name: families-wasm
+            outputs: |
+              wasm engine-anthropic
+              wasm engine-openai
+              wasm engine-chat
+              wasm engine-gemini
+          - name: wasm-1
+            outputs: |
+              wasm engine
+              wasm hand
+              wasm inbox
+              wasm mcp
+              wasm remote
+          - name: wasm-2
+            outputs: |
+              wasm workspace
+              wasm workspace-counted
+          - name: wasm-3
+            outputs: |
+              wasm claude_code
+              wasm hand_server
+              wasm tree
+              wasm voice
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Build outputs
+        uses: ./.github/actions/build
+        with:
+          name: ${{ matrix.name }}
+          outputs: ${{ matrix.outputs }}
+
+  # The kernel in src with Blood's own gate, its tests and models, and the engine's tests through the C
+  # library, on both platforms. `zig build verify` runs the same tests in its `kernel` step.
+  kernel:
+    name: Kernel · ${{ matrix.os == 'macos-15' && 'macOS' || 'Linux' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          blood: 'true'
+          cache: kernel
+
+      - name: Check packages
+        run: |
+          blood check
+          blood lint
+
+      # The constants that tools/harness writes from the captured texts of src/core/harness.
+      - name: Check texts
+        if: runner.os == 'Linux'
+        run: node tools/harness/main.ts --check
+
+      - name: Run tests
+        run: '"$ZIG" build kernel engine-tests --summary failures'
+
+  # The modules of the frozen Zig engine and its probes, at the commit of tools/reference.sh, which the
+  # differential suites compare the kernel with. They never change, so only a new probe builds them again.
+  oracle:
+    name: Oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Cache oracle
+        id: cache
+        uses: actions/cache@v4
+        with:
+          key: oracle-${{ hashFiles('tools/reference.sh', 'tools/differential/suites.sh', 'tools/differential/oracle/**') }}
+          path: zig-out/oracle
+
+      - name: Install tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/tools
+        with:
+          cache: oracle
+
+      - name: Build oracle
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/differential/suites.sh oracle zig-out/oracle
+
+      - name: Upload oracle
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle
+          path: zig-out/oracle
+          retention-days: 1
+
+  # The same generated calls on the kernel's modules and on the frozen Zig engine's, whose results must be
+  # equal. main.yml runs more calls from seeds that move, and plants the bugs that each suite catches.
+  differential:
+    name: Differential · ${{ matrix.name }}
+    needs: [libraries, oracle]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: engine, calls: 3000, suites: engine }
+          - { name: hosts, calls: 20000, suites: claude_code hand hand_server inbox mcp remote voice }
+          - { name: tree workspace, calls: 20000, suites: tree workspace }
+          - { name: harnesses, calls: 5000, suites: probe_claude probe_codex }
+          - { name: cores cells, calls: 5000, suites: probe_cores probe_cells }
+          - { name: protocols, calls: 5000, suites: probe_protocol probe_reply probe_schema }
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          blood: 'true'
+          cache: differential
+
+      - name: Restore modules
+        uses: ./.github/actions/outputs
+        with:
+          names: wasm-*
+
+      - name: Download oracle
+        uses: actions/download-artifact@v4
+        with:
+          name: oracle
+          path: zig-out/oracle
+
+      - name: Compare calls
+        run: tools/differential/suites.sh calls zig-out/oracle ${{ matrix.calls }} 1 ${{ matrix.suites }}
+
   # The size and speed budgets in bench/budgets.zon, which are Linux measurements. bench builds and
   # runs the ReleaseSafe zeptos it measures, so it also runs the shipped build's `zeptos --version`.
   bench:
     name: Bench
+    needs: libraries
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -28,6 +209,11 @@ jobs:
         with:
           cache: bench
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed-linux,library-linux,families-*,wasm-*}'
+
       - name: Check budgets
         run: '"$ZIG" build bench -Drounds=10 -Dwasm-opt="$WASM_OPT" --summary failures'
 
@@ -35,6 +221,7 @@ jobs:
   # load, built once per platform and passed on as a tarball, which keeps executable bits.
   build:
     name: Build · ${{ matrix.os == 'macos-15' && 'macOS' || 'Linux' }}
+    needs: libraries
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -51,12 +238,17 @@ jobs:
         with:
           cache: typescript
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: ${{ runner.os == 'macOS' && '{zembed-macos,library-macos,wasm-*}' || '{zembed-linux,library-linux,wasm-*}' }}
+
       # Other runners of the same platform run these programs, and their CPUs differ, so the
       # programs target the baseline CPU.
       - name: Build programs
-        run: '"$ZIG" build install wasm workspace-wasm tree-wasm hand-wasm hand-server-wasm mcp-wasm inbox-wasm remote-wasm voice-wasm -Dcpu=baseline -Dwasm-opt="$WASM_OPT"'
+        run: '"$ZIG" build install wasm workspace-counted -Dcpu=baseline -Dwasm-opt="$WASM_OPT"'
 
-      # The same build, cached, then each module copied into src/internal as `pnpm build:wasm` does.
+      # Each restored module goes into src/internal, as `pnpm build:wasm` does.
       - name: Copy wasm modules
         run: node bindings/ts/scripts/wasm.ts
 
@@ -81,6 +273,7 @@ jobs:
   # for main, where the README's badge reads it, and at uphill/pr-<number>/ for a pull request.
   metrics:
     name: Metrics
+    needs: libraries
     continue-on-error: true
     # Publishing pushes the report to gh-pages and adds a deployment, notes push on main, and the
     # action keeps one comment on each pull request. A fork's token stays read-only.
@@ -100,14 +293,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      # On a pull request, the base branch builds its own libraries and modules beside these.
       - name: Install tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        uses: ./.github/actions/tools
+        with:
+          blood: 'true'
+          cache: metrics
 
-      # The Zig SDK driver keeps its crash session in store.Sqlite, which links libsqlite3.
-      - name: Install libsqlite3
-        run: dpkg -s libsqlite3-dev > /dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y libsqlite3-dev)
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed-linux,library-linux,wasm-*}'
+          pin: 'false'
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
@@ -156,11 +353,11 @@ jobs:
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
         with:
-          args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
-          publish: true
+          args: ${{ github.ref == 'refs/heads/main' && '--update --note' || '--update' }}
+          publish: ${{ github.ref != 'refs/heads/blood' }}
 
       - name: Push notes
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
 
       - name: Upload baselines
@@ -173,11 +370,13 @@ jobs:
             .agents/uphill/uphill.yaml
             .agents/uphill/uphill.baseline.yaml
 
-  # The Zig package as a consumer fetches it: an archive of the tree, filtered by
-  # `.paths`, which a fresh project depends on to build examples/basic.zig and zeptos-mock, and to
-  # run one against the other. It fails when `.paths` leaves out a file the build reads.
+  # The Zig package as a consumer fetches it: an archive of the tree, filtered by `.paths`, whose
+  # build.zig.zon pins the C libraries as a release does. A fresh project without the Blood compiler
+  # depends on it, builds examples/basic.zig and zeptos-mock, and runs one against the other. It fails
+  # when `.paths` leaves out a file the build reads, or when a pin does not match its archive.
   package:
     name: Package · Zig
+    needs: libraries
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -190,42 +389,19 @@ jobs:
         with:
           cache: package
 
-      - name: Archive package
-        run: git archive --format=tar.gz --prefix=zeptos/ -o "$RUNNER_TEMP/zeptos.tar.gz" HEAD
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+
+      - name: Pack libraries
+        run: |
+          tools/zembed.sh "$RUNNER_TEMP/libraries" x86_64-unknown-linux-gnu
+          tools/built.sh library x86_64-linux-gnu "$RUNNER_TEMP/libraries/libzeptos-x86_64-linux-gnu.a"
+          tools/pack.sh v0.0.0 "$RUNNER_TEMP/libraries" "$RUNNER_TEMP/archives"
 
       - name: Run consumer
-        run: |
-          fixture=$PWD/tests/fixtures/anthropic/hello.json
-          mkdir -p "$RUNNER_TEMP/consumer/src" && cp examples/basic.zig "$RUNNER_TEMP/consumer/src/main.zig"
-          cd "$RUNNER_TEMP/consumer"
-          cat > build.zig <<'EOF'
-          const std = @import("std");
-
-          pub fn build(b: *std.Build) void {
-              const target = b.standardTargetOptions(.{});
-              const optimize = b.standardOptimizeOption(.{});
-              const zeptos = b.dependency("zeptos", .{ .target = target, .optimize = optimize });
-              const exe = b.addExecutable(.{ .name = "consumer", .root_module = b.createModule(.{
-                  .root_source_file = b.path("src/main.zig"),
-                  .target = target,
-                  .optimize = optimize,
-                  .imports = &.{.{ .name = "zeptos", .module = zeptos.module("zeptos") }},
-              }) });
-              b.installArtifact(exe);
-              b.installArtifact(zeptos.artifact("zeptos-mock"));
-          }
-          EOF
-          printf '.{\n    .name = .consumer,\n    .version = "0.0.0",\n    .fingerprint = 0x705b3727fb9cd81f,\n    .dependencies = .{},\n    .paths = .{""},\n}\n' > build.zig.zon
-          "$ZIG" fetch --save=zeptos "$RUNNER_TEMP/zeptos.tar.gz"
-          "$ZIG" build --summary failures
-          mkfifo stdin
-          sleep 300 > stdin &
-          zig-out/bin/zeptos-mock replay "$fixture" < stdin > mock.out &
-          for _ in $(seq 1 50); do grep -q port mock.out && break; sleep 0.1; done
-          port=$(jq -r .port mock.out)
-          ZEPTOS_ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ZEPTOS_ANTHROPIC_API_KEY=test \
-            zig-out/bin/consumer ping | tee answer.txt
-          grep -Fq 'Hello from zeptos.' answer.txt
+        run: node tests/package/package.ts v0.0.0 "$RUNNER_TEMP/archives"
 
   # Each proof packet's TLC verdict rows and labs (`spec lab`), the planted bugs the labs and
   # simulations catch (`mutate`), its Lean proofs (`proofs`), and trace validation (`traces`). Linux runners have 2 vCPUs, so
@@ -235,6 +411,7 @@ jobs:
   # alone runs them.
   packets:
     name: ${{ matrix.name }}
+    needs: libraries
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -333,8 +510,17 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
+          blood: 'true'
           cache: packets
           lean: ${{ matrix.lean && 'true' || 'false' }}
+          tla: 'true'
+
+      # A planted bug changes the sources, so each build looks at them.
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+          pin: 'false'
 
       - name: Run checks
         run: >-
@@ -348,7 +534,7 @@ jobs:
   swift:
     name: Swift · ${{ matrix.part }}
     if: github.event_name != 'pull_request'
-    needs: build
+    needs: [build, libraries]
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -375,6 +561,11 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: swift
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: 'library-{macos,ios}'
 
       - name: Build xcframework
         run: '"$ZIG" build swift --summary failures'
@@ -630,7 +821,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec vp test --run --merge-reports --coverage
 
-  # zig build verify split in parts per platform, which together run every step verify runs.
+  # zig build verify split in parts per platform, which together run every step verify runs but
+  # `kernel`, whose job is above.
   # `check` compiles everything, so its programs split in three with -Dcheck-shard. Run steps
   # print their output when they end, so -j8 overlaps the waits on child processes. macOS leaves
   # out `check`, whose platform code its other parts compile, the wasm modules, which are the same
@@ -638,6 +830,7 @@ jobs:
   # minutes there.
   verify:
     name: Zig · ${{ matrix.os == 'macos-15' && 'macOS' || 'Linux' }} ${{ matrix.part }}
+    needs: libraries
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -658,7 +851,7 @@ jobs:
           - { part: examples, steps: examples }
           - { part: sim, steps: sim }
           - part: wasm
-            steps: tidy trace wasm workspace-wasm tree-wasm hand-wasm hand-server-wasm mcp-wasm inbox-wasm remote-wasm voice-wasm swift
+            steps: tidy trace wasm workspace-counted swift
           - { part: replay, steps: replay recordings providers-check }
           - { part: scenarios, steps: scenarios }
     timeout-minutes: 20
@@ -677,6 +870,11 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: verify-${{ matrix.part }}
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: ${{ runner.os == 'macOS' && '{zembed,library}-macos' || '{zembed-linux,library-*,wasm-*}' }}
 
       - name: Run checks
         run: '"$ZIG" build ${{ matrix.steps }} -j8 -Dwasm-opt="$WASM_OPT" --summary failures'

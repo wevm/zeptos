@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Orb setup: installs what `zig build verify`, `zig build bench`, and the TypeScript package need,
-# the same pinned tools CI installs (tools/ci/install.sh), plus Java 21 for TLC.
+# the same pinned tools CI installs (tools/ci/install.sh and tools/toolchain.sh), plus Java 21 for TLC.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -13,12 +13,12 @@ if ! command -v java >/dev/null; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q openjdk-21-jre-headless
 fi
 
-step "pinned Zig, tla2tools.jar, wasm-opt, and Lean"
+step "pinned Zig, tla2tools.jar, wasm-opt, Lean, and LLVM"
 # install.sh checks every download by sha256. A rerun with the same pins finds the tools in place.
 if ! "$tools/env.sh" >/dev/null 2>&1 || ! grep -q "$(sha256sum "$repo/tools/ci/install.sh" | cut -d' ' -f1)" "$tools/env.sh"; then
   rm -rf "$tools"
   mkdir -p "$tools"
-  if lines=$("$repo/tools/ci/install.sh" "$tools" --lean); then
+  if lines=$("$repo/tools/ci/install.sh" "$tools" --llvm --lean --tla); then
     {
       echo "#!/bin/sh"
       echo "# install.sh $(sha256sum "$repo/tools/ci/install.sh" | cut -d' ' -f1)"
@@ -42,6 +42,10 @@ fi
 . "$tools/env.sh"
 sudo ln -sf "$ZIG" /usr/local/bin/zig
 sudo ln -sf "$WASM_OPT" /usr/local/bin/wasm-opt
+
+step "pinned Blood compiler"
+"$repo/tools/toolchain.sh"
+sudo ln -sf "$HOME/.blood/bin/blood" /usr/local/bin/blood
 
 step "environment for login shells"
 marker="# zeptos tools"

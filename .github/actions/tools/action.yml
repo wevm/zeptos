@@ -1,15 +1,24 @@
 name: Pinned tools
 description: >-
-  The pinned Zig, tla2tools.jar, wasm-opt, and optionally Lean from tools/ci/install.sh, libsqlite3
-  on Linux, and Zig's global cache, which holds compiler_rt, libc, and the build runner, but no project output.
+  The pinned Zig and wasm-opt from tools/ci/install.sh, and optionally tla2tools.jar, Lean, and the
+  Blood compiler with LLVM 22, on PATH and in the environment. It adds libsqlite3 on Linux and Zig's
+  global cache, which holds compiler_rt, libc, and the build runner, but no project output.
 
 inputs:
+  blood:
+    default: 'false'
+    description: >-
+      Whether to install the Blood compiler and LLVM 22. A job that takes its C libraries and wasm
+      modules from the `outputs` action needs neither.
   cache:
     description: The cache key's job part, since jobs build different libc and compiler_rt variants.
     required: true
   lean:
     default: 'false'
     description: Whether to install Lean 4 for the proofs step.
+  tla:
+    default: 'false'
+    description: Whether to install tla2tools.jar for the models.
 
 runs:
   using: composite
@@ -17,16 +26,24 @@ runs:
   steps:
     - name: Install tools
       env:
+        FLAGS: >-
+          ${{ inputs.blood == 'true' && '--llvm' || '' }}
+          ${{ inputs.lean == 'true' && '--lean' || '' }}
+          ${{ inputs.tla == 'true' && '--tla' || '' }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        tools/ci/install.sh "$RUNNER_TEMP/tools" ${{ inputs.lean == 'true' && '--lean' || '' }} >> "$GITHUB_ENV"
+        # shellcheck disable=SC2086
+        tools/ci/install.sh "$RUNNER_TEMP/tools" $FLAGS > "$RUNNER_TEMP/tools.env"
+        cat "$RUNNER_TEMP/tools.env" >> "$GITHUB_ENV"
+        # The scripts of tools/ that build with Blood call `zig` by its name.
+        dirname "$(sed -n 's/^ZIG=//p' "$RUNNER_TEMP/tools.env")" >> "$GITHUB_PATH"
         echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
       shell: bash
 
     # zeptos-store-session and examples/sqlite.zig link the system libsqlite3, which macOS ships.
     - name: Install libsqlite3
       if: runner.os == 'Linux'
-      run: dpkg -s libsqlite3-dev > /dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y libsqlite3-dev)
+      run: dpkg -s libsqlite3-dev > /dev/null 2>&1 || tools/ci/apt.sh libsqlite3-dev
       shell: bash
 
     # The global cache is about 80 MB and changes only with the compiler, so one key per pin and
@@ -36,3 +53,17 @@ runs:
       with:
         key: zig-global-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('tools/ci/install.sh') }}
         path: ${{ runner.temp }}/zig-global
+
+    - name: Cache Blood
+      if: inputs.blood == 'true'
+      uses: actions/cache@v4
+      with:
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/toolchain.sh') }}
+        path: ~/.blood
+
+    - name: Install Blood
+      if: inputs.blood == 'true'
+      run: |
+        tools/toolchain.sh
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      shell: bash

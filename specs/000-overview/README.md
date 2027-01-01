@@ -161,7 +161,7 @@ planted bugs ---- must fail ---------+-----> scenario, replay or simulation
 | Evidence | What it establishes | What it leaves open |
 | --- | --- | --- |
 | Model (`tla/`) | The laws hold in every state within the configured bounds | Larger bounds, and the code |
-| [Lab](../../tests/labs) | The Zig core agrees with the model on every edge of the graph | The engine's use of the core |
+| [Lab](../../tests/labs) | The core agrees with the model on every edge of the graph | The engine's use of the core |
 | Trace check | The events the engine sent were behaviors of the model | Traces no run produced |
 | [Simulation](../../src/sim) (`dst/` holds its planted bugs) | Real host code keeps the laws under seeded faults | Schedules outside the seeds |
 | [Scenarios](../../tests/scenarios) and [replay](../../tests/replay) | The bindings send the same bytes and report the same events | Behavior no fixture reaches |
