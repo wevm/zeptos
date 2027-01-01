@@ -326,14 +326,14 @@ const LISTED_MODELS: u32 = 32
 /// The `provider` field of `spawn_agent`, whose text is zeptos's own. The first provider is the one this
 /// session runs on. A list of one leaves the field out, since there is no other to name.
 fn provider_field(c: Command, list: u32) -> Field fails { Error } {
-    if c.doc.count(list) < 2 { return Field {} }
+    let offered = c.doc.count(list) >= 2
     let ids: Vec<Vec<u8>> = []
     let text: Vec<u8> = b"The provider that runs the child and bills its use. Defaults to "
     let next = c.doc.first(list)
     while next is .Some(at) {
         next = c.doc.next(list, at)
         let id = entry_text(c.doc, at, "id")?
-        if id.is_empty() { fail Error.InvalidCommand }
+        if offered && id.is_empty() { fail Error.InvalidCommand }
         if ids.is_empty() {
             text.push_bytes(id)
             text.push_bytes(". Another one needs a model of its own. Models by provider:")
@@ -354,6 +354,7 @@ fn provider_field(c: Command, list: u32) -> Field fails { Error } {
         }
         if models == 0 || models > LISTED_MODELS { text.push_bytes(": any model it serves") }
     }
+    if !offered { return Field {} }
     text.push('.')
     agent_field("provider", ids, text)
 }
