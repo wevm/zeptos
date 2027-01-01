@@ -116,19 +116,19 @@ fn Engine.read_events(mut e: Engine, mut stream: Stream, bytes: [u8]) {
         e.fail("an SSE event exceeded ${e.limits.most_event()} bytes")
         return
     }
+    // An event lies in the framer's buffer, so the framer stays out of the stream while its reducers read.
+    let framer = std.mem.replace(mut stream.framer, core.sse.Framer.new(e.limits.most_event()))
     while e.phase == .Streaming {
-        match try stream.framer.next() {
-            .Ok(.Some(event)) => {
-                let data = event.data.to_vec()
-                e.on_event(mut stream, data)
-            },
+        match try framer.next() {
+            .Ok(.Some(event)) => e.on_event(mut stream, event.data),
             .Ok(.None) => break,
             .Err(_) => {
                 e.fail("an SSE event names a type longer than ${core.sse.MAX_NAME} bytes")
-                return
+                break
             },
         }
     }
+    stream.framer = move framer
 }
 
 /// The data of one event. A reducer may return several outputs for it, as Chat Completions does for
