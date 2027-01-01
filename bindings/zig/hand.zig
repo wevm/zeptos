@@ -1,9 +1,10 @@
-//! Both sides of a hand behind the C library, with the names the host, the SDK, the CLI and the simulations
-//! use. `zs_*` decides for the hand (blood/capi/hand_server.c), and `zh_*` for the brain (blood/capi/hand.c and
-//! blood/capi/hand_native.c). The host owns each connection, its tasks and the workspace.
+//! Both sides of a hand behind the C library, with the names the host, the SDK, the CLI and the
+//! simulations use. `zs_*` decides for the hand (blood/capi/hand_server.c), and `zh_*` for the
+//! brain (blood/capi/hand.c and blood/capi/hand_native.c). The host owns each connection, its tasks
+//! and the workspace.
 //!
-//! What crosses as JSON is read and written with `core.json`, which passes bytes that are no UTF-8 on as they
-//! are, as the library does. A call that returns nothing ran out of memory.
+//! What crosses as JSON is read and written with `core.json`, which passes bytes that are no UTF-8
+//! on as they are, as the library does. A call that returns nothing ran out of memory.
 const std = @import("std");
 const json = @import("core").json;
 
@@ -173,7 +174,11 @@ pub const Server = struct {
     }
 
     /// What to do with one text frame from the brain.
-    pub fn receive(s: *Server, arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Action {
+    pub fn receive(
+        s: *Server,
+        arena: std.mem.Allocator,
+        text: []const u8,
+    ) error{OutOfMemory}!Action {
         return readAction(arena, zs_server_receive(s.handle, text.ptr, size(text)));
     }
 
@@ -197,7 +202,11 @@ pub const Server = struct {
     }
 
     /// `text` as it goes to the wire: a reply or update to a quoted request carries its charge.
-    pub fn stamp(s: *Server, arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    pub fn stamp(
+        s: *Server,
+        arena: std.mem.Allocator,
+        text: []const u8,
+    ) error{OutOfMemory}![]const u8 {
         return serverCopy(arena, zs_server_stamp(s.handle, text.ptr, size(text)));
     }
 
@@ -218,7 +227,8 @@ pub const Server = struct {
         );
     }
 
-    /// The connection ended, and the host carries out the operations, which stop what the cells ran.
+    /// The connection ended, and the host carries out the operations, which stop what the cells
+    /// ran.
     pub fn disconnected(s: *Server, arena: std.mem.Allocator) error{OutOfMemory}![]const cells.Op {
         return (try readAction(arena, zs_server_disconnected(s.handle))).cell;
     }
@@ -358,9 +368,10 @@ const Wire = struct {
 
         fn read(w: WireCell) CellOp {
             const op = if (w.op) |id| number(id) else null;
+            const Does = std.meta.Tag(@FieldType(CellOp, "does"));
             return .{
                 .run = number(w.run),
-                .does = switch (std.meta.stringToEnum(std.meta.Tag(@FieldType(CellOp, "does")), w.kind.value).?) {
+                .does = switch (std.meta.stringToEnum(Does, w.kind.value).?) {
                     .step => .{ .step = .{
                         .op = op.?,
                         .at = number(w.at),
@@ -411,8 +422,9 @@ fn readAction(arena: std.mem.Allocator, result: ?*ServerResult) error{OutOfMemor
 
 // The brain's side.
 
-/// The ledger of a brain's requests (`specs/011-hands`, H1 to H6 and H9). A request has a slot, and the host
-/// reports what happens to it and asks for the next move. The caller guards it with a lock.
+/// The ledger of a brain's requests (`specs/011-hands`, H1 to H6 and H9). A request has a slot, and
+/// the host reports what happens to it and asks for the next move. The caller guards it with a
+/// lock.
 pub const Ledger = struct {
     handle: *LedgerHandle,
     /// The number of the open connection, raised by each connect, or 0 while none stands.
@@ -444,7 +456,17 @@ pub const Ledger = struct {
         unknown,
     };
 
-    const Event = enum(u32) { act, clear, admit, connected, dropped, recorded, reply, stored, deadline };
+    const Event = enum(u32) {
+        act,
+        clear,
+        admit,
+        connected,
+        dropped,
+        recorded,
+        reply,
+        stored,
+        deadline,
+    };
 
     pub fn open(calls: u32) error{OutOfMemory}!Ledger {
         return .{ .handle = zh_ledger_open(calls) orelse return error.OutOfMemory };
@@ -487,8 +509,8 @@ pub const Ledger = struct {
         _ = l.step(.recorded, x, 0);
     }
 
-    /// The reply to request `x` arrived, and `received` is false when the hand never had the request. Returns
-    /// whether the brain waited for it.
+    /// The reply to request `x` arrived, and `received` is false when the hand never had the
+    /// request. Returns whether the brain waited for it.
     pub fn reply(l: *Ledger, x: u32, received: bool) bool {
         return l.step(.reply, x, @intFromBool(!received)) == .store;
     }
@@ -572,7 +594,8 @@ pub const Operation = union(enum) {
         id: u64,
         flags: struct { resumable: bool = false, fresh: bool = false },
     ) error{OutOfMemory}!Text {
-        const bits = @as(u32, @intFromBool(flags.resumable)) | @as(u32, @intFromBool(flags.fresh)) << 1;
+        const fresh: u32 = @intFromBool(flags.fresh);
+        const bits = fresh << 1 | @intFromBool(flags.resumable);
         return .of(switch (operation) {
             .call => |c| zh_call(
                 id,
@@ -633,8 +656,22 @@ pub const Operation = union(enum) {
                 s.max_checks,
                 s.memory_bytes,
             ),
-            .cell_read => |r| zh_cell_read(id, bits, r.session_id.ptr, size(r.session_id), r.run, r.op, r.at),
-            .cell_drop => |d| zh_cell_drop(id, d.session_id.ptr, size(d.session_id), d.run, d.op orelse 0),
+            .cell_read => |r| zh_cell_read(
+                id,
+                bits,
+                r.session_id.ptr,
+                size(r.session_id),
+                r.run,
+                r.op,
+                r.at,
+            ),
+            .cell_drop => |d| zh_cell_drop(
+                id,
+                d.session_id.ptr,
+                size(d.session_id),
+                d.run,
+                d.op orelse 0,
+            ),
             .cancel_turn => |s| zh_cancel_turn(id, bits, s.ptr, size(s)),
         });
     }
@@ -677,7 +714,12 @@ pub const Frame = union(enum) {
     callback: Callback,
     catalog: Catalog,
 
-    pub const Callback = struct { id: u64, name: []const u8, input: []const u8, call_id: []const u8 };
+    pub const Callback = struct {
+        id: u64,
+        name: []const u8,
+        input: []const u8,
+        call_id: []const u8,
+    };
 
     /// Reads one frame, in `arena`.
     pub fn read(arena: std.mem.Allocator, text: []const u8) error{ BadFrame, OutOfMemory }!Frame {
@@ -694,7 +736,11 @@ pub const Frame = union(enum) {
                 .received = zh_result_value(result) == 0,
             } },
             3 => {
-                const c = try parsed(struct { name: json.String, input: json.String, call_id: json.String }, arena, held);
+                const c = try parsed(struct {
+                    name: json.String,
+                    input: json.String,
+                    call_id: json.String,
+                }, arena, held);
                 return .{ .callback = .{
                     .id = id,
                     .name = c.name.value,
@@ -750,9 +796,9 @@ pub const Output = struct {
     }
 };
 
-/// RFC 6455 framing for the connection between a brain and a hand. The host pushes the bytes it reads, takes
-/// whole messages, and writes the frames. The socket holds the unread input and the fragments of a message
-/// within one bound.
+/// RFC 6455 framing for the connection between a brain and a hand. The host pushes the bytes it
+/// reads, takes whole messages, and writes the frames. The socket holds the unread input and the
+/// fragments of a message within one bound.
 pub const Socket = struct {
     handle: *SocketHandle,
     /// The last message, which the next call frees.
@@ -763,7 +809,8 @@ pub const Socket = struct {
     /// Which end this is. A server reads masked frames, and a client unmasked ones.
     pub const Role = enum(u32) { client = 0, server = 1 };
 
-    /// A message, and a frame that the host writes before it reads again. Both live until the next call.
+    /// A message, and a frame that the host writes before it reads again. Both live until the next
+    /// call.
     pub const Next = struct {
         /// Null when the socket needs more bytes.
         kind: ?Opcode,
@@ -772,7 +819,9 @@ pub const Socket = struct {
     };
 
     pub fn open(role: Role, limit: u32) error{OutOfMemory}!Socket {
-        return .{ .handle = zh_socket_open(@backingInt(role), limit) orelse return error.OutOfMemory };
+        const handle = zh_socket_open(@backingInt(role), limit) orelse
+            return error.OutOfMemory;
+        return .{ .handle = handle };
     }
 
     pub fn deinit(s: *Socket) void {
@@ -827,8 +876,8 @@ pub const Socket = struct {
     }
 };
 
-/// The `run_on_hand` tool: a command the model sends to another hand than the one that runs its turn, with the
-/// files of the turn's workspace (`specs/017-offload`).
+/// The `run_on_hand` tool: a command the model sends to another hand than the one that runs its
+/// turn, with the files of the turn's workspace (`specs/017-offload`).
 pub const offload = struct {
     pub const tool_name = "run_on_hand";
 
@@ -880,7 +929,8 @@ pub const offload = struct {
         }
     };
 
-    /// One call: `target`, then `start` once, then `next` with the reply of each step until one is done.
+    /// One call: `target`, then `start` once, then `next` with the reply of each step until one is
+    /// done.
     pub const Run = struct {
         handle: *OffloadHandle,
 
@@ -902,8 +952,8 @@ pub const offload = struct {
             return if (zh_result_error(result) != 0) .{ .err = text } else .{ .ok = text };
         }
 
-        /// The first step between the workspaces `here` and `there`, or the refusal when `there` is null,
-        /// since no hand has the name.
+        /// The first step between the workspaces `here` and `there`, or the refusal when `there` is
+        /// null, since no hand has the name.
         pub fn start(
             c: Run,
             arena: std.mem.Allocator,
@@ -928,7 +978,12 @@ pub const offload = struct {
             reply: []const u8,
             failed: bool,
         ) error{OutOfMemory}!Step {
-            return .of(arena, zh_offload_next(c.handle, @intFromBool(failed), reply.ptr, size(reply)));
+            return .of(arena, zh_offload_next(
+                c.handle,
+                @intFromBool(failed),
+                reply.ptr,
+                size(reply),
+            ));
         }
     };
 };
