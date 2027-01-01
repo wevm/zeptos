@@ -10,7 +10,7 @@ inputs:
     required: true
   outputs:
     description: >-
-      One output a line: `library TARGET` or `wasm MODULE` of tools/built.sh, or `zembed TARGET` of
+      One output a line: `library TARGET`, `swept TARGET`, or `wasm MODULE` of tools/built.sh, or `zembed TARGET` of
       tools/zembed.sh.
     required: true
 

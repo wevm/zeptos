@@ -1,7 +1,7 @@
 <h1 align="center">zeptos</h1>
 
 <p align="center">
-  Tiny, fast coding agents in Zig.
+  Tiny, fast coding agents in Blood.
 </p>
 
 <!-- The project score of the last Uphill run on main, which the verify workflow publishes to GitHub Pages. -->
@@ -1472,7 +1472,7 @@ const session = await client.session.create({ orchestration: 'direct' })
 
 ### Workspaces
 
-The `workspace()` plugin runs the harness's Read, Write, Edit, and Bash tools in a directory, through `zeptos-workspace.wasm`, the Zig code `zeptos` runs. A client from `zeptos` has one in the current directory by default, and `defaults: []` removes it. Read also returns PNG, JPEG, GIF and WebP images of up to 2,000 pixels a side, PDFs of up to 10 pages, and Jupyter notebooks with their outputs. Bash starts commands in the background, and the model reads a notice when one ends:
+The `workspace()` plugin runs the harness's Read, Write, Edit, and Bash tools in a directory, through `zeptos-workspace.wasm`, the code `zeptos` runs. A client from `zeptos` has one in the current directory by default, and `defaults: []` removes it. Read also returns PNG, JPEG, GIF and WebP images of up to 2,000 pixels a side, PDFs of up to 10 pages, and Jupyter notebooks with their outputs. Bash starts commands in the background, and the model reads a notice when one ends:
 
 ```ts
 // The model starts a command in the background, and each tool result and message prints.

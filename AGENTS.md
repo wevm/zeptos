@@ -33,7 +33,7 @@ zig build replay                  # recorded exchanges through the native engine
 zig build scenarios               # tests/scenarios through the Zig SDK, against the goldens the TypeScript suite also checks
 ZEPTOS_SCENARIO_UPDATE=1 zig build scenarios   # record tests/scenarios/golden from the Zig SDK, then review the diff
 zig build sweep -Dsweep=0/50      # crash each scenario at every 50th end of a store append, and compare the resumed session
-zig build coverage -Dkcov=kcov    # line coverage of src under kcov, in zig-out/coverage/summary.md
+zig build coverage -Dkcov=kcov    # line coverage of bindings/zig under kcov, in zig-out/coverage/summary.md
 ZEPTOS_REPLAY_UPDATE=1 zig build replay   # record tests/golden from the current zeptos, then review the diff
 zig build providers               # write each binding's provider index from bindings/zig/core/providers.zig
 zig build providers -Dmodels=LIST # import bindings/zig/core/providers.zig first, from tools/providers/list.ts

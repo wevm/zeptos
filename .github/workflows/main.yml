@@ -25,7 +25,10 @@ jobs:
           - { name: zembed-linux, outputs: zembed x86_64-unknown-linux-gnu }
           - { name: zembed-linux-musl, outputs: zembed x86_64-unknown-linux-musl }
           - { name: zembed-macos, outputs: zembed aarch64-apple-darwin }
-          - { name: library-linux, outputs: library x86_64-linux-gnu }
+          - name: library-linux
+            outputs: |
+              library x86_64-linux-gnu
+              swept x86_64-linux-gnu
           - { name: library-linux-musl, outputs: library x86_64-linux-musl }
           - { name: library-macos, outputs: library macos-arm64 }
           - name: wasm-1

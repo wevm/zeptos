@@ -267,13 +267,25 @@ fn seededVersion(ctx: ?*anyopaque, out: *std.Io.Writer) Fs.Failure!void {
 /// One engine's running cells, by the id the engine gives them, and the sandbox they run in.
 const State = struct {
     gpa: std.mem.Allocator,
-    /// The wall clock that starts a deterministic cell and moves it at each answer.
+    /// The clock that starts a deterministic cell, moves it at each answer, and that `Date` reads. A
+    /// second clock would run behind the start, and a loop that waits for a time would never end.
     io: std.Io,
     sandbox: *zembed.Runtime,
     cells: std.ArrayList(*Running) = .empty,
     /// The backend's state when the sandbox starts with files, else null for `empty`.
     seeded: ?*Seeded = null,
 };
+
+fn wallMs(ctx: ?*anyopaque) f64 {
+    const state: *const State = @ptrCast(@alignCast(ctx.?));
+    return @floatFromInt(std.Io.Clock.real.now(state.io).toMilliseconds());
+}
+
+fn monotonicMs(ctx: ?*anyopaque) f64 {
+    const state: *const State = @ptrCast(@alignCast(ctx.?));
+    const ns: f64 = @floatFromInt(std.Io.Clock.awake.now(state.io).nanoseconds);
+    return ns / std.time.ns_per_ms;
+}
 
 /// A running cell, the op that last drove it, and how many outputs its reports carried. The
 /// cell's result holds every output, so its end reports only those no pass did. The result's
@@ -368,6 +380,7 @@ fn open(
             zembed.sh(),
             zembed.python(),
         },
+        .clock = .{ .context = state, .wall = wallMs, .monotonic = monotonicMs },
         .limits = .{
             .fuel = if (checks == 0) max_fuel else (checks + 1) * 10_000,
             .memory_bytes = @intCast(@min(limits.memory_bytes, std.math.maxInt(u32))),

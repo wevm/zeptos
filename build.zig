@@ -936,7 +936,14 @@ pub fn build(b: *std.Build) void {
     b.step("record-mcp", "Record the reference MCP servers into tests/fixtures/mcp").dependOn(&record_mcp_run.step);
 
     // The SDK's tests drive its public module against zeptos-mock, as the TypeScript suites do.
-    const sdk_tests = suites.sdk;
+    // Their sweep fails each allocation of the kernel too, so they link a library that a test can make fail.
+    const swept_target = libraryTarget(target.result);
+    const swept: Modules = .init(b, target, optimize, families, scripted(b, b.fmt("library swept {s}", .{swept_target}), &.{ "tools/built.sh", "swept", swept_target }, "libzeptos-swept.a"));
+    const swept_sdk = swept.sdk(swept.sandbox(.web));
+    const swept_sqlite3 = b.createModule(.{ .root_source_file = b.path("bindings/zig/sdk/sqlite3.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zeptos", .module = swept_sdk }} });
+    swept_sqlite3.linkSystemLibrary("sqlite3", .{});
+    const swept_suites: Suites = .init(b, swept, .{ .sdk = swept_sdk, .sqlite3 = swept_sqlite3, .midnight = midnight, .mock = mock, .zeptos = zeptos, .counted = zeptos_counted, .claude_code = claude_code });
+    const sdk_tests = swept_suites.sdk;
     sdk_tests.filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain one of these texts, split at each |")) |f| sdkFilters(b, f) else &.{};
     const sdk_run = b.addRunArtifact(sdk_tests);
     test_step.dependOn(&sdk_run.step);
