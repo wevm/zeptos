@@ -76,7 +76,8 @@ fn trace(gpa: std.mem.Allocator, body: []const u8, first: usize, rest: usize) ![
                 return out.toOwnedSlice();
             },
             .malformed => {
-                try w.print("error {s} at {d}\n", .{ a, number });
+                // Blood shows an error as `Error.Name`.
+                try w.print("error {s} at {d}\n", .{ a[std.mem.lastIndexOfScalar(u8, a, '.').? + 1 ..], number });
                 return out.toOwnedSlice();
             },
             .finished => {

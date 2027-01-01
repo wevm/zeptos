@@ -58,6 +58,6 @@ fn chat_records(mut out: Vec<u8>, first: u64, rest: u64, body: [u8]) fails { cor
 @export("zeptos_blood_chat_records")
 pub fn probe_chat_records(reply: u64, first: u64, rest: u64, body: [u8]) -> u32 needs { Shim } {
     let out: Vec<u8> = []
-    chat_records(mut out, first, rest, body) catch { core.sse.EventTooLarge { .. } => { push_record(mut out, 0, 10, b"EventTooLarge", b"") } }
+    chat_records(mut out, first, rest, body) catch { core.sse.EventTooLarge { .. } => { push_record(mut out, 0, 10, b"Error.EventTooLarge", b"") } }
     Shim.give(reply, out)
 }
