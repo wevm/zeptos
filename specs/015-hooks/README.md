@@ -79,7 +79,7 @@ conversation with its user, which an agent does not have.
 
 Let $a_1, \dots, a_n$ be the answers in the host's order, and let the decisions be ordered
 $\text{proceed} < \text{allow} < \text{ask} < \text{deny}$. A block counts as deny. The
-[merge](../../src/core/hooks.zig) takes
+[merge](../../src/core/hooks/hooks.blood) takes
 
 - the strictest decision, with the reason of the first answer that made it
 - the first `updatedInput`, unless the decision is deny
@@ -280,12 +280,12 @@ also fails for those that the model can show.
 - A failed hook, or an answer for another event, changes nothing wherever it stands. That extends K7 to every answer beside it.
 - SessionStart blocks nothing, only PreToolUse allows or asks, and each event drops the fields it does not accept.
 
-The [differential lab](../../tests/labs/hooks_model_lab.zig) gives 92,970 cases to the Lean copy and to
+The [differential lab](../../tests/labs/hooks/model.blood) gives 92,970 cases to the Lean copy and to
 the core, each as the JSON a host sends. They hold every single answer at every event and 20,000
 seeded lists of up to six. Twelve planted faults in the copy each break a proof, and twelve in the
 core each fail the comparison.
 
-The [engine simulation](../../src/sim/engine.zig) draws the events, the permission mode and the answers
+The [engine simulation](../../bindings/zig/sim/engine.zig) draws the events, the permission mode and the answers
 for each seed. It crashes at every record, gives some answers twice or never, and checks K1 to K4
 and K11 against its own account of each call.
 
@@ -322,8 +322,9 @@ zig build sim -Dsim=engine
 
 ## References
 
-- [Merge](../../src/core/hooks.zig): `Event`, `Outcome`, `merge`
-- [Engine](../../src/engine.zig): `turnHook`, `askVerdict`, `verdictOf`, `finishCall`, `takeHeld`
+- [Merge](../../src/core/hooks/hooks.blood): `Event`, `Outcome`, `merge`
+- [Turn hooks](../../src/engine/hooks.blood): `turn_hook`
+- [Call verdicts](../../src/engine/calls.blood): `ask_verdict`, `verdict_of`, `finish_call`, `take_held`
 - [Turns](../001-turn/README.md) own the Stop cap, and [tool calls](../002-tools/README.md) own the order of a batch
 - [Model verdicts](tla/check.tsv) and planted bugs [in the engine](tla/mutations.json), [in the proof](lean/mutations.json) and [in the merge](lean/core.mutations.json)
 

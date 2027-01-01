@@ -1,0 +1,7 @@
+/// The Lean comparison of specs/015-hooks: the merge of hook answers, and its cases for the model. The lab that walks
+/// the engine along TLC's graphs is tests/labs/hooks_lab.zig.
+Package {
+    name: "hooks_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "lean" }]
+}

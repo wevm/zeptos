@@ -1,77 +1,77 @@
 {
-  "about": "Planted bugs in src/core/hooks.zig. The differential test against the Lean model must catch each (tests/labs/model_check.sh).",
-  "file": "src/core/hooks.zig",
+  "about": "Planted bugs in src/core/hooks. The differential test against the Lean model must catch each (tests/labs/hooks/model.blood).",
+  "file": "src/core/hooks/hooks.blood",
   "code": [
     {
       "id": "loosest_wins",
       "breaks": "decision_is_strictest",
-      "find": "if (@backingInt(n.decision) > @backingInt(outcome.decision)) {",
-      "replace": "if (@backingInt(n.decision) < @backingInt(outcome.decision)) {"
+      "find": "    if decision <= merged.decision { return }",
+      "replace": "    if decision >= merged.decision { return }"
     },
     {
       "id": "last_reason",
       "breaks": "first_reason",
-      "find": "if (@backingInt(n.decision) > @backingInt(outcome.decision)) {",
-      "replace": "if (@backingInt(n.decision) >= @backingInt(outcome.decision)) {"
+      "find": "    if decision <= merged.decision { return }",
+      "replace": "    if decision < merged.decision { return }"
     },
     {
       "id": "last_input",
       "breaks": "first_input",
-      "find": "        outcome.updated_input = input;\n        break;\n",
-      "replace": "        outcome.updated_input = input;\n"
+      "find": "can.input && merged.updated_input.is_none() && ",
+      "replace": "can.input && "
     },
     {
       "id": "last_output",
       "breaks": "first_output",
-      "find": "        outcome.updated_output = output;\n        break;\n",
-      "replace": "        outcome.updated_output = output;\n"
+      "find": "can.output && merged.updated_output.is_none() && ",
+      "replace": "can.output && "
     },
     {
       "id": "failed_hook_ends_merge",
       "breaks": "failed_is_silent",
-      "find": "error.Invalid => continue,",
-      "replace": "error.Invalid => break,"
+      "find": "        let _ = try add(mut merged, event, d, at)\n",
+      "replace": "        let added = try add(mut merged, event, d, at)\n        if added is .Err(_) { break }\n"
     },
     {
       "id": "other_event_counts",
       "breaks": "other_event_is_silent",
-      "find": "    )) return error.Invalid;\n",
-      "replace": "    )) return normal;\n"
+      "find": "n != event.name() { fail core.json.Malformed {} }",
+      "replace": "n != event.name() {\n        merged.decide(decision, reason)\n        return\n    }"
     },
     {
       "id": "session_blocks",
       "breaks": "session_never_blocks",
-      "find": ".session_start => .{ .context = true },",
-      "replace": ".session_start => .{ .deny = true, .context = true },"
+      "find": ".SessionStart => Accepts { context: true }",
+      "replace": ".SessionStart => Accepts { deny: true, context: true }"
     },
     {
       "id": "post_permits",
       "breaks": "only_pre_permits",
-      "find": ".post_tool_use => .{ .deny = true, .output",
-      "replace": ".post_tool_use => .{ .deny = true, .allow = true, .output"
+      "find": ".PostToolUse => Accepts { deny: true, output",
+      "replace": ".PostToolUse => Accepts { deny: true, allow: true, output"
     },
     {
       "id": "stop_informs",
       "breaks": "fields_follow_event",
-      "find": ".stop => .{ .deny = true },",
-      "replace": ".stop => .{ .deny = true, .context = true },"
+      "find": ".Stop => Accepts { deny: true }",
+      "replace": ".Stop => Accepts { deny: true, context: true }"
     },
     {
       "id": "empty_context",
       "breaks": "no_empty_context",
-      "find": "if (c.value.len > 0) normal.context",
-      "replace": "if (c.value.len < 1000) normal.context"
+      "find": "if can.context && !context.is_empty()",
+      "replace": "if can.context && d.string(s, \"additionalContext\")?.is_some()"
     },
     {
       "id": "array_input",
       "breaks": "deny_has_no_input",
-      "find": "        specific.updatedInput.bytes[0] == '{')",
-      "replace": "        specific.updatedInput.bytes[0] != 0)"
+      "find": " && input is .Some(i) && d.kind(i) == .Object {",
+      "replace": " && input is .Some(i) {"
     },
     {
       "id": "permission_reason_lost",
       "breaks": "first_reason",
-      "find": "        if (specific.permissionDecisionReason) |r| normal.reason = r.value;\n",
+      "find": "        reason = why ?? reason\n",
       "replace": ""
     }
   ]

@@ -56,6 +56,7 @@ fn cases(name: str) -> Option<lean.Lines> {
     match name {
         "delegate" => .Some(delegate_lab.cases()),
         "follow" => .Some(follow_lab.cases()),
+        "hooks" => .Some(hooks_lab.cases()),
         "inbox" => .Some(inbox_lab.cases()),
         "inbox_log" => .Some(inbox_lab.row_cases()),
         "journal" => .Some(journal_lab.cases()),

@@ -19,7 +19,6 @@ pub const remote = @import("remote.zig");
 pub const codemode = @import("codemode.zig");
 pub const declaration = @import("declaration.zig");
 pub const cells = @import("cells.zig");
-pub const hooks = @import("hooks.zig");
 pub const attachments = @import("attachments.zig");
 pub const protocol = struct {
     pub const anthropic_messages = @import("protocol/anthropic_messages.zig");
@@ -56,7 +55,6 @@ test {
     _ = codemode;
     _ = declaration;
     _ = cells;
-    _ = hooks;
     _ = protocol.anthropic_messages;
     _ = protocol.openai_responses;
     _ = protocol.openai_chat;
