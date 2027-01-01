@@ -2105,7 +2105,7 @@ The parts without a state machine have checks of their own:
 
 ## Development
 
-The kernel in `src` is [Blood](https://github.com/wevm/blood), and the Zig host, SDK, and command line in `bindings/zig` link its C library. A build requires the pinned Blood compiler, which `tools/toolchain.sh` installs, Clang and LLVM 22, Zig 0.17.1 exactly, and Binaryen's `wasm-opt`. The spec steps also take Java 11 or later with `tla2tools.jar`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and `wasm-opt`:
+The kernel in `src` is [Blood](https://github.com/wevm/blood), and the Zig host, SDK, and command line in `bindings/zig` link its C library. A build requires the pinned Blood compiler, which `tools/toolchain.sh` installs, Clang and LLVM 22, Zig 0.17.1 exactly, and Binaryen's `wasm-opt`. The spec steps also take Java 11 or later with `tla2tools.jar`. `tools/ci/install.sh <dir> --llvm --tla` installs LLVM and the pinned Zig, jar, and `wasm-opt`:
 
 ```sh
 # Build, test, and run the checks

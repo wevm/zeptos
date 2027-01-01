@@ -29,6 +29,11 @@ export function* calls(random: Random.Random): Iterable<Module.Call, void, Modul
       return encoder.encode(text)
     }
   }
+  // A host writes a request's id in digits. Zig reads a sign and `_` between digits too, which the port refuses.
+  const id = (text: string) => {
+    const damaged = bytes(text)
+    return /^(-[0_]+|\+[\d_]+|\d+_[\d_]*)$/.test(new TextDecoder().decode(damaged)) ? encoder.encode('0') : damaged
+  }
   const word = () => random.pick(['a', 'b', 'city', 'X-Id', 'x-id', 'q r', 'é', '', 'type'])
   const members = (entries: readonly (readonly [string, string])[]) =>
     `{${entries.map(([name, value]) => `${random.quote(name)}:${value}`).join(',')}}`
@@ -85,7 +90,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call, void, Modul
           BigInt(notice === random.chance(20) ? random.below(2 ** 31) * random.below(4) : -1),
           bytes(notice ? random.pick(notices) : random.pick(methods)),
           random.below(6),
-          bytes(random.chance(2) ? `${random.pick(['', '0', '-'])}${random.below(2 ** 32)}` : random.text()),
+          id(random.chance(2) ? `${random.pick(['', '0', '-'])}${random.below(2 ** 32)}` : random.text()),
           value(input(1)),
         ],
       }

@@ -2,16 +2,16 @@ name: Site
 on:
   push:
     branches: [main]
-    # The site reads the README, the examples, and the wasm engine that the Zig sources build.
+    # The site reads the README, the examples, and the wasm engine that the kernel's sources build.
     paths:
       - .github/workflows/site.yml
       - README.md
       - bindings/ts/pnpm-lock.yaml
       - bindings/ts/src/**
-      - build.zig
       - examples/**
       - site/**
       - src/**
+      - tools/wasm/**
   workflow_dispatch:
 
 # Deploys run one at a time, and a newer push waits for the one before it.
@@ -20,11 +20,48 @@ concurrency:
   group: site
 
 jobs:
-  # Builds zeptos.wasm and the site, then deploys the Worker to zeptos.sh. Needs the repository
+  # The wasm modules, from the cache that verify.yml shares or from the Blood compiler.
+  modules:
+    name: Modules · ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: wasm-1
+            outputs: |
+              wasm engine
+              wasm hand
+              wasm inbox
+              wasm mcp
+              wasm remote
+          - name: wasm-2
+            outputs: |
+              wasm workspace
+              wasm workspace-counted
+          - name: wasm-3
+            outputs: |
+              wasm claude_code
+              wasm hand_server
+              wasm tree
+              wasm voice
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Build outputs
+        uses: ./.github/actions/build
+        with:
+          name: ${{ matrix.name }}
+          outputs: ${{ matrix.outputs }}
+
+  # Builds the site on those modules, then deploys the Worker to zeptos.sh. Needs the repository
   # secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. The model proxy reads the Worker
   # secret ANTHROPIC_API_KEY, set once with `wrangler secret put ANTHROPIC_API_KEY` in site/.
   deploy:
     name: Deploy
+    needs: modules
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -32,10 +69,10 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
 
-      - name: Install tools
-        uses: ./.github/actions/tools
+      - name: Restore modules
+        uses: ./.github/actions/outputs
         with:
-          cache: site
+          names: wasm-*
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
@@ -47,7 +84,7 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Build wasm
+      - name: Copy wasm modules
         run: node bindings/ts/scripts/wasm.ts
 
       # Vite resolves zeptos/lite from the binding's source, outside the site workspace.
