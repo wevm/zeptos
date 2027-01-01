@@ -26,6 +26,9 @@ pub fn decimal(n: u64) -> Vec<u8> {
     out
 }
 
+/// The lower case hexadecimal digit of `v`, which is below 16.
+pub fn hex(v: u8) -> u8 { if v < 10 { '0' + v } else { 'a' + v - 10 } }
+
 /// Whether `b` is an ASCII letter or digit.
 pub fn is_alphanumeric(b: u8) -> bool { (b >= '0' && b <= '9') || (b | 0x20 >= 'a' && b | 0x20 <= 'z') }
 

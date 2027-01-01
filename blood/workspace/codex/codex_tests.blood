@@ -1,0 +1,43 @@
+// The calls of the codex harness on files in memory.
+namespace workspace.codex
+
+fn reply(root: [u8], name: str, input: str) -> Vec<u8> needs { workspace.fs.Files } {
+    match prepare(root, name, input) {
+        .Reply(r) => core.text.concat([if r.is_error { "!" } else { "" }, r.text]),
+        .Run(c) => core.text.concat([c.script, "|", c.workdir, "|", c.summary, "|", core.text.decimal(c.max_output_tokens)]),
+    }
+}
+
+const PATCH: str = "apply_patch <<'EOF'\\n*** Begin Patch\\n*** Add File: n\\n+x\\n*** End Patch\\nEOF"
+const ADDED: str = "Success. Updated the following files:\nA n\n"
+
+test "a call is a patch, a command or unsupported" {
+    let disk = std.sync.Shared.new_mutex(workspace.fs.Disk.new())
+    provide { workspace.fs.Files = workspace.fs.Memory(disk) } {
+        for c in [
+            ("view_image", "{}", "!unsupported call: view_image")
+            ("apply_patch", "{\"patch\":\"x\"}", "!nested freeform tool apply_patch requires a string argument or { input }")
+            ("apply_patch", "{\"input\":\"x\",\"input\":\"*** Begin Patch\\n*** End Patch\"}", "!apply_patch verification failed: No files were modified.")
+            ("exec_command", "{\"cmd\":1}", "!exec_command arguments must be an object with a string cmd")
+            ("exec_command", "{\"cmd\":1,\"cmd\":\"ls\"}", "!exec_command arguments must be an object with a string cmd")
+            ("exec_command", "{\"cmd\":\"ls\",\"max_output_tokens\":2e2}", "!exec_command arguments must be an object with a string cmd")
+            ("exec_command", "{\"cmd\":\"ls\",\"max_output_tokens\":200.0,\"workdir\":\"a/../b\",\"x\":[]}", "exec 2>&1\nls|/w/b||200")
+            ("exec_command", "{\"cmd\":\"ls\",\"max_output_tokens\":null,\"workdir\":null}", "exec 2>&1\nls|/w||10000")
+            ("exec_command", "{\"cmd\":\"$PATCH\"}", "Wall time: 0.0000 seconds\nOutput:\nExit code: 0\nWall time: 0 seconds\nOutput:\n$ADDED")
+            ("exec_command", "{\"cmd\":\"cd d && $PATCH\\necho hi\"}", "exec 2>&1\necho hi|/w/d|$ADDED|10000")
+        ] { assert std.bytes.eq(reply(b"/w", c.0, c.1), c.2) }
+    }
+    assert workspace.fs.text(disk, "/w/d/n") == b"x\n"
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "a long output keeps its two ends, within characters" {
+    let c = Command { script: [], workdir: [], summary: b"S", max_output_tokens: 2 }
+    let ran = Ran { output: b"ab\xc3\xa9c\nlong\xc3\xa9z", code: 1, elapsed_ns: 1_234_560_000, chunk: [0, 10, 255], model: b"", budget: std.u64.MAX }
+    let head = "Chunk ID: 000aff\nWall time: 1.2346 seconds\nProcess exited with code 1\nOriginal token count: 4\nOutput:\nSWarning: truncated output (original token count: 4)\nTotal output lines: 2\n\nab\u{e9}\u{2026}"
+    assert std.bytes.eq(finish(c, ran).text, "${head}2 tokens truncated\u{2026}g\u{e9}z")
+    // A model that the harness does not know counts the characters that were cut.
+    let custom = Ran { model: b"other", budget: 2, ..ran }
+    assert std.bytes.eq(finish(c, custom).text, "${head}5 chars truncated\u{2026}g\u{e9}z")
+    assert budget("other") == 2_500 && budget("") == std.u64.MAX && budget("kimi") == std.u64.MAX
+}
