@@ -1,0 +1,19 @@
+// The writers of a prompt as an Interactions step.
+namespace core.protocol.interactions
+
+/// The start of every `user_input` step, which the harness finds kept prompts by.
+pub const USER_HEAD: str = "{\"type\":\"user_input\",\"content\":["
+
+/// Appends a prompt's text and the end of its step. Before it come `USER_HEAD` and the files as
+/// `core.attachments` writes them, each with its comma.
+pub fn push_user_tail(mut out: Vec<u8>, text: [u8]) {
+    out.push_bytes("{\"type\":\"text\",\"text\":")
+    core.json.push_string(mut out, text)
+    out.push_bytes("}]}")
+}
+
+/// Appends a prompt without files.
+pub fn push_user_input(mut out: Vec<u8>, text: [u8]) {
+    out.push_bytes(USER_HEAD)
+    push_user_tail(mut out, text)
+}

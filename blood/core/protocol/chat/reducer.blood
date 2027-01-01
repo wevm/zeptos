@@ -1,0 +1,397 @@
+// The OpenAI Chat Completions protocol: the reducer of its stream, and the writers of its request. Ports
+// src/core/protocol/openai_chat.zig at 1ae7751b.
+//
+// The outputs are those of `messages`, so one reply reads both protocols. Text and reasoning leave as
+// deltas. Calls cannot: a chunk may carry fragments of several calls, and a name may arrive in pieces. So
+// the reducer keeps each call, and emits all of them in the order of their indexes at `[DONE]`.
+//
+// - `[DONE]` before a finish reason is incomplete, and after one it ends the reply.
+// - A chunk nested past 64 levels is refused before it is read. Text that is not JSON is
+//   `MalformedChunk`, and JSON of another shape `InvalidChunk`.
+// - `choices` holds one choice at most, with index 0. After the finish reason a chunk may add usage and
+//   repeat the reason, and nothing else.
+// - `stop` with calls finishes as `tool_calls`, and `tool_calls` without one is refused.
+// - A fragment without `index` belongs to the call of its id, a new id opens a call, and one without
+//   either continues the last call. An empty id or type counts as absent.
+// - Equal `reasoning` and `reasoning_content` in one chunk are one text.
+// - `content_filter` and a refusal end the reply as filtered, without its calls.
+//
+// A chunk has no size limit here, and a reply's fragments no count limit, where Zig fails with
+// `ScratchTooSmall` past a buffer that its engine grows with the event.
+namespace core.protocol.chat
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    MalformedChunk
+    InvalidChunk
+    JsonTooDeep
+    ConflictingIdentity
+    IdentityTooLarge
+    InvalidFinishReason
+    InconsistentFinishReason
+    IncompleteStream
+    TooManyTools
+    ArgumentsTooLarge
+    InvalidToolCallId
+    InvalidToolName
+    StreamClosed
+}
+
+const MAX_ID: u64 = 256
+const MAX_NAME: u64 = 128
+const MAX_DEPTH: u64 = 64
+
+@derive(Copy, Eq)
+enum Phase { Receiving, Finished, Closed }
+
+/// Bytes that the provider wants back with a call or with the message, as JSON.
+struct Extras {
+    extra_content: Vec<u8> = []
+    thought_signature: Vec<u8> = []
+}
+
+struct Call {
+    id: Vec<u8> = []
+    name: Vec<u8> = []
+    arguments: Vec<u8> = []
+    /// Where each fragment of `arguments` ends.
+    ends: Vec<u32> = []
+    extras: Extras = Extras {}
+}
+
+pub struct Reducer {
+    /// What the last chunk produced.
+    pub outputs: Vec<core.protocol.Output> = []
+    pub texts: Vec<u8> = []
+    chunk: Chunk = Chunk {}
+    phase: Phase = .Receiving
+    finish: core.protocol.StopReason = .Stop
+    refusal: bool = false
+    /// The calls of the reply are the first `count`. The ones after keep their room for a later reply.
+    calls: Vec<Call> = []
+    count: u64 = 0
+    max_calls: u64
+    max_bytes: u64
+    room: Room
+    usage: core.protocol.Usage = core.protocol.Usage {}
+    /// The field of the first reasoning text.
+    reasoning: ReasoningField = .None
+    details: Details = Details {}
+    extras: Extras = Extras {}
+}
+
+/// A reducer of replies with at most `max_calls` calls, whose ids, names, arguments and echo take at most
+/// `max_bytes`.
+pub fn Reducer.new(max_calls: u64, max_bytes: u64) -> Reducer {
+    assert max_calls < std.u16.MAX.to_u64()
+    Reducer { max_calls, max_bytes, room: Room { left: max_bytes } }
+}
+
+/// Starts the next reply, and keeps the buffers.
+pub fn Reducer.reset(mut r: Reducer) {
+    r.outputs.clear()
+    r.texts.clear()
+    for i in 0..r.count { r.calls[i].clear() }
+    r.phase = .Receiving
+    r.finish = .Stop
+    r.refusal = false
+    r.count = 0
+    r.room = Room { left: r.max_bytes }
+    r.usage = core.protocol.Usage {}
+    r.reasoning = .None
+    r.details.clear()
+    r.extras.clear()
+}
+
+fn Call.clear(mut c: Call) {
+    c.id.clear()
+    c.name.clear()
+    c.arguments.clear()
+    c.ends.clear()
+    c.extras.clear()
+}
+
+fn Extras.clear(mut e: Extras) {
+    e.extra_content.clear()
+    e.thought_signature.clear()
+}
+
+/// Whether the reply has its finish reason, so the end of the stream stands for `[DONE]`.
+pub fn Reducer.is_finished(r: Reducer) -> bool { r.phase == .Finished }
+
+/// Reduces the data of one event. An error closes the stream.
+pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    if r.phase == .Closed { fail .StreamClosed }
+    let phase = r.phase
+    // An error leaves the stream closed, and a chunk that reduces opens it again.
+    r.phase = .Closed
+    r.outputs.clear()
+    r.texts.clear()
+    if data == b"[DONE]" {
+        if phase != .Finished { fail .IncompleteStream }
+        return r.complete()?
+    }
+    if nests_too_deep(data) { fail .JsonTooDeep }
+    r.chunk.read(mut r.texts, data) catch {
+        core.json.Malformed { .. } => { fail .MalformedChunk },
+        core.json.Unexpected { .. } => { fail .InvalidChunk },
+    }
+    if r.chunk.error is .Some(error) {
+        r.outputs.push(.Failed { raw: error[0] ?? core.text.Range {}, message: error[1] ?? core.text.Range {} })
+        return
+    }
+    let .Some(choices) = r.chunk.choices else { fail .InvalidChunk }
+    if choices > 1 { fail .InvalidChunk }
+    add_usage(mut r.usage, mut r.texts, data, r.chunk.usage)
+    r.phase = if choices == 0 { phase } else { r.accept_choice(phase, data)? }
+}
+
+/// Takes the chunk's choice, and returns the phase after it.
+fn Reducer.accept_choice(mut r: Reducer, phase: Phase, data: [u8]) -> Phase fails { Error } {
+    if r.chunk.index != 0 { fail .InvalidChunk }
+    let finish: Option<core.protocol.StopReason> = .None
+    if !r.chunk.finish.is_empty() {
+        finish = finish_of(r.chunk.finish.of(r.texts))
+        if finish.is_none() { fail .InvalidFinishReason }
+    }
+    if phase == .Finished {
+        if finish is .Some(reason) && reason != r.finish { fail .InconsistentFinishReason }
+        if !r.chunk.adds_nothing(data) { fail .InconsistentFinishReason }
+        return .Finished
+    }
+    let role = r.chunk.delta.role
+    if !role.is_empty() && !role.of(r.texts).eq("assistant") || r.chunk.delta.refused { fail .InvalidChunk }
+    r.accept_text(data)?
+    if !r.chunk.delta.refusal.is_empty() { r.refusal = true }
+    for part in r.chunk.details { r.details.accept(mut r.room, part, r.texts)? }
+    r.extras.keep(mut r.room, r.chunk.delta.extra.of(data), r.chunk.delta.signature.of(data))?
+    if r.chunk.fragments.len() > r.max_calls { fail .TooManyTools }
+    for n in 0..r.chunk.fragments.len() { r.accept_fragment(n, data)? }
+    let .Some(reason) = finish else { return .Receiving }
+    r.finish = reason
+    .Finished
+}
+
+/// The outputs of a delta: its reasoning, then the text or the parts of its `content`.
+fn Reducer.accept_text(mut r: Reducer, data: [u8]) fails { Error } {
+    let first = r.chunk.delta.reasoning
+    let second = r.chunk.delta.reasoning_content
+    if !first.is_empty() { r.think(.Reasoning, first) }
+    if !second.is_empty() && (first.is_empty() || first.of(r.texts) != second.of(r.texts)) { r.think(.ReasoningContent, second) }
+    if !r.chunk.delta.content.is_empty() { r.outputs.push(.Text(r.chunk.delta.content)) }
+    for i in 0..r.chunk.parts.len() {
+        let part = r.chunk.parts[i]
+        if present(part.thinking.of(data)) {
+            r.accept_thinking(data, part.thinking)?
+        } else if !part.texts[TEXT].is_empty() {
+            r.outputs.push(.Text(part.texts[TEXT]))
+        }
+    }
+}
+
+/// Takes the thinking of a `content` part, which is a text or a list of text parts.
+fn Reducer.accept_thinking(mut r: Reducer, data: [u8], raw: core.text.Range) fails { Error } {
+    let reader = core.json.Reader.at(data, raw.start.to_u64())
+    if data[raw.start.to_u64()] == '"' {
+        let read: Option<core.text.Range> = try reader.text(mut r.texts)
+        let .Some(text) = read else { fail .InvalidChunk }
+        r.think(.Content, text)
+        return
+    }
+    r.chunk.pieces.clear()
+    let read: Option<()> = try read_parts(mut r.texts, mut reader, mut r.chunk.pieces)
+    if read.is_none() { fail .InvalidChunk }
+    for i in 0..r.chunk.pieces.len() {
+        let text = r.chunk.pieces[i].texts[TEXT]
+        if !text.is_empty() { r.think(.Content, text) }
+    }
+}
+
+fn Reducer.think(mut r: Reducer, field: ReasoningField, text: core.text.Range) {
+    if r.reasoning == .None { r.reasoning = field }
+    r.outputs.push(.Thinking(text))
+}
+
+/// Keeps the JSON of both members. The last one sent stands.
+fn Extras.keep(mut e: Extras, mut room: Room, extra: [u8], signature: [u8]) fails { Error } {
+    if present(extra) {
+        room.take(extra.len())?
+        e.extra_content.clear()
+        e.extra_content.push_bytes(extra)
+    }
+    if present(signature) {
+        room.take(signature.len())?
+        e.thought_signature.clear()
+        e.thought_signature.push_bytes(signature)
+    }
+}
+
+fn Reducer.accept_fragment(mut r: Reducer, n: u64, data: [u8]) fails { Error } {
+    let f = r.chunk.fragments[n]
+    let slot = f.index ?? r.slot_of(f.id.of(r.texts))
+    if slot >= r.max_calls { fail .TooManyTools }
+    for prior in r.chunk.fragments[..n] { if prior.index is .Some(index) && index == slot { fail .ConflictingIdentity } }
+    // A call below the highest index that never arrives has no id, which `complete` refuses.
+    r.count = std.num.max(r.count, slot + 1)
+    while r.calls.len() < r.count { r.calls.push(Call {}) }
+    let kind = f.kind.of(r.texts)
+    if !kind.is_empty() && !kind.eq("function") { fail .InvalidChunk }
+    let id = f.id.of(r.texts)
+    if id.len() > MAX_ID { fail .IdentityTooLarge }
+    if !id.is_empty() && r.calls[slot].id[..] != id {
+        if !r.calls[slot].id.is_empty() || r.call_named(id).is_some() { fail .ConflictingIdentity }
+        r.room.take(id.len())?
+        r.calls[slot].id.push_bytes(id)
+    }
+    r.calls[slot].extras.keep(mut r.room, f.extra.of(data), f.signature.of(data))?
+    let name = f.name.of(r.texts)
+    if !name.is_empty() {
+        if name.len() > MAX_NAME - r.calls[slot].name.len() { fail .IdentityTooLarge }
+        r.room.take(name.len())?
+        r.calls[slot].name.push_bytes(name)
+    }
+    let arguments = f.arguments.of(r.texts)
+    if !arguments.is_empty() {
+        r.room.take(arguments.len())?
+        r.calls[slot].arguments.push_bytes(arguments)
+        r.calls[slot].ends.push(r.calls[slot].arguments.len().to_u32())
+    }
+}
+
+fn Reducer.call_named(r: Reducer, id: [u8]) -> Option<u64> {
+    for i in 0..r.count { if r.calls[i].id[..] == id { return .Some(i) } }
+    .None
+}
+
+/// The call of a fragment without an index.
+fn Reducer.slot_of(r: Reducer, id: [u8]) -> u64 {
+    if id.is_empty() { return if r.count == 0 { 0 } else { r.count - 1 } }
+    r.call_named(id) ?? r.count
+}
+
+/// The outputs of `[DONE]`: every call, then the end.
+fn Reducer.complete(mut r: Reducer) fails { Error } {
+    if r.finish == .ContentFilter || r.refusal {
+        let raw: str = if r.finish == .ContentFilter { "content_filter" } else { "refusal" }
+        r.outputs.push(.Finished { reason: .ContentFilter, raw: core.text.put(mut r.texts, raw), usage: r.usage })
+        return
+    }
+    // Many servers finish a reply that made calls with `stop`. The calls are whole either way, so they
+    // run. A reply that names calls and holds none is broken.
+    if r.finish == .Stop && r.count > 0 { r.finish = .ToolCalls }
+    if r.finish == .ToolCalls && r.count == 0 { fail .InconsistentFinishReason }
+    for i in 0..r.count {
+        let call = r.calls[i]
+        if call.id.is_empty() { fail .InvalidToolCallId }
+        if !is_name(call.name) { fail .InvalidToolName }
+        if nests_too_deep(call.arguments) { fail .JsonTooDeep }
+        let id = core.text.put(mut r.texts, call.id)
+        let name = core.text.put(mut r.texts, call.name)
+        r.outputs.push(.ToolStart { id, name })
+        let start = core.text.put(mut r.texts, call.arguments).start
+        let from: u32 = 0
+        for end in call.ends {
+            r.outputs.push(.ToolInput(core.text.Range { start: start + from, end: start + end }))
+            from = end
+        }
+        r.outputs.push(.BlockStop)
+    }
+    let raw: str = match r.finish {
+        .ToolCalls => "tool_calls",
+        .Length => "length",
+        _ => "stop",
+    }
+    r.outputs.push(.Finished { reason: r.finish, raw: core.text.put(mut r.texts, raw), usage: r.usage })
+}
+
+fn is_name(name: [u8]) -> bool {
+    for b in name { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || core.json.is_digit(b) || b == '_' || b == '-' || b == '.') { return false } }
+    !name.is_empty()
+}
+
+/// The finish reasons of the protocol, and the ones that Mistral and Z.ai document beside them.
+fn finish_of(reason: [u8]) -> Option<core.protocol.StopReason> {
+    if reason.eq("stop") { return .Some(.Stop) }
+    if reason.eq("tool_calls") { return .Some(.ToolCalls) }
+    if reason.eq("length") || reason.eq("model_length") { return .Some(.Length) }
+    if reason.eq("content_filter") || reason.eq("sensitive") { .Some(.ContentFilter) } else { .None }
+}
+
+/// Whether the reply came with anything that its provider wants back beside text and calls.
+pub fn Reducer.has_echo(r: Reducer) -> bool {
+    if r.reasoning != .None || r.details.opened || !r.extras.is_empty() { return true }
+    for i in 0..r.count { if !r.calls[i].extras.is_empty() { return true } }
+    false
+}
+
+/// Appends the reply's echo, which `read_echo` reads. The reasoning text stays with the reply.
+/// `reasoning_details` hold that text too, so a reply with details names no field for it.
+pub fn Reducer.push_echo(r: Reducer, mut out: Vec<u8>, tag: [u8]) {
+    assert r.has_echo()
+    assert tag.len() == TAG_BYTES
+    out.push(ECHO_MARK)
+    out.push_bytes(tag)
+    let field: ReasoningField = if r.details.opened && r.reasoning != .Content { .None } else { r.reasoning }
+    out.push(field.mark())
+    if r.details.opened { r.details.push(mut out) }
+    r.extras.push(mut out)
+    for i in 0..r.count { r.calls[i].extras.push(mut out) }
+}
+
+fn Extras.is_empty(e: Extras) -> bool { e.extra_content.is_empty() && e.thought_signature.is_empty() }
+
+/// Appends one group of the echo.
+fn Extras.push(e: Extras, mut out: Vec<u8>) {
+    if !e.extra_content.is_empty() {
+        out.push_bytes(",\"extra_content\":")
+        out.push_bytes(e.extra_content)
+    }
+    if !e.thought_signature.is_empty() {
+        out.push_bytes(",\"thought_signature\":")
+        out.push_bytes(e.thought_signature)
+    }
+    out.push(ECHO_END)
+}
+
+/// Whether JSON nests past `MAX_DEPTH`. Brackets inside strings do not count, and a stray closer is
+/// ignored. Few texts hold that many brackets at all, so they are counted first.
+fn nests_too_deep(s: [u8]) -> bool {
+    if count_openers(s) <= MAX_DEPTH { return false }
+    let depth: u64 = 0
+    let quoted = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        i += 1
+        if quoted {
+            if b == '\\' { i += 1 } else if b == '"' { quoted = false }
+        } else if b == '"' {
+            quoted = true
+        } else if b == '{' || b == '[' {
+            if depth == MAX_DEPTH { return true }
+            depth += 1
+        } else if (b == '}' || b == ']') && depth > 0 {
+            depth -= 1
+        }
+    }
+    false
+}
+
+/// The brackets that open in `s`, in strings too, counted up to some past `MAX_DEPTH`.
+fn count_openers(s: [u8]) -> u64 {
+    let count: u64 = 0
+    let i: u64 = 0
+    while s.len() - i >= 32 && count <= MAX_DEPTH {
+        let hits = std.simd.boolx32.bitmask((std.simd.u8x32.load(s, i) | std.simd.u8x32.splat(0x20)) == std.simd.u8x32.splat('{'))
+        while hits != 0 {
+            hits &= hits - 1
+            count += 1
+        }
+        i += 32
+    }
+    while i < s.len() && count <= MAX_DEPTH {
+        if s[i] | 0x20 == '{' { count += 1 }
+        i += 1
+    }
+    count
+}

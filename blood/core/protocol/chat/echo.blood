@@ -1,0 +1,110 @@
+// What a reply's provider wants back with a later request beside its text and calls: its reasoning, its
+// `reasoning_details` and its signatures. They go back only to the provider and the model that wrote them,
+// which a tag names. In a history segment that starts with `ECHO_MARK`, such parts lie between
+// `ONLY_BEGIN` with their tag and `ONLY_END`. No JSON holds these control bytes.
+namespace core.protocol.chat
+
+/// Starts an echo, and a history segment that holds one.
+pub const ECHO_MARK: u8 = 1
+/// Ends each group of an echo's members.
+const ECHO_END: u8 = 2
+pub const ONLY_BEGIN: u8 = 3
+pub const ONLY_END: u8 = 4
+const TAG_BYTES: u64 = 16
+
+/// The field that a reply's reasoning text came in, which is the field it goes back in.
+@derive(Copy, Eq)
+pub enum ReasoningField {
+    None
+    Reasoning
+    ReasoningContent
+    /// `thinking` parts of a `content` list.
+    Content
+}
+
+fn ReasoningField.mark(f: ReasoningField) -> u8 {
+    match f {
+        .None => '0',
+        .Reasoning => '1',
+        .ReasoningContent => '2',
+        .Content => '3',
+    }
+}
+
+/// Names the provider and the model that wrote a reply.
+pub fn tag_of(provider: [u8], model: [u8]) -> [u8; 16] {
+    let hash: u64 = 0xcbf29ce484222325
+    // The length keeps `a` with `bc` apart from `ab` with `c`.
+    for i in 0..4 { hash = mix(hash, (provider.len() >> 8 * i).to_u8()) }
+    for b in provider { hash = mix(hash, b) }
+    for b in model { hash = mix(hash, b) }
+    let tag: [u8; 16] = [0; 16]
+    let digits: [u8; 16] = b"0123456789abcdef"
+    for i in 0..8 {
+        let b = (hash >> 8 * i).to_u8()
+        tag[2 * i] = digits[(b >> 4).to_u64()]
+        tag[2 * i + 1] = digits[(b & 15).to_u64()]
+    }
+    tag
+}
+
+@inline
+fn mix(hash: u64, b: u8) -> u64 { (hash ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+
+/// The echo at the end of a reply's content.
+@derive(Copy)
+pub struct Echo {
+    pub tag: [u8]
+    pub field: ReasoningField
+    /// Members of the message, each with its leading comma.
+    pub message: [u8]
+    /// The groups of the calls, in the order of the calls. `next_group` reads them.
+    pub calls: [u8]
+}
+
+/// The echo that `Reducer.push_echo` appended to a reply's content, or none.
+pub fn read_echo(content: [u8]) -> Option<Echo> {
+    let bytes = content[std.bytes.rfind_byte(content, ECHO_MARK)? + 1..]
+    if bytes.len() < TAG_BYTES + 2 { return .None }
+    let field: ReasoningField = match bytes[TAG_BYTES] {
+        '0' => .None,
+        '1' => .Reasoning,
+        '2' => .ReasoningContent,
+        '3' => .Content,
+        _ => { return .None },
+    }
+    let (message, calls) = next_group(bytes[TAG_BYTES + 1..])
+    .Some(Echo { tag: bytes[..TAG_BYTES], field, message, calls })
+}
+
+/// The members of the first group, empty when none is left, and the groups after it.
+pub fn next_group(groups: [u8]) -> ([u8], [u8]) from { groups } {
+    let end = std.bytes.find_byte(groups, 0, groups.len(), ECHO_END)
+    if end == groups.len() { (groups[..0], groups) } else { (groups[..end], groups[end + 1..]) }
+}
+
+/// Starts bytes that only the provider and the model of `tag` read. `ONLY_END` ends them.
+pub fn push_only(mut out: Vec<u8>, tag: [u8]) {
+    assert tag.len() == TAG_BYTES
+    out.push(ONLY_BEGIN)
+    out.push_bytes(tag)
+}
+
+/// Appends one history segment as JSON, with the parts of its echo that `tag` may read. Without a tag it
+/// leaves all of them out, for a reader that is no provider, such as a transcript.
+pub fn push_segment(mut out: Vec<u8>, segment: [u8], tag: Option<[u8]>) {
+    if segment.is_empty() || segment[0] != ECHO_MARK {
+        out.push_bytes(segment)
+        return
+    }
+    let at: u64 = 1
+    while at < segment.len() {
+        let begin = std.bytes.find_byte(segment, at, segment.len(), ONLY_BEGIN)
+        out.push_bytes(segment[at..begin])
+        if begin == segment.len() { return }
+        let from = begin + 1 + TAG_BYTES
+        let end = std.bytes.find_byte(segment, begin + 1, segment.len(), ONLY_END)
+        if tag is .Some(reader) && end >= from && segment[begin + 1..from] == reader { out.push_bytes(segment[from..end]) }
+        at = end + 1
+    }
+}
