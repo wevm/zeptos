@@ -8936,7 +8936,10 @@ test "a failed allocation at any point of a turn through the SDK is reported or 
         .{ turn, next_day, result },
     );
     try group.await(io);
-    for (results) |result| try result;
+    for (turns, results) |turn, result| result catch |err| {
+        std.debug.print("{s} {any}: {t}\n", .{ turn.fixture, turn.resumes, err });
+        return err;
+    };
 }
 
 test "store history reads a private request after disposal without opening its session" {
