@@ -187,8 +187,14 @@
     for list in [defaults, plugins] {
       var ids = Set<String>()
       let hands = list.compactMap(\.handId)
-      if hands.count > 1 && hands.contains(where: { $0 == nil }) {
-        throw Session.InvalidOptionError(option: "hand", reason: "needs an id on each hand")
+      let unnamed = hands.count { $0 == nil }
+      if unnamed > 1 {
+        throw Session.InvalidOptionError(option: "hand", reason: "needs an id on each hand but one")
+      }
+      if unnamed > 0 && list.contains(where: { $0.handId.flatMap { $0 } != nil && !$0.handDescribed })
+      {
+        throw Session.InvalidOptionError(
+          option: "hand", reason: "needs a description on each hand beside one without an id")
       }
       for plugin in list {
         if Session.reserved.contains(plugin.id) { throw Plugin.ReservedError(id: plugin.id) }

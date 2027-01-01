@@ -68,7 +68,9 @@ public enum Hand {
     /// the files of the session's workspace and brings back what the command changed. Both
     /// workspaces are clones of one git repository. `allowedTools`, if set, needs `sh.command`.
     public var description: String?
-    /// The selector for session creation and individual turns. Multiple hands require ids.
+    /// The selector for session creation and individual turns. One hand of a client may have none
+    /// if each other one has a `description`. Every turn then runs on it, and the others only take
+    /// `run_on_hand` calls.
     public var id: String?
     /// With `workspace`, closes the connection or ends the command's process this many milliseconds
     /// after a turn that used the hand. Nil keeps the hand until the session closes.
@@ -245,6 +247,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       return .init(workspace: workspace)
     })
   plugin.handId = .some(options.id)
+  plugin.handDescribed = options.description != nil
   return plugin
 }
 
@@ -445,7 +448,11 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       return (true, "Tool not allowed by this hand.")
     }
     began(call.sessionId)
-    defer { running -= 1 }
+    defer {
+      running -= 1
+      // No end of a turn follows the call of an agent that outlives the session's.
+      if !inTurn && !closing { rest() }
+    }
     if declared != nil, let refusal = await reach(call.signal) { return (true, refusal) }
     guard catalog != nil, !closing else { throw BaseError("The hand is not attached.") }
     return await enqueue(.call(call)).value

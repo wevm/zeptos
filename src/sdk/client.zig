@@ -29,7 +29,7 @@ pub const Client = struct {
     routes: std.ArrayList(Route) = .empty,
     /// The index in `routes` of each tool, by the name the model calls it by.
     tools: std.StringHashMapUnmanaged(u32) = .empty,
-    /// The plugin that gives the workspace, or the first of the named hands.
+    /// The plugin that gives the workspace: the one without a hand id, or the first named hand.
     workspace: ?*const plugin.Plugin = null,
     /// Named hands borrow their ids and targets from the plugins.
     hands: std.StringHashMapUnmanaged(plugin.Workspace) = .empty,
@@ -147,7 +147,8 @@ pub const Client = struct {
         PluginConflict,
         /// Two tools share a name.
         ToolConflict,
-        /// Two plugins give a workspace without distinct hand ids.
+        /// Two plugins give a workspace, and neither are both named hands, nor is one an unnamed
+        /// hand and every other a named hand with a description.
         WorkspaceConflict,
         /// A hand id is blank, contains NUL or is not UTF-8.
         InvalidHand,
@@ -216,6 +217,11 @@ pub const Client = struct {
             for (d.tools) |*tool| try client.addTool(d, tool);
             if (d.tool) |*tool| try client.addTool(d, tool);
         }
+        if (!client.picks()) {
+            // Only `run_on_hand` reaches a hand beside the sessions' own, and only by a description.
+            var hands = client.hands.valueIterator();
+            while (hands.next()) |w| if (w.hand.?.description == null) return error.WorkspaceConflict;
+        }
         try client.describeHands();
         // Every tool routes to a function that runs it, and the workspace to a plugin with one.
         if (client.workspace) |w| std.debug.assert(w.workspace != null);
@@ -223,9 +229,21 @@ pub const Client = struct {
         return client;
     }
 
+    /// Whether each turn runs on a hand that it names. A hand without an id is every turn's own, and
+    /// the named ones beside it only take `run_on_hand` calls.
+    pub fn picks(self: *const Client) bool {
+        const p = self.workspace orelse return false;
+        const h = p.workspace.?.hand orelse return false;
+        return h.id != null;
+    }
+
     /// Offers `run_on_hand` once two hands exist and one has a description.
     fn describeHands(self: *Client) InitError!void {
-        if (self.hands.count() < 2) return;
+        if (self.hands.count() < @as(u32, if (self.picks()) 2 else 1)) return;
+        var hands = self.hands.valueIterator();
+        while (hands.next()) |w| {
+            if (w.hand.?.description != null) break;
+        } else return;
         const o = try self.gpa.create(Offload);
         o.arena = .init(self.gpa);
         self.offload = o;
@@ -237,7 +255,6 @@ pub const Client = struct {
                 try described.append(arena, .{ .id = id, .description = text });
             };
         }
-        if (described.items.len == 0) return;
         const definition = try offload.definition(arena, described.items);
         o.plugin = .{ .id = offload.tool_name };
         o.tool = .{
@@ -302,8 +319,9 @@ pub const Client = struct {
     fn addWorkspace(self: *Client, p: *const plugin.Plugin) InitError!void {
         const w = p.workspace.?;
         const name = if (w.hand) |h| h.id else null;
-        if (self.workspace != null and (self.hands.count() == 0 or name == null))
-            return error.WorkspaceConflict;
+        // Two workspaces go together only as hands, of which one may have no id.
+        if (self.workspace) |other| if (w.hand == null or other.workspace.?.hand == null or
+            (name == null and !self.picks())) return error.WorkspaceConflict;
         if (name) |id| {
             if (std.mem.trim(u8, id, &std.ascii.whitespace).len == 0 or
                 std.mem.indexOfScalar(u8, id, 0) != null or
@@ -312,9 +330,9 @@ pub const Client = struct {
             if (entry.found_existing) return error.PluginConflict;
             entry.value_ptr.* = w;
         }
-        if (self.workspace == null) self.workspace = p;
+        if (self.workspace == null or name == null) self.workspace = p;
         std.debug.assert(self.workspace != null);
-        std.debug.assert((self.hands.count() > 0) == (name != null));
+        std.debug.assert(name == null or self.hands.count() > 0);
     }
 
     pub fn deinit(self: *Client) void {

@@ -491,7 +491,8 @@ import Foundation
       await owner?.release(true)
       throw error
     }
-    session.hands = Set(configured.hands.keys)
+    // Each turn runs on the session's own hand when it has one. The others take commands only.
+    session.hands = configured.workspace == nil ? Set(configured.hands.keys) : []
     for plugin in configured.plugins {
       if let actions = plugin.actions {
         session.namespaces[plugin.id] = actions(Plugin.Context(session: session))
@@ -523,7 +524,7 @@ import Foundation
     // Runs a `run_on_hand` call: each step is an `sh.command` on the turn's hand or the other.
     func offload(
       _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String, _ own: String,
-      harness: String, model: String?
+      _ workspace: Plugin.Workspace?, harness: String, model: String?
     ) async -> (error: Bool, text: String) {
       func reach(_ hand: String) async -> String? {
         guard let target = configured.hands[hand],
@@ -534,13 +535,16 @@ import Foundation
       var count = 0
       do {
         return try await HandCodec.offload(
-          call.raw, own: own, here: await reach(own) ?? "", reach: reach,
+          call.raw, own: own,
+          here: (own.isEmpty ? workspace?.environment.workdir : await reach(own)) ?? "",
+          reach: reach,
           run: { hand, input in
             count += 1
             return await run(
               Engine.Call(
                 cell: false, id: "\(call.id)-\(count)", input: .null, name: "sh.command", raw: input),
-              signal, sessionId, configured.hands[hand], harness: harness, model: model)
+              signal, sessionId, hand == own ? workspace : configured.hands[hand],
+              harness: harness, model: model)
           })
       } catch {
         return (true, describe(error))
@@ -568,7 +572,8 @@ import Foundation
     ) {
       let dispatch = dispatching(signal)
       if call.name == configured.offload {
-        return await offload(call, signal, sessionId, hand, harness: harness, model: model)
+        return await offload(
+          call, signal, sessionId, hand, workspace, harness: harness, model: model)
       }
       guard let plugin = configured.tools[call.name], let tool = plugin.ops.tool else {
         // The workspace answers every other name, with its own text for one it lacks.
@@ -659,7 +664,7 @@ import Foundation
       if let defaultHand, !session.hands.contains(defaultHand) {
         return InvalidOptionError(option: "hand", reason: "names no hand of the client")
       }
-      if configured.hands.values.contains(where: { ($0.cells != nil) != onHand }) {
+      if named && configured.hands.values.contains(where: { ($0.cells != nil) != onHand }) {
         return InvalidOptionError(
           option: "hand", reason: "needs the same `cells` on every hand of the client")
       }

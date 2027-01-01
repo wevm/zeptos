@@ -77,6 +77,8 @@ pub const Queue = struct {
     /// The hand this loop runs its tool calls on, one at a time, in place of the workspace.
     hand: ?*Hand = null,
     hand_context: HandContext = .{},
+    /// The hands that a `run_on_hand` call of this loop reaches. The loop needs `hand` too.
+    offload: ?Remote.Named = null,
     remote: Remote = .{},
     /// Where Code Mode cells run. Without it every cell fails.
     cells: ?*Cells = null,
@@ -316,6 +318,18 @@ pub const Queue = struct {
                         op.payload,
                     )) continue;
                     if (comptime engine.serves(.codex)) if (self.hand) |h| {
+                        if (self.offload) |named| if (callsTool(op.payload, core.offload.tool_name)) {
+                            try offloadOp(
+                                e,
+                                h,
+                                self.hand_context,
+                                op.header,
+                                op.payload,
+                                named,
+                                &self.remote,
+                            );
+                            continue;
+                        };
                         try handOp(e, h, self.hand_context, op.header, op.payload, null, &self.remote);
                         continue;
                     };
@@ -819,8 +833,10 @@ pub const Remote = struct {
     pub const Named = struct {
         ctx: *anyopaque,
         resolve: *const fn (*anyopaque, []const u8) error{OutOfMemory}!?*Hand,
-        /// The id of the hand that runs the turn.
-        own: []const u8,
+        /// The id of the hand that runs the turn, or empty for a hand without one.
+        own: []const u8 = "",
+        /// The calls are an agent's. The session's own turn then does not end them on the hand.
+        agent: bool = false,
     };
 
     pub fn busy(self: *const Remote) bool {
@@ -1015,7 +1031,8 @@ fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
     const there = try named.resolve(named.ctx, input.hand) orelse
         return .{ .text = steps.unknown_hand };
     std.debug.assert(there != job.hand);
-    there.beginTurn();
+    if (!named.agent) there.beginTurn();
+    defer if (named.agent) there.restAfterCall();
     var key: u64 = undefined;
     job.hand.io.random(std.mem.asBytes(&key));
     var run: steps.Call = .init(arena, .{
@@ -1213,18 +1230,17 @@ fn handCall(
 
 /// The call names one of the agent tools, which the tree answers.
 pub fn agentTool(payload: []const u8) bool {
+    for (core.harness.claude.agent_names) |name| if (callsTool(payload, name)) return true;
+    return false;
+}
+
+/// Whether tool operation `payload` calls the tool `name`.
+fn callsTool(payload: []const u8, name: []const u8) bool {
     // The engine writes `{"id":…,"name":…,"input":…}`, and an escaped id holds no bare quote.
     const key = "\"name\":\"";
     const at = std.mem.indexOf(u8, payload, key) orelse return false;
     const rest = payload[at + key.len ..];
-    for (core.harness.claude.agent_names) |name| {
-        if (rest.len > name.len and std.mem.startsWith(
-            u8,
-            rest,
-            name,
-        ) and rest[name.len] == '"') return true;
-    }
-    return false;
+    return rest.len > name.len and std.mem.startsWith(u8, rest, name) and rest[name.len] == '"';
 }
 
 /// Serves the inbox's messages. A file system failure leaves them for a later listing.

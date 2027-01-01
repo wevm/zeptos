@@ -18,6 +18,8 @@ public struct Plugin: Sendable {
   public let clientActions: (@ZeptosActor @Sendable (ClientContext) -> any Sendable)?
   /// Whether `hand()` made the plugin, with its id, as `handId` marks a hand in TypeScript.
   var handId: String?? = nil
+  /// Whether a hand says what it is good for, so `run_on_hand` reaches it.
+  var handDescribed = false
 
   /// A plugin of these fields, as `Plugin.from` returns its argument.
   public static func from(
@@ -355,6 +357,8 @@ public struct Plugin: Sendable {
     _ plugins: [Plugin], context: Context, defaults: [Plugin] = []
   ) async throws -> Configured {
     var configured = Configured()
+    // Whether `configured.workspace` is a hand.
+    var ownHand = false
     let ids = Set(plugins.map(\.id))
     let entries =
       plugins.map { (false, $0) } + defaults.filter { !ids.contains($0.id) }.map { (true, $0) }
@@ -385,12 +389,19 @@ public struct Plugin: Sendable {
         configured.stream = stream
       }
       if let workspace = config?.workspace {
-        if configured.workspace != nil { throw ConflictError(configuration: "workspace") }
-        if plugin.id.hasPrefix("hand:") {
+        // Two workspaces go together only as hands, of which one may have no id.
+        let isHand = plugin.handId != nil
+        let named = plugin.id.hasPrefix("hand:")
+        if configured.workspace != nil
+          ? !ownHand || !named : !configured.hands.isEmpty && !isHand
+        {
+          throw ConflictError(configuration: "workspace")
+        }
+        if named {
           configured.hands[String(plugin.id.dropFirst(5))] = workspace
         } else {
-          if hasWorkspace { throw ConflictError(configuration: "workspace") }
           configured.workspace = workspace
+          ownHand = isHand
         }
       }
       if let servers = config?.servers { configured.servers += servers }
@@ -408,7 +419,8 @@ public struct Plugin: Sendable {
 
   /// Offers `run_on_hand` once two hands exist and one has a description.
   @ZeptosActor private static func offload(_ configured: inout Configured) throws {
-    guard configured.hands.count > 1 else { return }
+    // A hand without an id is the session's own, and only `run_on_hand` reaches the ones beside it.
+    guard configured.hands.count > (configured.workspace == nil ? 1 : 0) else { return }
     let described = configured.plugins.compactMap { plugin -> (id: String, description: String)? in
       guard plugin.id.hasPrefix("hand:") else { return nil }
       let id = String(plugin.id.dropFirst(5))

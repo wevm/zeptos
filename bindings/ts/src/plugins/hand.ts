@@ -211,6 +211,8 @@ export function hand(options: hand.Options): Plugin.Plugin {
             return await use(target)
           } finally {
             running--
+            // No end of a turn follows the call of an agent that outlives the session's.
+            if (!inTurn) rest()
           }
         }
 
@@ -326,6 +328,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
         },
       }
     },
+    handDescribed: description !== undefined,
     handId: id,
     id: id === undefined ? 'hand' : `hand:${id}`,
   })
@@ -443,7 +446,11 @@ export declare namespace hand {
      * @default the model cannot run commands here from a session on another hand
      */
     description?: string | undefined
-    /** A selector for `session.create` and `session.send`. Required for multiple hands. */
+    /**
+     * A selector for `session.create` and `session.send`. One hand of a client may have none if
+     * each other one has a `description`. Every turn then runs on it, and the others only take
+     * `run_on_hand` calls.
+     */
     id?: string | undefined
     /**
      * With `workspace`, closes the connection or ends the command's process this many milliseconds

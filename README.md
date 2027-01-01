@@ -1956,6 +1956,22 @@ Give a hand a `description`, and sessions on another hand offer the model `run_o
 
 Both workspaces are clones of one git repository. The call first copies the files that git tracks or does not ignore, with every uncommitted edit, then runs the command and brings back the files it changed. A file that also changed here in the meantime keeps its version here, and the model reads which. Branches, commits, and the index stay as they are on both sides, and ignored files such as `node_modules` stay on each machine.
 
+A hand without an `id` can stand beside described ones. It is then the session's own for every turn, and the described hands only take `run_on_hand` calls. With `scope: 'isolate'`, each agent sends the files of its own hand. A saved session opens with or without the described hands:
+
+```ts
+const client = Client.create({
+  plugins: [
+    hand({ command: 'start-container', scope: 'isolate', workspace: '/work' }),
+    hand({
+      command: 'ssh mac zeptos hand --stdio -C app',
+      description: 'A Mac with Xcode, for builds and tests of the Mac app.',
+      id: 'mac',
+    }),
+  ],
+  providers: [openai({ apiKey: process.env.OPENAI_API_KEY })],
+})
+```
+
 Examples: [`run-on-hand.ts`](./bindings/ts/examples/run-on-hand.ts), [`run_on_hand.zig`](./examples/run_on_hand.zig), and the Swift [`RunOnHand`](./bindings/swift/Examples/RunOnHand/main.swift).
 
 ```ts
