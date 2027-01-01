@@ -65,8 +65,7 @@ pub const Workspace = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     root: []const u8, // absolute working directory, relative paths resolve against it
-    /// The environment Bash commands start from, sanitized (`tools.childEnvironment`). When null
-    /// the
+    /// The environment Bash commands start from, sanitized (`tools.childEnvironment`). When null the
     /// command inherits this process's environment unchanged. The host sets it to
     /// `std.process.Init.environ_map`.
     environ: ?*const std.process.Environ.Map = null,
@@ -87,6 +86,8 @@ pub const Workspace = struct {
     /// replay and the TypeScript workspace test run (`build.zig`, `counted_task_ids`).
     counted_task_ids: bool = false,
     draws: u8 = 0,
+    /// What `environment` returned last.
+    child: ?Child = null,
     /// The calls are the codex catalog (`codexCall`), which the codex, generic, and gemini
     /// harnesses offer, not the Claude harness's.
     codex: bool = false,
@@ -112,6 +113,7 @@ pub const Workspace = struct {
     /// Stops every background task, since none may outlive the workspace.
     pub fn deinit(self: *Workspace) void {
         self.reap();
+        if (self.child) |*child| child.deinit(self.gpa);
         self.tools.deinit();
         self.* = undefined;
     }
@@ -476,7 +478,7 @@ pub const Workspace = struct {
                 "bash",
             },
             .cwd = .{ .path = cwd },
-            .environ_map = try self.environment(arena),
+            .environ_map = try self.environment(),
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .ignore,
@@ -747,7 +749,7 @@ pub const Workspace = struct {
         } else unreachable;
         var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena_state.deinit();
-        const env = try self.environment(arena_state.allocator());
+        const env = try self.environment();
         const job = try self.gpa.create(Job);
         errdefer self.gpa.destroy(job);
         const stdout_bytes = try self.gpa.alloc(u8, plan.max_stream_bytes);
@@ -950,14 +952,54 @@ pub const Workspace = struct {
         } };
     }
 
-    /// The command's environment from `environ`, or null to inherit this process's.
-    fn environment(self: *Workspace, arena: Allocator) Allocator.Error!?*std.process.Environ.Map {
+    /// The command's environment from `environ`, or null to inherit this process's. It stays until `environ` changes.
+    fn environment(self: *Workspace) Allocator.Error!?*const std.process.Environ.Map {
         const from = self.environ orelse return null;
-        const child = try tools.childEnvironment(arena, from.keys(), from.values());
-        const map = try arena.create(std.process.Environ.Map);
-        map.* = .init(arena);
-        for (child.names, child.values) |name, value| try map.put(name, value);
-        return map;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.child) |*child| {
+            if (child.isOf(from)) return &child.map;
+            child.deinit(self.gpa);
+            self.child = null;
+        }
+        self.child = try .init(self.gpa, from);
+        return &self.child.?.map;
+    }
+};
+
+/// The environment that commands start from, kept between calls.
+const Child = struct {
+    map: std.process.Environ.Map,
+    /// The host's variables that `map` was made from, each as `NAME=value` and a zero byte.
+    from: []const u8,
+
+    fn init(gpa: Allocator, from: *const std.process.Environ.Map) Allocator.Error!Child {
+        var block: std.ArrayList(u8) = .empty;
+        errdefer block.deinit(gpa);
+        for (from.keys(), from.values()) |name, value| {
+            for ([_][]const u8{ name, "=", value, "\x00" }) |part| try block.appendSlice(gpa, part);
+        }
+        const text = try block.toOwnedSlice(gpa);
+        errdefer gpa.free(text);
+        return .{ .map = try tools.childEnvironment(gpa, text), .from = text };
+    }
+
+    fn deinit(child: *Child, gpa: Allocator) void {
+        child.map.deinit();
+        gpa.free(child.from);
+        child.* = undefined;
+    }
+
+    /// Whether `from` still holds the variables that the map was made from.
+    fn isOf(child: *const Child, from: *const std.process.Environ.Map) bool {
+        var rest = child.from;
+        for (from.keys(), from.values()) |name, value| {
+            for ([_][]const u8{ name, "=", value, "\x00" }) |part| {
+                if (!std.mem.startsWith(u8, rest, part)) return false;
+                rest = rest[part.len..];
+            }
+        }
+        return rest.len == 0;
     }
 };
 

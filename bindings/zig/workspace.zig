@@ -542,30 +542,19 @@ pub const ShellOutcome = union(enum) {
     failed: []const u8,
 };
 
-/// The variables a command starts with.
-pub const Environment = struct { names: []const []const u8, values: []const []const u8 };
-
-/// The command's environment, in `arena`, from the host's.
-pub fn childEnvironment(arena: Allocator, names: []const []const u8, values: []const []const u8) OutOfMemory!Environment {
-    var block: std.ArrayList(u8) = .empty;
-    for (names, values) |name, value| {
-        try block.ensureUnusedCapacity(arena, name.len + value.len + 2);
-        block.appendSliceAssumeCapacity(name);
-        block.appendAssumeCapacity('=');
-        block.appendSliceAssumeCapacity(value);
-        block.appendAssumeCapacity(0);
-    }
-    const answer = zw_bash_environment(block.items.ptr, size(block.items)) orelse return error.OutOfMemory;
+/// The environment that a command starts from, in `gpa`. `block` is the host's: each variable as `NAME=value`, ended by
+/// a zero byte.
+pub fn childEnvironment(gpa: Allocator, block: []const u8) OutOfMemory!std.process.Environ.Map {
+    const answer = zw_bash_environment(block.ptr, size(block)) orelse return error.OutOfMemory;
     defer zw_result_free(answer);
-    var child_names: std.ArrayList([]const u8) = .empty;
-    var child_values: std.ArrayList([]const u8) = .empty;
-    var entries = std.mem.splitScalar(u8, try arena.dupe(u8, textOf(answer)), 0);
+    var child: std.process.Environ.Map = .init(gpa);
+    errdefer child.deinit();
+    var entries = std.mem.splitScalar(u8, textOf(answer), 0);
     while (entries.next()) |entry| {
         const at = std.mem.findScalar(u8, entry, '=') orelse continue;
-        try child_names.append(arena, entry[0..at]);
-        try child_values.append(arena, entry[at + 1 ..]);
+        try child.put(entry[0..at], entry[at + 1 ..]);
     }
-    return .{ .names = child_names.items, .values = child_values.items };
+    return child;
 }
 
 /// `answer`'s text in `arena`.
