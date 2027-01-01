@@ -53,13 +53,21 @@ typedef struct zeptos_blood_handle zt_tree;
 #if defined(__wasm__)
 #define HOST(name) __attribute__((import_module("env"), import_name(#name))) name
 #else
-#define HOST(name) name
+// Blood's packages link as one object, so a program without a tree links these calls too, and defines none.
+#define HOST(name) __attribute__((weak)) name
 #endif
 
-extern uint32_t HOST(zt_host_post)(uintptr_t tree, uint32_t node);
-extern void HOST(zt_host_kick)(uintptr_t tree, uint32_t node);
-extern void HOST(zt_host_stop)(uintptr_t tree, uint32_t node);
-extern void HOST(zt_host_save)(uintptr_t tree, const uint8_t *row, uint32_t len);
+uint32_t HOST(zt_host_post)(uintptr_t tree, uint32_t node);
+void HOST(zt_host_kick)(uintptr_t tree, uint32_t node);
+void HOST(zt_host_stop)(uintptr_t tree, uint32_t node);
+void HOST(zt_host_save)(uintptr_t tree, const uint8_t *row, uint32_t len);
+
+#if !defined(__wasm__)
+uint32_t zt_host_post(uintptr_t, uint32_t) { __builtin_trap(); }
+void zt_host_kick(uintptr_t, uint32_t) { __builtin_trap(); }
+void zt_host_stop(uintptr_t, uint32_t) { __builtin_trap(); }
+void zt_host_save(uintptr_t, const uint8_t *, uint32_t) { __builtin_trap(); }
+#endif
 
 uint32_t zeptos_blood_tree_post(uint64_t host, uint32_t node) { return zt_host_post((uintptr_t)host, node); }
 void zeptos_blood_tree_kick(uint64_t host, uint32_t node) { zt_host_kick((uintptr_t)host, node); }
