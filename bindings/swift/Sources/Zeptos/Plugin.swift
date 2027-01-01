@@ -234,6 +234,8 @@ public struct Plugin: Sendable {
     public var hand: Hand?
     /// Runs Code Mode cells in the hand's sandbox. Nil runs them in this process.
     var cells: Cells? = nil
+    /// Keeps a hand between the steps of a `run_on_hand` call, until the returned function runs.
+    var hold: (@ZeptosActor @Sendable () -> @ZeptosActor () -> Void)? = nil
     /// What a described hand is good for, which the model reads.
     var description: String? = nil
     /// Runs an agent's calls apart from the session's. It takes the session of the agent, or of its

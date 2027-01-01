@@ -211,8 +211,6 @@ export function hand(options: hand.Options): Plugin.Plugin {
             return await use(target)
           } finally {
             running--
-            // No end of a turn follows the call of an agent that outlives the session's.
-            if (!inTurn) rest()
           }
         }
 
@@ -250,6 +248,14 @@ export function hand(options: hand.Options): Plugin.Plugin {
             selected = false
             inTurn = false
             rest()
+          },
+          hold() {
+            running++
+            return () => {
+              running--
+              // No end of a turn follows the call of an agent that outlives the session's.
+              if (!inTurn) rest()
+            }
           },
           // A flagged `exec` or `wait` runs as a cell on the hand, its nested calls beside it,
           // and its calls to the session's plugin tools come back here.
@@ -315,6 +321,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
                 }
               : undefined,
           hand,
+          hold: root.hold,
           offload: description === undefined ? undefined : { codec: load, description },
           async selectHand(signal, rootTurn) {
             // Restored siblings can request the same connection before the first catalog.

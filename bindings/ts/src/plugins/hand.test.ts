@@ -1337,8 +1337,10 @@ describe('hand', () => {
       const line = `agent=${session.tree().nodes[1]!.sessionId}\n`
       expect(await Fs.readFile(`${dir}/started`, 'utf8')).toBe(line + line)
       // The second hand ends after its idle time, with no turn of the session to end it.
-      const pid = Number(await Fs.readFile(`${dir}/mac-started`, 'utf8'))
-      await expect.poll(() => alive(pid), { timeout: 5000 }).toBe(false)
+      // Its steps pause longer than that, so a hand that rested between them would start again.
+      const pids = (await Fs.readFile(`${dir}/mac-started`, 'utf8')).trim().split('\n')
+      expect(pids).toHaveLength(1)
+      await expect.poll(() => alive(Number(pids[0])), { timeout: 5000 }).toBe(false)
     } finally {
       await Promise.all([first.dispose(), second.dispose()])
       await server.close()

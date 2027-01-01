@@ -634,14 +634,18 @@ export async function create<
     }
     const own = target.hand ?? ''
     let count = 0
-    return configured.offload!.codec.offload({
+    let release: (() => void) | undefined
+    const ended = configured.offload!.codec.offload({
       here:
         (target.hand === undefined
           ? target.workspace?.environment.workdir
           : await reach(target.hand)) ?? '',
       input: call.raw,
       own,
-      reach,
+      reach(hand) {
+        release = configured.hands.get(hand)?.hold?.()
+        return reach(hand)
+      },
       async run(step) {
         const reply = await run(
           {
@@ -657,6 +661,7 @@ export async function create<
         return reply
       },
     })
+    return ended.finally(() => release?.())
   }
 
   /** Returns whether work under `signal` may still start, inside the owner's lease and a deadline. */

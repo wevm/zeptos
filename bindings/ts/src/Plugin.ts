@@ -165,6 +165,8 @@ export type Workspace = {
         step(step: Cell.Step): Promise<Cell.Answer>
       }
     | undefined
+  /** @internal Keeps a hand between the steps of a `run_on_hand` call, until the returned function. */
+  hold?: (() => () => void) | undefined
   /** @internal What a described hand is good for, and its frame module (`internal/Hand.ts`). */
   offload?: { codec: () => Promise<Hand.Codec>; description: string } | undefined
   /**

@@ -533,11 +533,16 @@ import Foundation
         return catalog.workspace ?? target.environment.workdir
       }
       var count = 0
+      var release: (@ZeptosActor () -> Void)?
+      defer { release?() }
       do {
         return try await HandCodec.offload(
           call.raw, own: own,
           here: (own.isEmpty ? workspace?.environment.workdir : await reach(own)) ?? "",
-          reach: reach,
+          reach: { hand in
+            release = configured.hands[hand]?.hold?()
+            return await reach(hand)
+          },
           run: { hand, input in
             count += 1
             return await run(

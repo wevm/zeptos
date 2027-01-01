@@ -227,6 +227,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
         run: { call in try await connection.run(call) })
       workspace.cells = connection.cells
       workspace.description = options.description
+      workspace.hold = { connection.hold() }
       workspace.selectHand = { root in try await connection.select(root: root) }
       if options.scope == .isolate {
         workspace.forAgent = { [weak session = context.session] agent in
@@ -448,14 +449,20 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       return (true, "Tool not allowed by this hand.")
     }
     began(call.sessionId)
-    defer {
-      running -= 1
-      // No end of a turn follows the call of an agent that outlives the session's.
-      if !inTurn && !closing { rest() }
-    }
+    defer { running -= 1 }
     if declared != nil, let refusal = await reach(call.signal) { return (true, refusal) }
     guard catalog != nil, !closing else { throw BaseError("The hand is not attached.") }
     return await enqueue(.call(call)).value
+  }
+
+  /// Keeps the hand between the steps of a `run_on_hand` call, until the returned function runs.
+  func hold() -> @ZeptosActor () -> Void {
+    running += 1
+    return {
+      self.running -= 1
+      // No end of a turn follows the call of an agent that outlives the session's.
+      if !self.inTurn { self.rest() }
+    }
   }
 
   /// Counts a call or a script of `sessionId` that uses the hand.
