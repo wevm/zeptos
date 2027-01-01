@@ -3,4 +3,5 @@ Package {
     name: "engine"
     caps: []
     deps: [Dep { name: "core" }, Dep { name: "reply" }, Dep { name: "schema" }, Dep { name: "cells" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }
