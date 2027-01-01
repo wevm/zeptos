@@ -1,5 +1,5 @@
 // The pure cores behind test-only exports, which tools/differential/probe_cores.ts compares with the Zig
-// of tools/differential/oracle/cores.zig. Each takes one script of bytes and returns one text.
+// of tools/differential/oracle/probe_cores.zig. Each takes one script of bytes and returns one text.
 #include "shim.h"
 
 typedef struct probe_result probe_result;

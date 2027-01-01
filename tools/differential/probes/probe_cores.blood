@@ -1,5 +1,5 @@
 // What the test-only exports of the pure cores share (probe_cores.c): the reader of a script, which
-// reads the same bytes as `Script` of tools/differential/oracle/cores.zig.
+// reads the same bytes as `Script` of tools/differential/oracle/probe_cores.zig.
 namespace capi
 
 /// Reads a script. Past the end every number is 0 and every text is empty.

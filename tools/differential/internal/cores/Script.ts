@@ -1,5 +1,5 @@
 /**
- * Writes the scripts that `Script` of tools/differential/oracle/cores.zig reads.
+ * Writes the scripts that `Script` of tools/differential/oracle/probe_cores.zig reads.
  * @module
  */
 import type * as Random from '../Random.ts'
