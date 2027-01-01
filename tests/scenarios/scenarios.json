@@ -2989,6 +2989,19 @@
     ]
   },
   {
+    "name": "agents-contract-empty",
+    "note": "A model asks for an object without fields, and the agent submits one.",
+    "fixture": "zeptos/agents-contract-empty.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": { "README.md": "# demo\n" },
+    "session": { "id": "s", "model": "custom-claude", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "agents-wait",
     "fixture": "zeptos/agents-wait.json",
     "mode": "script",
