@@ -132,7 +132,7 @@ fn Engine.took_reply(mut e: Engine, reason: core.protocol.StopReason, raw: [u8],
 fn Engine.reply_segment(e: Engine) -> Option<Vec<u8>> {
     if if e.on(.Generic) { !e.reply.has_chat_message() } else { e.reply.is_empty() } { return .None }
     let segment: Vec<u8> = []
-    match e.set.harness.protocol() {
+    match e.harness().protocol() {
         .Responses => e.reply.push_items(mut segment),
         .Interactions => e.reply.push_steps(mut segment),
         .Chat => e.reply.push_chat_message(mut segment),

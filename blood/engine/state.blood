@@ -164,8 +164,9 @@ const HARNESSES: [(str, Harness); 6] = [
     ("gemini", .Gemini),
 ]
 
+/// The harness that a host names, which this build must link.
 fn harness_named(name: [u8]) -> Harness fails { Error } {
-    for h in HARNESSES { if core.harness.same(h.0, name) { return h.1 } }
+    for h in HARNESSES { if h.1.linked() && core.harness.same(h.0, name) { return h.1 } }
     fail Error.InvalidCommand
 }
 

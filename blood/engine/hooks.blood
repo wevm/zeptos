@@ -215,7 +215,7 @@ fn Engine.is_stop_feedback(e: Engine, segment: [u8]) -> bool {
 /// The hook texts of `parts`, escaped, as one message each, comma-joined. `stop` tells the reason of a Stop hook from a context.
 /// The first is item `first` of its segment, which the codex harness writes into its id.
 fn Engine.push_hook_messages(e: Engine, mut out: Vec<u8>, stop: bool, parts: [u8], first: u64) {
-    let (open, close) = match e.set.harness {
+    let (open, close) = match e.harness() {
         .Codex => {
             core.harness.codex.push_hook_messages(mut out, e.set.session_id, e.segments_made(), first, stop, parts)
             return
@@ -247,7 +247,7 @@ fn Engine.push_prompt(e: Engine, mut out: Vec<u8>) {
     let files = files_of(r.files)
     let first = e.prompts == 0
     let effort = e.effort(e.set.model)
-    match e.set.harness {
+    match e.harness() {
         .Claude => {
             let moved = e.model_switched || e.hand.switched
                 // The first prompt of a session that opened again, maybe on another model or in another directory.
@@ -289,7 +289,7 @@ fn Engine.around(e: Engine) -> core.harness.generic.Around from { e } {
 /// A session's first prompt of `text`, with the context it carries in the current harness's shape.
 fn Engine.push_first_prompt(e: Engine, mut out: Vec<u8>, text: [u8]) {
     let effort = e.effort(e.set.model)
-    match e.set.harness {
+    match e.harness() {
         .Claude => core.harness.claude.push_prompt(mut out, e.claude_options(effort), text, [], .First),
         .Codex => core.harness.codex.push_prompt(mut out, e.codex_options(effort), e.segments_made(), text, [], true),
         .Grok => core.harness.grok.push_prompt(mut out, e.grok_options(effort), core.harness.grok.Around { moved: true }, text, []),
@@ -299,7 +299,7 @@ fn Engine.push_first_prompt(e: Engine, mut out: Vec<u8>, text: [u8]) {
 
 /// A user message in the protocol's own shape.
 fn Engine.push_user(e: Engine, mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
-    match e.set.harness {
+    match e.harness() {
         .Grok => core.harness.grok.push_user(mut out, text, files),
         .Generic => core.harness.generic.push_prompt(mut out, core.harness.generic.Around {}, text, files),
         .Gemini => core.harness.gemini.push_prompt(mut out, core.harness.generic.Around {}, text, files),

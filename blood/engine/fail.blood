@@ -55,7 +55,7 @@ fn Engine.refused(mut e: Engine) {
             return
         }
     }
-    let label = match e.set.harness {
+    let label = match e.harness() {
         .Codex | .Grok => "Responses HTTPS request was rejected with HTTP ${status}: ",
         .Generic => "Chat Completions HTTP ${status}: ",
         .Gemini => "Interactions HTTP ${status}: ",
@@ -80,7 +80,7 @@ fn Engine.refused(mut e: Engine) {
         retry_after_ms: header_value(head, b"retry-after-ms"),
         retry_after: header_value(head, b"retry-after"),
     }
-    let cause: core.retry.Cause = match e.set.harness {
+    let cause: core.retry.Cause = match e.harness() {
         .Codex | .Grok => .ResponsesHttp(http),
         .Generic => .ChatHttp(http),
         .Gemini => .InteractionsHttp(http),
@@ -91,7 +91,7 @@ fn Engine.refused(mut e: Engine) {
 
 /// The request never got an answer, or the stream broke.
 fn Engine.transport_failed(mut e: Engine, cause: core.retry.Cause, detail: [u8]) {
-    e.attempt_failed(cause, match e.set.harness {
+    e.attempt_failed(cause, match e.harness() {
         // Codex CLI's `HttpRequest` text.
         .Codex | .Grok => "Responses HTTPS request failed: ",
         .Generic => "Chat Completions transport: ",

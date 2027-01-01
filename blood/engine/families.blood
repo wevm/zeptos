@@ -28,6 +28,15 @@ const FIRST_HARNESS: Harness = if ANTHROPIC { .Claude } else if OPENAI { .Codex 
 /// Codex CLI's.
 const SERVES_CELLS: bool = ANTHROPIC || OPENAI
 
+/// The session's harness. The assertion tells the compiler of a build with one family which arms of a match
+/// never run. The full build links every harness, so it checks nothing there.
+@inline
+fn Engine.harness(e: Engine) -> Harness {
+    let h = e.set.harness
+    assert h.linked()
+    h
+}
+
 /// Whether the session runs `h`. False at compile time for a harness the build does not link.
 @inline
 fn Engine.on(e: Engine, h: Harness) -> bool { h.linked() && e.set.harness == h }

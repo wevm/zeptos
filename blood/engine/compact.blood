@@ -109,7 +109,7 @@ fn Engine.compact_threshold(e: Engine) -> Option<u64> {
             core.harness.claude.default_window(e.set.model)
         },
     }
-    let rule: core.compaction.Rule = match e.set.harness {
+    let rule: core.compaction.Rule = match e.harness() {
         .Codex | .Gemini => .Codex,
         .Generic | .Grok => .Generic,
         .Claude | .Plain => .Claude,
@@ -497,7 +497,7 @@ fn Engine.push_summary_message(e: Engine, mut out: Vec<u8>, s: Summarizing) fail
     let cut = s.cut.to_u64()
     let before = e.history[..cut]
     let effort = e.effort(e.set.model)
-    match e.set.harness {
+    match e.harness() {
         .Codex => core.harness.codex.push_summary(mut out, e.codex_options(effort), e.segments_made(), before, s.server, e.comp.text, e.comp.signature),
         .Grok => core.harness.grok.push_summary(mut out, e.grok_options(effort), before, e.comp.text),
         .Gemini => core.harness.gemini.push_summary(mut out, before, e.comp.text),
