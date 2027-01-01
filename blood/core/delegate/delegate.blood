@@ -1,0 +1,161 @@
+// One command that the brain's sandbox delegates to a hand: the brain's phase of the call, what the cell
+// reads, and what a restart does with the journal's records. A caller reports an event, `State.step`
+// answers with a `Plan`, and the caller carries it out.
+//
+// Its laws are G1 to G5 of specs/012-delegate/README.md, and each rule below names its law. J numbers are
+// the laws of specs/006-journal. Ports src/core/delegate.zig at 1ae7751b.
+namespace core.delegate
+
+@derive(Copy, Eq, Ord)
+pub enum Phase {
+    /// The cell has not stopped on the call.
+    Idle
+    /// A pass wrote the call with its base. Its intent is not stored.
+    Based
+    /// The intent is stored and the call went out.
+    Sent
+    /// The hand's reply arrived and its result is not stored.
+    Ran
+    /// The result is stored and the cell has not read it.
+    Saved
+    /// The cell read the result: its changes landed, or they conflicted and none did.
+    Landed
+    /// The cell read an unknown outcome, from the interrupted record.
+    Unknown
+}
+
+@derive(Copy, Eq)
+pub enum Outcome {
+    Pending
+    Success
+    Conflict
+    Unknown
+}
+
+/// The journal's records of the call.
+@derive(Copy, Eq)
+pub enum Stored {
+    Nothing
+    Intent
+    Result
+    Interrupted
+}
+
+@derive(Copy, Eq)
+pub struct State {
+    pub phase: Phase = .Idle
+    pub outcome: Outcome = .Pending
+    pub stored: Stored = .Nothing
+}
+
+/// The state of a call whose answer reaches the sandbox: the engine sends one only from a saved result
+/// (G2).
+pub const LANDING: State = State { phase: .Saved, stored: .Result }
+
+@derive(Copy, Eq)
+pub enum Event {
+    /// The cell stopped on the call.
+    Pass
+    /// The journal acknowledged the intent.
+    StoredIntent
+    /// The hand's reply arrived.
+    Replied
+    /// The journal acknowledged the result.
+    StoredResult
+    /// The cell's answer reached the sandbox.
+    Answered
+    /// The sandbox landed every change, or refused all of them on a conflict.
+    Applied { conflict: bool }
+    /// The brain restarted from the journal. `settled` is the outcome that the restored checkpoint holds,
+    /// or `Pending` when the call was still open in it.
+    Restarted { settled: Outcome }
+}
+
+@derive(Copy, Eq)
+pub enum Plan {
+    Nothing
+    /// Write the call with the sandbox's files as its base.
+    WriteBase
+    /// Send the call to the hand.
+    Send
+    /// Store the reply as the call's result.
+    Save
+    /// Answer the cell from the stored result.
+    Answer
+    /// Land the changes against the base.
+    Apply
+    /// Settle the cell's call with this outcome.
+    Settle { outcome: Outcome }
+    /// Store the interrupted record, then settle the cell's call as unknown.
+    Interrupt
+}
+
+pub fn State.step(mut s: State, event: Event) -> Plan {
+    let plan = s.decide(event)
+    assert s.outcome == .Pending || s.phase == .Landed || s.phase == .Unknown
+    assert s.stored != .Nothing || s.phase <= .Based
+    plan
+}
+
+/// An event that the phase does not wait for changes nothing, such as a reply that reaches a restarted
+/// brain.
+fn State.decide(mut s: State, event: Event) -> Plan {
+    match event {
+        .Pass if s.phase == .Idle => {
+            s.phase = .Based
+            .WriteBase
+        },
+        // G1: the call goes out once, after its intent (J3).
+        .StoredIntent if s.phase == .Based => {
+            s.phase = .Sent
+            s.stored = .Intent
+            .Send
+        },
+        .Replied if s.phase == .Sent => {
+            s.phase = .Ran
+            .Save
+        },
+        // G2: the cell reads nothing the journal lacks.
+        .StoredResult if s.phase == .Ran => {
+            s.phase = .Saved
+            s.stored = .Result
+            .Answer
+        },
+        .Answered if s.phase == .Saved => .Apply,
+        // G3: the cell reads success only when every change landed.
+        .Applied(conflict) if s.phase == .Saved => {
+            s.phase = .Landed
+            s.outcome = if conflict { .Conflict } else { .Success }
+            .Settle(s.outcome)
+        },
+        .Restarted(settled) => s.restart(settled),
+        .Pass | .StoredIntent | .Replied | .StoredResult | .Answered | .Applied(_) => .Nothing,
+    }
+}
+
+/// G1, G2: a call with no intent starts again from its pass. One with an intent and no result ends
+/// interrupted and never goes out again (J4, J10). One with a result lands again, unless the restored
+/// checkpoint holds its landing.
+fn State.restart(mut s: State, settled: Outcome) -> Plan {
+    assert settled != .Unknown
+    match s.stored {
+        .Nothing => {
+            s = State {}
+            .Nothing
+        },
+        .Intent | .Interrupted => {
+            let first = s.stored == .Intent
+            s = State { phase: .Unknown, outcome: .Unknown, stored: .Interrupted }
+            if first { .Interrupt } else { .Nothing }
+        },
+        .Result => {
+            if settled == .Pending {
+                s = LANDING
+                return .Answer
+            }
+            s.phase = .Landed
+            s.outcome = settled
+            .Nothing
+        },
+    }
+}
