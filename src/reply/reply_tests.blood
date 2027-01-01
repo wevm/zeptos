@@ -50,7 +50,7 @@ test "fuzz: a damaged payload is refused, or writes back as it was" (seed: u64) 
         let r = Reply.new(1000, 1000, 4)
         r.reset(PROTOCOLS[t.pick(4)], TAG)
         if (try r.read_stored(bytes)).is_err() { return r.is_empty() && r.calls.is_empty() && r.texts.is_empty() }
-        write_all(r) == bytes
+        write_all(r) == bytes && (r.calls.is_empty() || !r.is_empty())
     }
 }
 

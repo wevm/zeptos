@@ -60,6 +60,15 @@ test "calls that a script left running count by name when it fails" {
     assert c.state.slots[0].id == 0
 }
 
+test "a cell stores the values that are JSON, and drops another" {
+    let c = Cells {}
+    let next: u64 = 1
+    let op = started(mut c, mut next)
+    let stores = "{\"key\":\"a\",\"value\":\"{\\\"n\\\":1}\"},{\"key\":\"b\",\"value\":\"{\\\"n:1}\"}"
+    let acts = answered(mut c, mut next, op, 1, "{\"stores\":[$stores]}")
+    assert acts[0] is .Writes { entries } && entries.len() == 1 && shown(entries[0].value) == "{\"n\":1}"
+}
+
 test "a tail of a long output starts at a character" {
     let long: Vec<u8> = b"a"
     long.push_bytes("é")
