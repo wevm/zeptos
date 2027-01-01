@@ -1,0 +1,225 @@
+// The items of a prompt: the user's text with the session's context around it.
+namespace core.harness.codex
+
+@derive(Copy, Eq)
+enum Role { Developer, User }
+
+/// How a message ends after its text.
+const TEXT_END: str = "\"}]}"
+const SKILLS_HEAD: str = "<skills_instructions>"
+const RULES_HEAD: str = "# AGENTS.md instructions"
+
+/// `NO_SKILLS_UPDATE` in Codex's `ext/skills`, escaped, and the notices of its
+/// `core/src/context/world_state/agents_md.rs`.
+const NO_SKILLS: str = r"<skills_instructions>\n## Host skills update\nNo host skills are currently available.\n</skills_instructions>"
+const RULES_REPLACED: str = r"These AGENTS.md instructions replace all previously provided AGENTS.md instructions.\n\n"
+const RULES_REMOVED: str = r"# AGENTS.md instructions\n\n<INSTRUCTIONS>\nThe previously provided AGENTS.md instructions no longer apply.\n</INSTRUCTIONS>"
+
+/// `INTERRUPTED_NEUTRAL_GUIDANCE` in Codex's `context/turn_aborted.rs`, escaped. Codex's other text names
+/// the user, and an agent may have cancelled the turn.
+const INTERRUPTED: str = r"<turn_aborted>\nThe previous turn was interrupted on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.\n</turn_aborted>"
+
+/// Counts the items of one segment of the history, whose place their ids hold.
+@derive(Copy)
+struct Ids {
+    segment: u64
+    next: u64 = 0
+}
+
+/// Appends the head of a message, up to its first content part.
+fn push_open(mut out: Vec<u8>, session_id: [u8], mut ids: Ids, role: Role) {
+    out.push_bytes("{\"type\":\"message\",\"id\":\"msg_")
+    core.json.push_escaped(mut out, session_id)
+    out.push('-')
+    core.json.push_uint(mut out, ids.segment)
+    out.push('-')
+    core.json.push_uint(mut out, ids.next)
+    ids.next += 1
+    out.push_bytes(if role == .User { "\",\"role\":\"user\",\"content\":[" } else { "\",\"role\":\"developer\",\"content\":[" })
+}
+
+/// Appends a message that holds `text`, which is escaped.
+fn push_message(mut out: Vec<u8>, session_id: [u8], mut ids: Ids, role: Role, text: [u8]) {
+    push_open(mut out, session_id, mut ids, role)
+    out.push_bytes("{\"type\":\"input_text\",\"text\":\"")
+    out.push_bytes(text)
+    out.push_bytes(TEXT_END)
+}
+
+fn push_user(mut out: Vec<u8>, session_id: [u8], mut ids: Ids, text: [u8], files: [core.attachments.Attachment]) {
+    push_open(mut out, session_id, mut ids, .User)
+    core.attachments.push_responses(mut out, files)
+    out.push_bytes("{\"type\":\"input_text\",\"text\":\"")
+    core.json.push_escaped(mut out, text)
+    out.push_bytes(TEXT_END)
+}
+
+/// Appends the items of one user prompt, comma-joined, with ids for the history segment `segment`. The
+/// context goes before the session's first prompt and before the first one on another hand.
+pub fn push_prompt(mut out: Vec<u8>, o: Options, segment: u64, text: [u8], files: [core.attachments.Attachment], first: bool) {
+    let ids = Ids { segment }
+    if o.interrupted {
+        push_message(mut out, o.session_id, mut ids, .Developer, INTERRUPTED)
+        out.push(',')
+    }
+    if first || o.hand_switched {
+        push_context(mut out, o, mut ids)
+    } else if o.tools && o.sent is .Some(sent) {
+        push_changes(mut out, o, mut ids, sent)
+    }
+    for part in core.harness.hooks.parts_of(o.session_context) {
+        push_message(mut out, o.session_id, mut ids, .Developer, part)
+        out.push(',')
+    }
+    push_user(mut out, o.session_id, mut ids, text, files)
+    if first && known(o.model) is .Some(k) && k.updates {
+        out.push_bytes(",{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":")
+        core.json.push_string(mut out, o.effort)
+        out.push_bytes("}}")
+    }
+    for part in core.harness.hooks.parts_of(o.prompt_context) {
+        out.push(',')
+        push_message(mut out, o.session_id, mut ids, .Developer, part)
+    }
+}
+
+/// Appends a prompt that joins a running turn.
+pub fn push_steer(mut out: Vec<u8>, session_id: [u8], segment: u64, text: [u8], files: [core.attachments.Attachment]) {
+    let ids = Ids { segment }
+    push_user(mut out, session_id, mut ids, text, files)
+}
+
+/// Appends the session's context, each item with a comma after it: the note about the hands, the skills,
+/// the permissions, the rules and the environment. Without Codex's tools there is none.
+fn push_context(mut out: Vec<u8>, o: Options, mut ids: Ids) {
+    if !o.tools { return }
+    let id = o.session_id
+    if !o.hands.is_empty() {
+        push_message(mut out, id, mut ids, .Developer, escaped(o.hands))
+        out.push(',')
+    }
+    if !o.skills.is_empty() {
+        push_message(mut out, id, mut ids, .Developer, skills_text(o.skills))
+        out.push(',')
+    }
+    let permissions: Vec<u8> = []
+    core.harness.codex.shared.push(mut permissions, core.harness.codex.shared.PERMISSIONS)
+    push_message(mut out, id, mut ids, .Developer, permissions)
+    out.push(',')
+    if !o.instructions.is_empty() {
+        push_message(mut out, id, mut ids, .User, rules_text(o.instructions, false))
+        out.push(',')
+    }
+    push_message(mut out, id, mut ids, .User, environment_text(o.env))
+    out.push(',')
+}
+
+fn escaped(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    core.json.push_escaped(mut out, text)
+    out
+}
+
+fn environment_text(env: core.harness.codex.shared.Environment) -> Vec<u8> {
+    let text: Vec<u8> = []
+    core.harness.codex.shared.push_environment(mut text, env)
+    text
+}
+
+/// The skills message, escaped, with Codex's tags around a host's text that has none.
+fn skills_text(skills: [u8]) -> Vec<u8> {
+    if skills.starts_with(SKILLS_HEAD) { return escaped(skills) }
+    let text: Vec<u8> = []
+    out_frame(mut text, r"<skills_instructions>\n", skills, r"\n</skills_instructions>")
+    text
+}
+
+/// The `AGENTS.md` message, escaped. A host's text without Codex's frame gets it, so a session that opens
+/// again finds the message in its history. With `replaces`, the notice that the rules replace the old
+/// ones comes before them.
+fn rules_text(rules: [u8], replaces: bool) -> Vec<u8> {
+    let open: str = "\n\n<INSTRUCTIONS>\n"
+    let notice: str = if replaces { RULES_REPLACED } else { "" }
+    let text: Vec<u8> = []
+    let at = std.bytes.find(rules, 0, rules.len(), open)
+    if at == rules.len() || !rules.starts_with(RULES_HEAD) {
+        text.push_bytes(r"# AGENTS.md instructions\n\n<INSTRUCTIONS>\n")
+        out_frame(mut text, notice, rules, r"\n</INSTRUCTIONS>")
+        return text
+    }
+    core.json.push_escaped(mut text, rules[..at + open.len()])
+    out_frame(mut text, notice, rules[at + open.len()..], "")
+    text
+}
+
+fn out_frame(mut out: Vec<u8>, before: [u8], text: [u8], after: [u8]) {
+    out.push_bytes(before)
+    core.json.push_escaped(mut out, text)
+    out.push_bytes(after)
+}
+
+/// The texts of the last skills, rules and environment messages of a history, escaped, or empty.
+pub struct Sent {
+    pub skills: Vec<u8> = []
+    pub instructions: Vec<u8> = []
+    pub environment: Vec<u8> = []
+}
+
+/// Finds what `history` last sent of the skills, the rules and the environment.
+pub fn sent_rules(history: [Vec<u8>]) -> Sent {
+    let sent = Sent {}
+    let start: str = "\"content\":[{\"type\":\"input_text\",\"text\":\""
+    for entry in history {
+        let segment = entry[..]
+        let at: u64 = 0
+        while core.harness.next_item(segment, at) is .Some((from, to)) {
+            at = to
+            let item = segment[from..to]
+            if !item.starts_with("{\"type\":\"message\",\"id\":\"msg_") { continue }
+            let found = std.bytes.find(item, 0, item.len(), start)
+            if found == item.len() { continue }
+            let text = item[found + start.len()..item.len() - TEXT_END.len()]
+            if item[..found].ends_with("\"role\":\"developer\",") {
+                if text.starts_with(SKILLS_HEAD) { sent.skills = text.to_vec() }
+            } else if item[..found].ends_with("\"role\":\"user\",") {
+                if text.starts_with(RULES_HEAD) { sent.instructions = text.to_vec() }
+                if text.starts_with(core.harness.codex.shared.ENVIRONMENT_HEAD) { sent.environment = text.to_vec() }
+            }
+        }
+    }
+    sent
+}
+
+/// Appends the skills and the rules that differ from `sent`, as Codex does when it resumes a session: the
+/// new skills, then the rules that replace the old ones or a notice that they are gone, then a notice
+/// that no skill is left, then the environment when the directory changed.
+fn push_changes(mut out: Vec<u8>, o: Options, mut ids: Ids, sent: Sent) {
+    if !o.skills.is_empty() { push_change(mut out, o, mut ids, .Developer, skills_text(o.skills), sent.skills) }
+    let gone = sent.instructions.is_empty() || core.harness.same(RULES_REMOVED, sent.instructions)
+    if !o.instructions.is_empty() {
+        let rules = rules_text(o.instructions, false)
+        if rules[..] != sent.instructions {
+            push_change(mut out, o, mut ids, .User, if gone { move rules } else { rules_text(o.instructions, true) }, sent.instructions)
+        }
+    } else if !gone {
+        push_change(mut out, o, mut ids, .User, RULES_REMOVED, sent.instructions)
+    }
+    if o.skills.is_empty() && !sent.skills.is_empty() {
+        push_change(mut out, o, mut ids, .Developer, NO_SKILLS, sent.skills)
+    }
+    if sent.environment.is_empty() { return }
+    let environment = environment_text(o.env)
+    let line: str = "</cwd>"
+    let end = std.bytes.find(environment, 0, environment.len(), line) + line.len()
+    if !sent.environment[..].starts_with(environment[..end]) {
+        push_message(mut out, o.session_id, mut ids, .User, environment)
+        out.push(',')
+    }
+}
+
+/// Appends a message of `text` and a comma, or nothing when `sent` is that text.
+fn push_change(mut out: Vec<u8>, o: Options, mut ids: Ids, role: Role, text: [u8], sent: [u8]) {
+    if text == sent { return }
+    push_message(mut out, o.session_id, mut ids, role, text)
+    out.push(',')
+}
