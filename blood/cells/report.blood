@@ -1,0 +1,370 @@
+// What the host answers to the operations of a cell: the cell's own reports, its observer's timer, and its
+// nested calls. Ports `onReport`, `onNestedAnswer` and `onFired` of src/cells/cells.zig at 1ae7751b.
+namespace cells
+
+/// Takes the answer of operation `id`. False when no live cell sent it.
+pub fn Cells.answer(mut c: Cells, mut acts: Vec<Act>, mut next: u64, id: u64, status: u32, bytes: [u8]) -> bool {
+    for at in 0..c.cells.len() {
+        let slot = c.state.slots[at]
+        if slot.id == 0 { continue }
+        if slot.busy && c.cells[at].op == id {
+            c.on_report(mut acts, mut next, at, status, bytes)
+        } else if c.cells[at].timer == id {
+            c.on_fired(mut acts, mut next, at, clock(bytes))
+        } else {
+            let .Some(i) = c.cells[at].nested.find_index({ call => call.op == id }) else { continue }
+            c.on_nested(mut acts, mut next, at, i, status, bytes)
+        }
+        c.pump(mut acts, mut next)
+        return true
+    }
+    false
+}
+
+/// A nested call that a report asks for. The texts are values of the report.
+@derive(Copy)
+struct Asked { n: u32, tool: u32, input: u32, operation: Option<u32>, timer: bool }
+
+/// A text of a cell, or an image with its detail.
+struct Printed { image: bool, text: Vec<u8>, detail: Vec<u8> }
+
+/// A cell's report.
+struct Report {
+    calls: Vec<Asked> = []
+    /// The timers that `clearTimeout` stopped.
+    cleared: Vec<u32> = []
+    output: Vec<Printed> = []
+    /// The keys and values stored, each a value of the report.
+    stores: Vec<(u32, u32)> = []
+    /// `yield_control()` ran.
+    yields: bool = false
+    error: Option<u32> = .None
+    now: u64 = 0
+    /// The answers since the cell's last snapshot, and a fresh cell's seed and start time.
+    answers: Option<u32> = .None
+    deterministic: Option<u32> = .None
+}
+
+/// The items of the array `key`, which is absent or an array.
+fn items_of(d: core.json.Doc, n: u32, key: [u8]) -> Vec<u32> fails { core.json.Malformed } {
+    let found = d.member(n, key)?
+    let items: Vec<u32> = []
+    let .Some(list) = found else { return items }
+    if d.kind(list) != .Array { fail core.json.Malformed {} }
+    let next = d.first(list)
+    while next is .Some(at) {
+        items.push(at)
+        next = d.next(list, at)
+    }
+    items
+}
+
+/// The string `key` of `n`, or none when it is absent or `null`.
+fn string_of(d: core.json.Doc, n: u32, key: [u8]) -> Option<u32> fails { core.json.Malformed } {
+    let found = d.present(n, key)?
+    if found is .Some(at) && d.kind(at) != .String { fail core.json.Malformed {} }
+    found
+}
+
+/// The string `key` of `n`, which may be neither absent nor `null`.
+fn required(d: core.json.Doc, n: u32, key: [u8]) -> u32 fails { core.json.Malformed } {
+    let found = string_of(d, n, key)?
+    let .Some(at) = found else { fail core.json.Malformed {} }
+    at
+}
+
+fn read_report(d: core.json.Doc) -> Report fails { core.json.Malformed } {
+    let root = core.json.ROOT
+    let r = Report { yields: d.flag(root, "yield")?, error: string_of(d, root, "error")? }
+    let max = std.u32.MAX.to_u64()
+    for at in items_of(d, root, "calls")? {
+        let .Some(n) = d.uint(at, "id", max)? else { fail core.json.Malformed {} }
+        r.calls.push(Asked {
+            n: n.to_u32(),
+            tool: required(d, at, "tool")?,
+            input: required(d, at, "input")?,
+            operation: string_of(d, at, "operation_id")?,
+            timer: d.flag(at, "timer")?,
+        })
+    }
+    for at in items_of(d, root, "cleared")? { r.cleared.push(d.uint_at(at, max)?.to_u32()) }
+    r.output = read_output(d, items_of(d, root, "output")?)?
+    for at in items_of(d, root, "stores")? { r.stores.push((required(d, at, "key")?, required(d, at, "value")?)) }
+    r.now = d.uint(root, "now", std.u64.MAX)? ?? 0
+    r.answers = d.member(root, "answers")?
+    r.deterministic = d.member(root, "deterministic")?
+    r
+}
+
+fn read_output(d: core.json.Doc, items: [u32]) -> Vec<Printed> fails { core.json.Malformed } {
+    let output: Vec<Printed> = []
+    for at in items {
+        let text = string_of(d, at, "text")?
+        let url = string_of(d, at, "image_url")?
+        let detail = string_of(d, at, "detail")?
+        output.push(Printed {
+            image: url.is_some(),
+            text: match if url.is_some() { url } else { text } {
+                .Some(t) => d.text(t).to_vec(),
+                .None => [],
+            },
+            detail: match detail {
+                .Some(t) => d.text(t).to_vec(),
+                .None => b"high",
+            },
+        })
+    }
+    output
+}
+
+fn Cells.print(mut c: Cells, at: u64, output: [Printed]) {
+    for p in output {
+        if p.image { c.cells[at].seen.push_image(p.text, p.detail) } else { c.cells[at].seen.push_text(p.text) }
+    }
+}
+
+/// Takes the report of the cell at `at`: its output joins the observation, each nested call goes to the
+/// host or settles at once when no tool has its name, and the end of the cell goes to its observer or waits
+/// for a `wait`.
+fn Cells.on_report(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, status: u32, bytes: [u8]) {
+    // A report holds no raw line feed, so one ends it, and the cell's snapshot follows. A report without one
+    // drops the last snapshot, which no longer matches the cell.
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    c.cells[at].snapshot = if status == 0 && end < bytes.len() { bytes[end + 1..].to_vec() } else { [] }
+    let thawing = std.mem.replace(mut c.cells[at].thawing, false)
+    let .Ok(d) = try core.json.parse(bytes[..end]) else {
+        c.on_cell_end(mut acts, mut next, at, .Some(UNREADABLE))
+        return
+    }
+    let .Ok(r) = try read_report(d) else {
+        c.on_cell_end(mut acts, mut next, at, .Some(UNREADABLE))
+        return
+    }
+    c.cells[at].now = std.num.max(c.cells[at].now, r.now)
+    c.keep_answers(at, raw_of(d, r.answers), raw_of(d, r.deterministic))
+    if !thawing { c.print(at, r.output) }
+    for (key, value) in r.stores { put(mut c.cells[at].stores, c.hand, d.text(key), d.text(value)) }
+    if status != 0 {
+        let entries = std.mem.replace(mut c.cells[at].stores, [])
+        if !entries.is_empty() {
+            for s in entries { c.merge(s.hand, s.key, s.value) }
+            acts.push(.Writes { entries: move entries })
+        }
+        let failure: Option<[u8]> = if status == 1 { .None } else if r.error is .Some(n) { .Some(d.text(n)) } else { .Some(b"the cell failed") }
+        c.on_cell_end(mut acts, mut next, at, failure)
+        return
+    }
+    c.on_wait(mut acts, mut next, at, d, r)
+}
+
+/// A value as the report holds it, or empty.
+fn raw_of(d: core.json.Doc, n: Option<u32>) -> [u8] from { d } { if n is .Some(at) { d.raw(at) } else { "" } }
+
+const UNREADABLE: [u8; 46] = b"the cell's host sent a report that is not JSON"
+
+/// The cell ended, with the message of its `failure` if it has one.
+fn Cells.on_cell_end(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, failure: Option<[u8]>) {
+    let plan = core.cells.step(mut c.state, .Report { slot: at.to_u8(), ended: true, calls: 0, output: false })
+    if plan.abandon { c.abandon(mut acts, mut next, at) }
+    if plan.timer == .Cancel { c.cancel_timer(mut acts, mut next, at) }
+    c.cells[at].timer = 0
+    if plan.answer == .Ended && plan.call is .Some(call) {
+        let wall = c.cells[at].now.saturating_sub(c.cells[at].observed_at)
+        c.finish(mut acts, mut next, at, call, if failure is .Some(message) { .Failed { message } } else { .Completed }, wall)
+        return
+    }
+    // C5: the end waits for a `wait`, which reads the failure then.
+    if failure is .Some(message) { c.cells[at].failure = .Some(message.to_vec()) }
+}
+
+/// The cell runs on and waits for the calls of report `r`.
+fn Cells.on_wait(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, d: core.json.Doc, r: Report) {
+    // How many calls settle at once, after the report: those of no tool, and cleared timers.
+    let settled: u64 = 0
+    let first = true
+    for asked in r.calls {
+        let name = d.text(asked.tool)
+        let now = c.cells[at].now
+        if asked.timer {
+            // `setTimeout` is a timer of the host, whose answer runs the callback.
+            let op = send_timer(mut acts, mut next, clock(d.text(asked.input)))
+            c.cells[at].nested.push(Nested { n: asked.n, op, name: name.to_vec(), label: [], started_ms: now, timer: true })
+            continue
+        }
+        let .Some(tool) = c.tool_of(name) else {
+            let text: Vec<u8> = b"TOOL_NOT_AVAILABLE: no tool named \""
+            text.push_bytes(name)
+            text.push_bytes("\" is callable in this cell. The exec description lists the callable tools.")
+            c.queue(at, asked.n, .None, text, true)
+            settled += 1
+            continue
+        }
+        let output: Vec<u8> = if first && c.snapshots { c.pending_output(at.to_u8()) } else { [] }
+        first = false
+        let payload = c.nested_payload(at, asked, d, tool)
+        acts.push(.Tool { op: next, slot: at.to_u8(), payload: move payload, output: move output })
+        c.cells[at].nested.push(Nested { n: asked.n, op: next, name: move tool, label: label_of(d.text(asked.input)), started_ms: now, timer: false })
+        next += 1
+    }
+    for id in r.cleared {
+        let .Some(i) = c.cells[at].nested.find_index({ call => call.timer && call.n == id }) else { continue }
+        let op = c.cells[at].nested[i].op
+        cancel(mut acts, mut next, op)
+        c.cells[at].nested.retain({ call => call.op != op })
+        c.queue(at, id, .Some(b"null"), b"", false)
+        settled += 1
+    }
+    let slot = at.to_u8()
+    let plan = core.cells.step(mut c.state, .Report { slot, ended: false, calls: r.calls.len().to_u16(), output: !r.output.is_empty() })
+    c.carry(mut acts, mut next, at, plan)
+    if r.yields && c.observed(at) { c.yield_now(mut acts, mut next, at) }
+    for _ in 0..settled {
+        let plan = core.cells.step(mut c.state, .Settled(slot))
+        c.carry(mut acts, mut next, at, plan)
+    }
+}
+
+/// The name of the tool that a cell calls as `name`, as its harness or host defined it.
+fn Cells.tool_of(c: Cells, name: [u8]) -> Option<Vec<u8>> {
+    if c.harness_tools && nested_tool(c.claude, c.agents, name) { return .Some(name.to_vec()) }
+    for i in 0..c.host_names.len() {
+        if core.declaration.is_global_name(c.host_names[i], name) { return .Some(c.host_names[i].clone()) }
+        // An action is `tools.namespace.action`, and an MCP tool keeps its flat name.
+        let mcp = i < c.host_servers.len() && !c.host_servers[i].is_empty()
+        if !mcp && core.declaration.is_action_name(c.host_names[i], name) { return .Some(c.host_names[i].clone()) }
+    }
+    .None
+}
+
+fn Cells.nested_payload(c: Cells, at: u64, asked: Asked, d: core.json.Doc, tool: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"id\":\""
+    core.json.push_escaped(mut out, c.cells[at].call_id)
+    out.push_bytes("/code-")
+    core.json.push_uint(mut out, asked.n.to_u64())
+    out.push_bytes("\",\"name\":")
+    core.json.push_string(mut out, tool)
+    if asked.operation is .Some(id) {
+        out.push_bytes(",\"operation_id\":")
+        core.json.push_string(mut out, d.text(id))
+    }
+    out.push_bytes(",\"input\":")
+    out.push_bytes(d.text(asked.input))
+    out.push('}')
+    out
+}
+
+/// The `description` of a tool's input in parentheses, or empty without one that is a string.
+fn label_of(input: [u8]) -> Vec<u8> {
+    let .Ok(d) = try core.json.parse(input) else { return [] }
+    let .Ok(.Some(text)) = try d.string(core.json.ROOT, "description") else { return [] }
+    let label: Vec<u8> = b" ("
+    label.push_bytes(text)
+    label.push(')')
+    label
+}
+
+/// Takes the answer of nested call `i`, the text that the tool returns to a model. It joins the observation,
+/// and its structured result settles the call.
+fn Cells.on_nested(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, i: u64, status: u32, answer: [u8]) {
+    let op = c.cells[at].nested[i].op
+    let n = c.cells[at].nested[i].n
+    let ok = status == 0
+    if c.cells[at].nested[i].timer {
+        c.cells[at].now = std.num.max(c.cells[at].now, clock(answer))
+        c.queue(at, n, .Some(b"null"), b"", false)
+    } else {
+        let bytes = if c.claude && !ok { unwrapped(answer) } else { answer }
+        let name = c.cells[at].nested[i].name.clone()
+        let server: Vec<u8> = if ok { c.server_of(name) } else { [] }
+        if !server.is_empty() {
+            // The cell gets an MCP tool's `CallToolResult`, also when it reports an error, as Codex CLI
+            // resolves it (tests/oracle/codex/mcp.json).
+            let framed = (try frame(.Cell, server, bytes)).ok()
+            let failed = if framed is .Some(f) { f.is_error } else { true }
+            let text: [u8] = if framed is .Some(f) { f.json } else { INVALID_MCP }
+            c.push_ended(mut acts, at, i, if failed { .Failed } else { .Completed }, text)
+            c.cells[at].seen.push_returned(name, framed.is_some(), .None, b"", text)
+            c.queue(at, n, if framed is .Some(f) { .Some(f.json[..]) } else { .None }, text, framed.is_none())
+        } else {
+            c.push_ended(mut acts, at, i, if ok { .Completed } else { .Failed }, bytes)
+            let value = if c.claude { claude_value(name, ok, bytes) } else { codex_value(name, ok, bytes) }
+            c.cells[at].seen.push_returned(name, ok, value.exit_code, value.seconds, bytes)
+            match value.structured {
+                .None => c.queue(at, n, .None, bytes, !ok),
+                .Itself => c.queue(at, n, .Some(bytes), bytes, !ok),
+                .Made(made) => c.queue(at, n, .Some(made[..]), bytes, !ok),
+            }
+        }
+    }
+    c.cells[at].nested.retain({ call => call.op != op })
+    let plan = core.cells.step(mut c.state, .Settled(at.to_u8()))
+    c.carry(mut acts, mut next, at, plan)
+}
+
+/// An error of Claude Code's file tools without the tag that the direct catalog puts around it.
+fn unwrapped(text: [u8]) -> [u8] from { text } {
+    let open = b"<tool_use_error>"
+    let close = b"</tool_use_error>"
+    if text.len() < open.len() + close.len() || !text.starts_with(open) || !text.ends_with(close) { return text }
+    text[open.len()..text.len() - close.len()]
+}
+
+/// The MCP server of host tool `name`, or empty.
+fn Cells.server_of(c: Cells, name: [u8]) -> Vec<u8> {
+    for i in 0..c.host_names.len() {
+        if c.host_names[i] == name { return if i < c.host_servers.len() { c.host_servers[i].clone() } else { [] } }
+    }
+    []
+}
+
+/// The observer's timer fired at `now`. With nothing reported and quiet time left the observer holds for the
+/// rest of it, and otherwise it takes the running status.
+fn Cells.on_fired(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, now: u64) {
+    c.cells[at].timer = 0
+    c.cells[at].now = std.num.max(c.cells[at].now, now)
+    let quiet_ms = c.cells[at].quiet_ms
+    let quiet = quiet_ms > c.cells[at].yield_ms && !c.cells[at].seen.reported()
+    let plan = core.cells.step(mut c.state, .Fired { slot: at.to_u8(), quiet })
+    if plan.timer == .Quiet {
+        let left = c.cells[at].observed_at.saturating_add(quiet_ms).saturating_sub(c.cells[at].now)
+        c.cells[at].timer = send_timer(mut acts, mut next, left)
+        return
+    }
+    c.carry(mut acts, mut next, at, plan)
+}
+
+/// Carries out a plan for a cell that runs on: the next settled call goes to the cell, a held observer's
+/// timer stops, and a yield goes to the observer.
+fn Cells.carry(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, plan: core.cells.Plan) {
+    if plan.resolve {
+        let .Ok(payload) = try c.cells[at].resolves.remove(0) else { return }
+        c.send_cell(mut acts, mut next, at, move payload)
+    }
+    if plan.timer == .Cancel { c.cancel_timer(mut acts, mut next, at) }
+    if plan.answer != .Yielded { return }
+    let .Some(call) = plan.call else { return }
+    let now = c.cells[at].now
+    let wall = now.saturating_sub(c.cells[at].observed_at)
+    let calls = std.mem.replace(mut c.cells[at].nested, [])
+    let running: Vec<Running> = []
+    for i in 0..calls.len() {
+        if calls[i].timer { continue }
+        running.push(Running { name: calls[i].name, label: calls[i].label, started_ms: calls[i].started_ms })
+    }
+    let out = c.cells[at].seen.yields(c.state.slots[at].id, wall, running, now)
+    c.cells[at].nested = move calls
+    acts.push(.Result { call, ok: true, out })
+}
+
+/// Queues the settling of nested call `n` with the JSON `value`, or else with `text` as a string.
+fn Cells.queue(mut c: Cells, at: u64, n: u32, value: Option<[u8]>, text: [u8], failed: bool) {
+    let out: Vec<u8> = b"{\"id\":"
+    core.json.push_string(mut out, c.cells[at].call_id)
+    if c.snapshots { out.push_bytes(",\"snapshot\":true") }
+    out.push_bytes(",\"call\":")
+    core.json.push_uint(mut out, n.to_u64())
+    out.push_bytes(",\"value\":")
+    if value is .Some(json) { out.push_bytes(json) } else { core.json.push_string(mut out, text) }
+    out.push_bytes(if failed { ",\"failed\":true}" } else { ",\"failed\":false}" })
+    c.cells[at].resolves.push(move out)
+}

@@ -1,0 +1,209 @@
+// The Code Mode cell loop for the differential calls. One call of `run` opens a loop, carries out a list of
+// events, and prints what the loop asked its host for and the state it left after each.
+namespace capi
+
+/// The operations that wait for an answer.
+struct CellHost { open: Vec<(u64, CellOp)> = [] }
+
+@derive(Copy)
+enum CellOp { Cell, Tool, Timer }
+
+fn push_words(mut out: Vec<u8>, words: [[u8]]) {
+    for i in 0..words.len() {
+        if i > 0 { out.push(' ') }
+        out.push_bytes(words[i])
+    }
+    out.push('\n')
+}
+
+fn CellHost.carry(mut h: CellHost, mut out: Vec<u8>, acts: [cells.Act]) {
+    for act in acts {
+        match act {
+            .Cell { op, payload } => {
+                out.push_bytes("cell $op ")
+                out.push_bytes(payload)
+                h.open.push((op, .Cell))
+            },
+            .Tool { op, slot, payload, output } => {
+                out.push_bytes("tool $op $slot ")
+                out.push_bytes(payload)
+                out.push(' ')
+                out.push_bytes(output)
+                h.open.push((op, .Tool))
+            },
+            .Timer { op, ms } => {
+                out.push_bytes("timer $op $ms")
+                h.open.push((op, .Timer))
+            },
+            .Cancel { op, id } => {
+                out.push_bytes("cancel $op as $id")
+                h.open.retain({ other => other.0 != op })
+            },
+            .Result { call, ok, out: text } => {
+                out.push_bytes("result $call $ok ")
+                out.push_bytes(text)
+            },
+            .Started { slot, call } => out.push_bytes("started $slot $call"),
+            .Writes { entries } => {
+                out.push_bytes("writes")
+                for e in entries {
+                    out.push(' ')
+                    out.push_bytes(e.hand)
+                    out.push('|')
+                    out.push_bytes(e.key)
+                    out.push('|')
+                    out.push_bytes(e.value)
+                }
+            },
+            .Ended { op, call_id, n, name, status, result } => {
+                out.push_bytes("ended $op ")
+                out.push_bytes(call_id)
+                out.push_bytes(" $n ")
+                out.push_bytes(name)
+                out.push_bytes(match status {
+                    .Completed => " completed ",
+                    .Failed => " failed ",
+                    .Cancelled => " cancelled ",
+                })
+                out.push_bytes(result)
+            },
+        }
+        out.push('\n')
+    }
+}
+
+fn cells_of(d: core.json.Doc) -> cells.Cells {
+    let c = cells.Cells {
+        serial: number_in(d, 0, "serial", 0),
+        claude: flag_in(d, 0, "yes"),
+        agents: flag_in(d, 0, "agents"),
+        harness_tools: flag_in(d, 0, "harness_tools"),
+        host_names: texts_in(d, 0, "host_names"),
+        host_servers: texts_in(d, 0, "host_servers"),
+        all_tools: text_in(d, 0, "all_tools").to_vec(),
+        snapshots: flag_in(d, 0, "snapshots"),
+        lost_below: number_in(d, 0, "lost_below", 0).to_u32(),
+    }
+    c.state.limit = number_in(d, 0, "limit", 8).to_u8()
+    c
+}
+
+fn run_cells(mut out: Vec<u8>, d: core.json.Doc) {
+    let c = cells_of(d)
+    let host = CellHost {}
+    let next: u64 = 1
+    for e in items_in(d, 0, "events") {
+        let does = text_in(d, e, "do")
+        let n = number_in(d, e, "n", 0)
+        let status = number_in(d, e, "status", 0).to_u32()
+        let acts: Vec<cells.Act> = []
+        out.push_bytes("> ")
+        out.push_bytes(does)
+        out.push('\n')
+        let note: Vec<u8> = []
+        match std.bytes.to_str(does) ?? "" {
+            "call" => c.call(mut acts, mut next, n.to_u16(), text_in(d, e, "name"), text_in(d, e, "call_id"), text_in(d, e, "input"), number_in(d, e, "now", 0)),
+            "answer" if !host.open.is_empty() => {
+                let at = n % host.open.len()
+                let (op, kind) = host.open[at]
+                host.open.retain({ other => other.0 != op })
+                let taken = c.answer(mut acts, mut next, op, status, match kind {
+                    .Cell => text_in(d, e, "report"),
+                    .Tool => text_in(d, e, "result"),
+                    .Timer => text_in(d, e, "clock"),
+                })
+                note.push_bytes("$taken $op\n")
+            },
+            "stray" => {
+                let taken = c.answer(mut acts, mut next, n + 1000, status, text_in(d, e, "report"))
+                note.push_bytes("$taken\n")
+            },
+            "preempt" => c.preempt(mut acts, mut next),
+            "release" => c.release(mut acts, mut next, n.to_u16()),
+            "end" => c.end(mut acts, mut next),
+            "merge" => c.merge(text_in(d, e, "hand"), text_in(d, e, "key"), text_in(d, e, "value")),
+            "clear" => c.clear_stored(),
+            "hand" => { c.hand = text_in(d, e, "hand").to_vec() },
+            "thaw" => thaw_cell(mut c, mut acts, mut next, mut note, d, d.get(e, "cut") ?? e),
+            "take" => {
+                for s in 0..8u64 {
+                    if c.state.slots[s].id == 0 { continue }
+                    let output = c.pending_output(s.to_u8())
+                    let replay = c.take_replay(s.to_u8())
+                    let snapshot = c.take_snapshot(s.to_u8())
+                    let slot: Vec<u8> = b""
+                    core.json.push_uint(mut slot, s)
+                    push_words(mut note, [slot, output, snapshot, replay.answers, replay.start])
+                }
+            },
+            _ => {},
+        }
+        host.carry(mut out, acts)
+        out.push_bytes(note)
+        for s in c.state.slots {
+            if s.id == 0 { continue }
+            let observer = if s.observer is .Some(call) { call.to_u32() + 1 } else { 0 }
+            out.push_bytes("[${s.id} ${s.ended} $observer ${s.busy} ${s.timer} ${s.holding} ${s.nested} ${s.settled}]")
+        }
+        out.push_bytes(" ${c.state.next_id}")
+        for s in c.stored {
+            out.push(' ')
+            out.push_bytes(s.hand)
+            out.push('|')
+            out.push_bytes(s.key)
+            out.push_bytes("|${s.value.len()}")
+        }
+        out.push('\n')
+    }
+}
+
+fn thaw_cell(mut c: cells.Cells, mut acts: Vec<cells.Act>, mut next: u64, mut note: Vec<u8>, d: core.json.Doc, cut: u32) {
+    let id = number_in(d, cut, "id", 1).to_u32()
+    for s in c.state.slots { if s.id == id { return } }
+    let slot = c.thaw(mut acts, mut next, cells.Cut {
+        id,
+        call_id: text_in(d, cut, "call_id").to_vec(),
+        snapshot: text_in(d, cut, "snapshot").to_vec(),
+        start: text_in(d, cut, "start").to_vec(),
+        answers: text_in(d, cut, "answers").to_vec(),
+        output: text_in(d, cut, "output").to_vec(),
+    })
+    match slot {
+        .Some(at) => note.push_bytes("$at\n"),
+        .None => note.push_bytes("null\n"),
+    }
+}
+
+@export("zeptos_blood_probe_cells")
+pub fn probe_cells(reply: u64, kind: u32, input: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(input) else { return 0 }
+    let a = text_in(d, 0, "a")
+    let yes = flag_in(d, 0, "yes")
+    let out: Vec<u8> = []
+    match kind {
+        0 => run_cells(mut out, d),
+        1 => match try cells.parse_wait(a) {
+            .Ok(wait) => {
+                let ms: str = if wait.yield_ms is .Some(ms) { "$ms" } else { "null" }
+                out.push_bytes("${wait.id} $ms ${wait.terminate}")
+            },
+            .Err(refused) => {
+                out.push_bytes("${refused.plain} ")
+                out.push_bytes(refused.text)
+            },
+        },
+        2 => {
+            let .Some(blocks) = cells.read_blocks(a) else { return 0 }
+            out = move blocks
+        },
+        3 => match try cells.frame_mcp_result(yes, text_in(d, 0, "b"), a) {
+            .Ok(framed) => {
+                out.push_bytes("${framed.is_error} ")
+                out.push_bytes(framed.json)
+            },
+            .Err(_) => out.push_bytes(cells.INVALID_MCP),
+        },
+        _ => push_truth(mut out, cells.nested_tool(yes, flag_in(d, 0, "also"), a)),
+    }
+    Shim.give(reply, out)
+}
