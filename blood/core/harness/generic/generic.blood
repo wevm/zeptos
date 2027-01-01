@@ -55,9 +55,8 @@ const FIXED_BYTES: u64 = 48 * 1024
 pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
     let texts = o.system.len() + o.instructions.len() + o.skills.len()
     out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + o.host_tools.len() + FIXED_BYTES)
-    out.push_bytes("{\"model\":")
-    core.json.push_string(mut out, o.model)
-    out.push_bytes(",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"system\",\"content\":\"")
+    core.protocol.chat.push_head(mut out, o.model)
+    out.push_bytes("{\"role\":\"system\",\"content\":\"")
     if o.system.is_empty() {
         core.harness.codex.shared.push(mut out, core.harness.codex.shared.BASE)
     } else {

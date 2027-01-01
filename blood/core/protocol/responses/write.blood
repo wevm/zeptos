@@ -90,11 +90,11 @@ fn push_metadata(mut out: Vec<u8>, tail: Tail) {
     out.push_bytes(",\"thread_id\":")
     core.json.push_string(mut out, id)
     out.push_bytes(",\"x-codex-turn-metadata\":\"{\\\"session_id\\\":\\\"")
-    push_escaped_twice(mut out, id)
+    core.json.push_escaped_twice(mut out, id)
     out.push_bytes("\\\",\\\"thread_id\\\":\\\"")
-    push_escaped_twice(mut out, id)
+    core.json.push_escaped_twice(mut out, id)
     out.push_bytes("\\\",\\\"turn_id\\\":\\\"")
-    push_escaped_twice(mut out, id)
+    core.json.push_escaped_twice(mut out, id)
     out.push(':')
     core.json.push_uint(mut out, tail.turn.to_u64())
     out.push_bytes("\\\",\\\"request_kind\\\":\\\"")
@@ -108,9 +108,9 @@ fn push_metadata(mut out: Vec<u8>, tail: Tail) {
         return
     }
     out.push_bytes("turn\\\",\\\"model\\\":\\\"")
-    push_escaped_twice(mut out, tail.model)
+    core.json.push_escaped_twice(mut out, tail.model)
     out.push_bytes("\\\",\\\"reasoning_effort\\\":\\\"")
-    push_escaped_twice(mut out, tail.effort)
+    core.json.push_escaped_twice(mut out, tail.effort)
     out.push_bytes("\\\"}\"}")
 }
 
@@ -119,13 +119,6 @@ fn push_member(mut out: Vec<u8>, name: str, value: [u8]) {
     out.push_bytes("\\\"")
     out.push_bytes(name)
     out.push_bytes("\\\":\\\"")
-    push_escaped_twice(mut out, value)
+    core.json.push_escaped_twice(mut out, value)
     out.push_bytes("\\\",")
-}
-
-/// Appends a string inside a JSON string, so each escape is escaped again.
-fn push_escaped_twice(mut out: Vec<u8>, text: [u8]) {
-    let once: Vec<u8> = []
-    core.json.push_escaped(mut once, text)
-    core.json.push_escaped(mut out, once)
 }

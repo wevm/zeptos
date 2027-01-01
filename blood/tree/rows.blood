@@ -280,7 +280,7 @@ fn Table.restore_reports(mut t: Table, id: u32, journals: [u8], entries: [Entry]
             let held = t.status(to) == .Closed
             if !held {
                 journal.read(to, entries)
-                for e in journal.entries { if contains(journals[e.from..e.to], key) { held = true } }
+                for e in journal.entries { if core.text.contains(journals[e.from..e.to], key) { held = true } }
             }
             if held { t.acknowledge(to, key) } else { t.deliver_report(id, i, to) }
         }

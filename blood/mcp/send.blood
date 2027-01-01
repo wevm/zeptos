@@ -175,9 +175,7 @@ pub fn push_tool_name(mut out: Vec<u8>, server: [u8], tool: [u8]) {
     for c in tool { out.push(normalized(c)) }
 }
 
-fn normalized(c: u8) -> u8 { if is_alphanumeric(c) || c == '-' { c } else { '_' } }
-
-fn is_alphanumeric(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || core.json.is_digit(c) }
+fn normalized(c: u8) -> u8 { if core.text.is_alphanumeric(c) || c == '-' { c } else { '_' } }
 
 /// Whether `name` can name a server: it is not empty and keeps each character of a tool name, so the
 /// model's name for each of its tools starts with `mcp__<name>__`.

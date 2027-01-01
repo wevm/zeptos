@@ -251,13 +251,6 @@ fn write(out: *core.json.Out, kind: u32, flags: u32, n: u32, a: []const u8, b: [
         },
         1 => try messages.writeTextMessage(out, if (flags & 1 == 0) .user else .assistant, a),
         2 => try chat.writeHead(out, a),
-        3 => try chat.writeTool(out, .{ .name = a, .description = b, .parameters = c }),
-        4 => try chat.writeLimits(out, .{
-            .model = "",
-            .messages = &.{},
-            .max_tokens = if (flags & 1 == 0) null else n,
-            .effort = a,
-        }),
         5 => try chat.writeTextMessage(out, switch (flags % 3) {
             0 => .system,
             1 => .user,

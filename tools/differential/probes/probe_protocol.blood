@@ -248,8 +248,6 @@ pub fn probe_write(reply: u64, kind: u32, flags: u32, n: u32, a: [u8], b: [u8], 
         },
         1 => core.protocol.messages.push_text_message(mut out, if flags & 1 == 0 { .User } else { .Assistant }, a),
         2 => core.protocol.chat.push_head(mut out, a),
-        3 => core.protocol.chat.push_tool(mut out, a, b, c),
-        4 => core.protocol.chat.push_limits(mut out, if flags & 1 == 0 { .None } else { .Some(n) }, a),
         5 => core.protocol.chat.push_text_message(mut out, match flags % 3 {
             0 => .System,
             1 => .User,

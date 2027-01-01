@@ -246,7 +246,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
     } else if (kind < 14) {
       const given = () => encoder.encode(`${random.text()}x`)
       const maybe = () => encoder.encode(random.text())
-      const values = [random.below(10), random.below(64), random.below(100_000), given(), maybe(), given()]
+      const values = [random.pick([0, 1, 2, 5, 6, 7, 8, 9]), random.below(64), random.below(100_000), given(), maybe(), given()]
       yield { name: 'write', returns: 'result', values }
     } else if (kind === 14) {
       const group = () => random.pick(['', ',"thought_signature":"s"', ',"a":1'])

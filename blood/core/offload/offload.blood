@@ -303,12 +303,10 @@ fn Call.hand_ref(c: Call) -> Vec<u8> {
         shift -= 4
         let digit = (hash >> shift & 15).to_u8()
         if name.is_empty() && digit == 0 && shift > 0 { continue }
-        name.push(hex(digit))
+        name.push(core.text.hex(digit))
     }
     name
 }
-
-fn hex(digit: u8) -> u8 { if digit < 10 { '0' + digit } else { 'a' + (digit - 10) } }
 
 /// What the command printed, from the base64 of its end and the bytes of all of it. The cut can split a
 /// character, whose rest goes too. JSON holds only UTF-8, and a command can print any byte.
@@ -350,8 +348,8 @@ fn Call.call(mut c: Call, script: [u8], phase: Phase, side: Side, name: str, arg
     // The key's bytes from the lowest one on.
     for i in 0..8 {
         let byte = (c.key >> (i * 8) & 255).to_u8()
-        input.push(hex(byte >> 4))
-        input.push(hex(byte & 15))
+        input.push(core.text.hex(byte >> 4))
+        input.push(core.text.hex(byte & 15))
     }
     input.push('"')
     for arg in args {

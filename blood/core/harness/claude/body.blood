@@ -65,9 +65,9 @@ pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
     }
     // The id is a JSON string that holds JSON, so its values are escaped twice.
     out.push_bytes("],\"metadata\":{\"user_id\":\"{\\\"device_id\\\":\\\"")
-    core.harness.wire.push_escaped_twice(mut out, o.device_id)
+    core.json.push_escaped_twice(mut out, o.device_id)
     out.push_bytes("\\\",\\\"account_uuid\\\":\\\"\\\",\\\"session_id\\\":\\\"")
-    core.harness.wire.push_escaped_twice(mut out, o.session_id)
+    core.json.push_escaped_twice(mut out, o.session_id)
     out.push_bytes("\\\"}\"},\"stream\":true}")
 }
 

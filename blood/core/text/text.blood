@@ -85,3 +85,6 @@ pub fn trim_left(text: [u8], drop: u8) -> [u8] from { text } {
     while at < text.len() && text[at] == drop { at += 1 }
     text[at..]
 }
+
+/// Whether `part` occurs in `text`.
+pub fn contains(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }

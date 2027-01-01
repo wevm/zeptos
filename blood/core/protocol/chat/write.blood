@@ -1,43 +1,16 @@
-// The writers of a Chat Completions request. History arrives as message objects already written, so a
-// request is a head, the messages, a list of tools and the limits.
+// The writers of a Chat Completions request's head and messages. History arrives as message objects
+// already written.
 namespace core.protocol.chat
 
 @derive(Copy)
 pub enum Role { System, User, Assistant }
 
 /// Appends the request up to its first message. The caller appends the messages, joined with commas, then
-/// `]`, a `tools` member or none, and `push_limits`.
+/// `]` and the members after them.
 pub fn push_head(mut out: Vec<u8>, model: [u8]) {
     out.push_bytes("{\"model\":")
     core.json.push_string(mut out, model)
     out.push_bytes(",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[")
-}
-
-/// Appends one function tool. `parameters` is its JSON schema, copied as it is.
-pub fn push_tool(mut out: Vec<u8>, name: [u8], description: [u8], parameters: [u8]) {
-    assert !name.is_empty()
-    assert !parameters.is_empty()
-    out.push_bytes("{\"type\":\"function\",\"function\":{\"name\":")
-    core.json.push_string(mut out, name)
-    out.push_bytes(",\"description\":")
-    core.json.push_string(mut out, description)
-    out.push_bytes(",\"parameters\":")
-    out.push_bytes(parameters)
-    out.push_bytes("}}")
-}
-
-/// Appends the end of the request: the output limit, the reasoning effort unless it is empty, and the
-/// brace that closes the body.
-pub fn push_limits(mut out: Vec<u8>, max_tokens: Option<u32>, effort: [u8]) {
-    if max_tokens is .Some(limit) {
-        out.push_bytes(",\"max_tokens\":")
-        core.json.push_uint(mut out, limit.to_u64())
-    }
-    if !effort.is_empty() {
-        out.push_bytes(",\"reasoning_effort\":")
-        core.json.push_string(mut out, effort)
-    }
-    out.push('}')
 }
 
 /// Appends one message whose content is a text.
