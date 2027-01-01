@@ -1,0 +1,165 @@
+// What the bridge reads of a Messages request, and the hashes that recognize a conversation the
+// process already holds.
+namespace claude_code
+
+/// A request that no process can serve.
+@derive(Copy)
+pub struct InvalidRequest {}
+
+@derive(Copy, Eq)
+enum Role { User, Assistant }
+
+/// A user or assistant message. `content` is its node in the request's document.
+@derive(Copy)
+struct Message {
+    role: Role
+    content: u32
+    hash: u64
+}
+
+/// The parts of a Messages request the bridge reads.
+struct Request {
+    model: Vec<u8>
+    effort: Option<Vec<u8>>
+    /// `system` and the system-role messages, joined by blank lines.
+    system: Vec<u8>
+    tools: Vec<u32>
+    /// A hash of everything a process is started with: model, effort, system, and tools.
+    config: u64
+    /// The user and assistant messages, in order.
+    messages: Vec<Message>
+}
+
+/// The document of `bytes`, an object that names no key twice at any depth.
+fn read_object(bytes: [u8]) -> core.json.Doc fails { core.json.Malformed } {
+    let d = core.json.parse(bytes)?
+    if d.kind(core.json.ROOT) != .Object || d.repeats(core.json.ROOT) { fail core.json.Malformed {} }
+    d
+}
+
+/// The items of an array, or none for any other value.
+fn items(d: core.json.Doc, n: u32) -> Vec<u32> {
+    let list: Vec<u32> = []
+    if d.kind(n) != .Array { return move list }
+    let next = d.first(n)
+    while next is .Some(at) {
+        list.push(at)
+        next = d.next(n, at)
+    }
+    list
+}
+
+/// The boolean member `key` of `n`, or none for another kind.
+fn flag(d: core.json.Doc, n: u32, key: [u8]) -> Option<bool> {
+    match d.kind(d.get(n, key)?) {
+        .True => .Some(true),
+        .False => .Some(false),
+        _ => .None,
+    }
+}
+
+/// The `type` of a content block or an event, or nothing.
+fn type_of(d: core.json.Doc, n: u32) -> [u8] from { d } { d.get_text(n, "type") ?? b"" }
+
+/// Reads the request that `d` holds.
+fn read_request(d: core.json.Doc) -> Request fails { InvalidRequest } {
+    let root = core.json.ROOT
+    let .Some(model) = d.get_text(root, "model") else { fail InvalidRequest {} }
+    let effort: Option<Vec<u8>> = .None
+    if d.get(root, "output_config") is .Some(at) {
+        if d.get_text(at, "effort") is .Some(text) { effort = .Some(text.to_vec()) }
+    }
+    let system: Vec<u8> = []
+    if d.get(root, "system") is .Some(at) { push_texts(mut system, d, at)? }
+    let .Some(sent) = d.get(root, "messages") else { fail InvalidRequest {} }
+    if d.kind(sent) != .Array { fail InvalidRequest {} }
+    let messages: Vec<Message> = []
+    for at in items(d, sent) {
+        let .Some(role) = d.get_text(at, "role") else { fail InvalidRequest {} }
+        let .Some(content) = d.get(at, "content") else { fail InvalidRequest {} }
+        if role == b"system" {
+            push_texts(mut system, d, content)?
+            continue
+        }
+        let speaker: Role = if role == b"user" { .User } else if role == b"assistant" { .Assistant } else { fail InvalidRequest {} }
+        messages.push(Message { role: speaker, content, hash: hash_message(d, speaker, content) })
+    }
+    let tools: Vec<u32> = []
+    if d.get(root, "tools") is .Some(at) {
+        if d.kind(at) != .Array { fail InvalidRequest {} }
+        tools = items(d, at)
+    }
+    let h = std.hash.WyHash.new(0)
+    hash_part(mut h, model)
+    hash_part(mut h, effort ?? b"")
+    hash_part(mut h, system)
+    let written: Vec<u8> = []
+    for tool in tools {
+        written.clear()
+        core.value.push(mut written, d, tool)
+        hash_part(mut h, written)
+    }
+    Request { model: model.to_vec(), effort, system, tools, config: h.finish(), messages }
+}
+
+/// Appends the texts of `n`, a string or an array of blocks, with a blank line between two.
+fn push_texts(mut out: Vec<u8>, d: core.json.Doc, n: u32) fails { InvalidRequest } {
+    if d.kind(n) == .String {
+        push_part(mut out, d.text(n))
+        return
+    }
+    if d.kind(n) != .Array { fail InvalidRequest {} }
+    for block in items(d, n) { push_part(mut out, d.get_text(block, "text") ?? b"") }
+}
+
+fn push_part(mut out: Vec<u8>, text: [u8]) {
+    if text.is_empty() { return }
+    if !out.is_empty() { out.push_bytes("\n\n") }
+    out.push_bytes(text)
+}
+
+fn hash_part(mut h: std.hash.WyHash, text: [u8]) {
+    h.update(text)
+    h.update(b"\0")
+}
+
+/// The hash of a message as the engine sends it back: its text, tool calls, tool results, and media,
+/// without thinking or cache marks, which the engine may move or drop between requests.
+fn hash_message(d: core.json.Doc, role: Role, content: u32) -> u64 {
+    let h = std.hash.WyHash.new(0)
+    h.update(if role == .User { b"user"[..] } else { b"assistant"[..] })
+    if d.kind(content) == .String { hash_text(mut h, d.text(content)) }
+    // The blocks still to read, the next one last. Each pass takes one out of the document.
+    let left = items(d, content)
+    left.reverse()
+    while left.try_pop() is .Some(block) {
+        let kind = type_of(d, block)
+        if kind == b"text" {
+            hash_text(mut h, d.get_text(block, "text") ?? b"")
+        } else if kind == b"tool_use" {
+            h.update(b"u")
+            hash_part(mut h, d.get_text(block, "id") ?? b"")
+        } else if kind == b"tool_result" {
+            h.update(b"r")
+            hash_part(mut h, d.get_text(block, "tool_use_id") ?? b"")
+            let .Some(inner) = d.get(block, "content") else { continue }
+            if d.kind(inner) == .String { hash_text(mut h, d.text(inner)) }
+            let blocks = items(d, inner)
+            blocks.reverse()
+            left.append_move(move blocks)
+        } else if is_media(kind) {
+            h.update(kind)
+            let .Some(source) = d.get(block, "source") else { continue }
+            hash_part(mut h, d.get_text(source, "data") ?? d.get_text(source, "url") ?? b"")
+        }
+    }
+    h.finish()
+}
+
+fn hash_text(mut h: std.hash.WyHash, text: [u8]) {
+    if text.is_empty() { return }
+    h.update(b"t")
+    hash_part(mut h, text)
+}
+
+fn is_media(kind: [u8]) -> bool { kind == b"image" || kind == b"document" }

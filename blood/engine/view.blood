@@ -26,11 +26,12 @@ fn push_text(mut out: Vec<u8>, text: [u8]) {
 fn bit(on: bool, value: u8) -> u8 { if on { value } else { 0 } }
 
 /// The phase, flags (stopped 1, yielded 2, manual compaction 4, journal 8, a steer's hooks asked 16, a running turn 32,
-/// broken 64, a record to store 128), then the model, the running request's id, the effort a child inherits, the active hand, and why the session broke.
+/// broken 64, a record to store 128), a byte that is 1 once the host asked for a yield, then the model, the running request's id, the effort a child inherits, the active hand, and why the session broke.
 pub fn Engine.push_view(e: Engine, mut out: Vec<u8>) {
     out.push(e.phase.code())
     out.push(bit(e.stopped, 1) | bit(e.yielded, 2) | bit(e.comp.manual, 4) | bit(e.set.journal, 8)
         | bit(!e.asked.steers.is_empty(), 16) | bit(e.queue.turn != .Idle, 32) | bit(e.broken.is_some(), 64) | bit(!e.log.stores.is_empty(), 128))
+    out.push(bit(e.yield_asked, 1))
     push_text(mut out, e.set.model)
     push_text(mut out, e.run.id)
     let effort = e.child_effort()

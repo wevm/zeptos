@@ -1,0 +1,7 @@
+/// The Claude Code bridge: one `claude` process stands in for the Messages API of a session.
+Package {
+    name: "claude_code"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

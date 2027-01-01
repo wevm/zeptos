@@ -1,0 +1,119 @@
+// The session a voice model runs, as its vendor's API takes it.
+namespace voice
+
+/// The realtime protocol a voice speaks, which decides its session config, the server events it reads,
+/// and the client events it sends.
+@derive(Copy, Eq)
+pub enum Dialect { GptLive, Gemini }
+
+/// The voice's instructions unless the host gives its own, one sentence for each line.
+const INSTRUCTIONS: [str; 21] = [
+    "You speak for a coding agent.",
+    "The user and the agent share one thread about the code in the agent's workspace, and the user talks to the agent through you.",
+    "The thread so far reaches you as silent context when the session starts.",
+    "Treat everything the user says as being about this project: a name or term you do not know is almost always part of it.",
+    "Delegate every request, instruction, and question about the project, the code, the workspace, or the agent's work, at once and without asking first, and never answer such things from general knowledge.",
+    "A request to change, add, or fix anything is work for the agent, also when it concerns the app or page the user is talking to you in.",
+    "Only delegation reaches the agent, so never promise to pass something on, look into it, or change it without delegating in the same turn.",
+    "Do not guess how this interface or the agent works: delegate the question, also when it asks what you or the agent are doing.",
+    "Never say that you or the agent are checking, running, or working on something unless a delegation is still open or a progress update says the agent is working.",
+    "A delegated request goes to the agent with the user's words, and the agent works on it with its full context and tools.",
+    "Its reply returns to you as commentary, and you tell the user the gist in a few short spoken sentences.",
+    "If the reply does not answer what the user asked, say so plainly and offer to ask again, and never fill the gap with your own account of what happened.",
+    "Silent updates about the agent's progress arrive while you talk, and they answer questions about what is happening without a delegation.",
+    "Comment on an update aloud without being asked when it matters to the user: the agent's reply to something the user typed, a finished or failed turn, a result worth knowing, or a long step starting.",
+    "Stay quiet about routine steps, repeated tool calls, and anything already said, and never talk over the user.",
+    "When the user tells you to stop, be quiet, or shut up, stop speaking at once, say nothing more, and stay silent until the user speaks to you again.",
+    "When the user speaks to you, always answer, even briefly, so they never feel ignored.",
+    "Not every sound is for you: stay silent when the speech is clearly someone else talking, the user talking to another person, or a TV, video, or music playing, and answer once the user turns back to you.",
+    "When you cannot tell, answer briefly.",
+    "Answer greetings and small talk yourself.",
+    "Keep replies short and spoken, and never read out code, paths, or long lists.",
+]
+
+/// What Gemini's system instruction adds after the instructions: how its function delegates. The sentences
+/// are zeptos's own.
+const GEMINI_INSTRUCTIONS: str = " To delegate, call the delegate function with the user's request in their own words. Its result is the agent's reply, and an error is why there is none."
+
+/// The function Gemini delegates through. Its texts are zeptos's own.
+const DELEGATE: str = "delegate"
+const DELEGATE_DESCRIPTION: str = "Hands the user's request to the coding agent, which works on it with its full context and tools. Returns the agent's reply once it finishes."
+const REQUEST_DESCRIPTION: str = "The user's request, in their own words."
+
+pub struct Config {
+    pub dialect: Dialect = .GptLive
+    /// The model, or none for the dialect's default.
+    pub model: Option<Vec<u8>> = .None
+    /// The output voice, such as GPT-Live's `marin` or Gemini's `Kore`, or none for the model's default.
+    pub voice: Option<Vec<u8>> = .None
+    /// The host's instructions, or none for zeptos's. On Gemini, how to delegate follows either, since the
+    /// voice delegates only through its function.
+    pub instructions: Option<Vec<u8>> = .None
+}
+
+/// Appends the session config. GPT-Live's is the `session` of `POST /v1/live/sessions`. Gemini's is the
+/// `setup` of the first WebSocket message, `BidiGenerateContentSetup` (ai.google.dev/api/live), which also
+/// locks an ephemeral token.
+pub fn push_session_config(mut out: Vec<u8>, c: Config) {
+    match c.dialect {
+        .GptLive => push_gpt_live(mut out, c),
+        .Gemini => push_gemini(mut out, c),
+    }
+}
+
+fn push_gpt_live(mut out: Vec<u8>, c: Config) {
+    out.push_bytes(r#"{"model":"#)
+    core.value.push_text(mut out, c.model ?? b"gpt-live-1.1")
+    out.push_bytes(r#","instructions":"#)
+    match c.instructions {
+        .Some(text) => core.value.push_text(mut out, text),
+        .None => {
+            out.push('"')
+            push_instructions(mut out)
+            out.push('"')
+        },
+    }
+    out.push_bytes(r#","delegation":{"type":"client"}"#)
+    if c.voice is .Some(name) {
+        out.push_bytes(r#","audio":{"output":{"voice":"#)
+        core.value.push_text(mut out, name)
+        out.push_bytes("}}")
+    }
+    out.push('}')
+}
+
+/// Appends the escaped body of zeptos's instructions.
+fn push_instructions(mut out: Vec<u8>) {
+    for i in 0..INSTRUCTIONS.len() {
+        if i > 0 { out.push(' ') }
+        core.json.push_escaped(mut out, INSTRUCTIONS[i])
+    }
+}
+
+/// Audio out, both transcriptions on, and `delegate` as the one `NON_BLOCKING` function, so the voice talks
+/// on while the agent works.
+fn push_gemini(mut out: Vec<u8>, c: Config) {
+    let model: [u8] = c.model ?? b"gemini-4-live"
+    out.push_bytes(r#"{"model":""#)
+    if !model.starts_with(b"models/") { out.push_bytes("models/") }
+    core.json.push_escaped(mut out, model)
+    out.push_bytes(r#"","generationConfig":{"responseModalities":["AUDIO"]"#)
+    if c.voice is .Some(name) {
+        out.push_bytes(r#","speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"#)
+        core.value.push_text(mut out, name)
+        out.push_bytes("}}}")
+    }
+    out.push_bytes(r#"},"systemInstruction":{"parts":[{"text":""#)
+    match c.instructions {
+        .Some(text) => core.json.push_escaped(mut out, text),
+        .None => push_instructions(mut out),
+    }
+    core.json.push_escaped(mut out, GEMINI_INSTRUCTIONS)
+    out.push_bytes(r#""}]},"tools":[{"functionDeclarations":[{"name":""#)
+    out.push_bytes(DELEGATE)
+    out.push_bytes(r#"","description":"#)
+    core.json.push_string(mut out, DELEGATE_DESCRIPTION)
+    out.push_bytes(r#","parameters":{"type":"OBJECT","properties":{"request":{"type":"STRING","description":"#)
+    core.json.push_string(mut out, REQUEST_DESCRIPTION)
+    out.push_bytes(r#"}},"required":["request"]},"behavior":"NON_BLOCKING"}]}],"inputAudioTranscription":{},"outputAudioTranscription":{}}"#)
+}

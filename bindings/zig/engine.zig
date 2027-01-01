@@ -163,6 +163,8 @@ pub const Engine = struct {
     stopped: bool = false,
     /// The engine stopped for a yield, and every record it made is stored.
     yielded: bool = false,
+    /// The host asked for a yield.
+    yield_asked: bool = false,
     /// A manual compaction runs in place of a turn.
     manual: bool = false,
     journal_on: bool = false,
@@ -182,6 +184,7 @@ pub const Engine = struct {
 
     /// The directory a trace build writes its traces to.
     pub const trace_dir: ?[]const u8 = null;
+    pub const trace_log: std.ArrayList(u8) = .empty;
 
     pub fn open(gpa: std.mem.Allocator, limits: Limits, sink: Sink) Error!*Engine {
         const self = try gpa.create(Engine);
@@ -268,6 +271,7 @@ pub const Engine = struct {
         self.asking = flags & 16 != 0;
         self.running = flags & 32 != 0;
         self.storing = flags & 128 != 0;
+        self.yield_asked = from.byte() != 0;
         self.model = from.text();
         self.request_id = from.text();
         self.effort = from.text();

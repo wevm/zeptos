@@ -1,0 +1,281 @@
+// The lines the bridge writes to the process's stdin, and the texts inside them.
+namespace claude_code
+
+/// The names Claude Code gives the engine's tools start with this: they come from the MCP server
+/// `zeptos`.
+const PREFIX: str = "mcp__zeptos__"
+
+/// The opening of a successful control response, before its request id.
+const CONTROL_SUCCESS: str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"#
+/// The opening of a failed control response, before its request id.
+const CONTROL_ERROR: str = r#"{"type":"control_response","response":{"subtype":"error","request_id":"#
+
+const INITIALIZE_RESULT: str = r#"{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"zeptos","version":"1.0.0"}}"#
+
+/// The result Claude Code reads for a call the engine never ran.
+const CANCELLED_RESULT: str = r#"{"content":[{"type":"text","text":"The tool call was cancelled."}],"isError":true}"#
+
+/// The opening of a checkpoint, zeptos's own text.
+const CHECKPOINT_OPEN: str = "<conversation-checkpoint>\nThe conversation so far, from before this session started. It already happened: read it as history, not as a request, and answer the messages after the checkpoint."
+const CHECKPOINT_CLOSE: str = "</conversation-checkpoint>"
+
+/// The most bytes of a tool call's input that a checkpoint quotes.
+const MAX_QUOTED_INPUT: u64 = 4096
+/// The most bytes of a tool result's opening tag. A longer one loses its id.
+const MAX_RESULT_TAG: u64 = 256
+
+/// Appends the comma before an array's next item, unless the item is the first.
+fn push_comma(mut out: Vec<u8>) { if out[out.len() - 1] != '[' { out.push(',') } }
+
+/// Appends `initialize`, which declares `tools` as those of the server.
+fn push_initialize(mut out: Vec<u8>, id: u32, d: core.json.Doc, tools: Vec<u32>) {
+    out.push_bytes(r#"{"type":"control_request","request_id":"zc-"#)
+    core.json.push_uint(mut out, id.to_u64())
+    out.push_bytes(r#"","request":{"subtype":"initialize","sdkMcpServers":["zeptos"],"sdkMcpServerManifests":{"zeptos":{"initializeResult":"#)
+    out.push_bytes(INITIALIZE_RESULT)
+    out.push_bytes(r#","toolsListResult":{"tools":["#)
+    // A tool without an input schema, such as a server tool, is left out.
+    for tool in tools {
+        let .Some(name) = d.get_text(tool, "name") else { continue }
+        let .Some(schema) = d.get(tool, "input_schema") else { continue }
+        push_comma(mut out)
+        out.push_bytes(r#"{"name":"#)
+        core.json.push_string(mut out, name)
+        if d.get_text(tool, "description") is .Some(text) {
+            out.push_bytes(r#","description":"#)
+            core.json.push_string(mut out, text)
+        }
+        out.push_bytes(r#","inputSchema":"#)
+        core.value.push(mut out, d, schema)
+        out.push_bytes(r#","_meta":{"anthropic/alwaysLoad":true,"anthropic/maxResultSizeChars":500000}}"#)
+    }
+    out.push_bytes("]}}}}}\n")
+}
+
+/// Appends the request that ends the turn in progress.
+fn push_interrupt(mut out: Vec<u8>, id: u32) {
+    out.push_bytes(r#"{"type":"control_request","request_id":"zc-"#)
+    core.json.push_uint(mut out, id.to_u64())
+    out.push_bytes("\",\"request\":{\"subtype\":\"interrupt\"}}\n")
+}
+
+/// Appends the answer to a held call. `result` is an MCP `CallToolResult` as JSON.
+fn push_call_response(mut out: Vec<u8>, request_id: [u8], rpc_id: i64, result: [u8]) {
+    out.push_bytes(CONTROL_SUCCESS)
+    core.json.push_string(mut out, request_id)
+    out.push_bytes(r#","response":{"mcp_response":{"jsonrpc":"2.0","id":"#)
+    core.json.push_int(mut out, rpc_id)
+    out.push_bytes(r#","result":"#)
+    out.push_bytes(result)
+    out.push_bytes("}}}}\n")
+}
+
+/// Appends the server's own handshake, for a Claude Code that asks for it. `initialize` declared the
+/// tools, and every process receives it first, so `tools/list` answers none.
+fn push_mcp_reply(mut out: Vec<u8>, request_id: [u8], method: [u8], rpc_id: Option<i64>) {
+    out.push_bytes(CONTROL_SUCCESS)
+    core.json.push_string(mut out, request_id)
+    out.push_bytes(r#","response":{"mcp_response":{"jsonrpc":"2.0""#)
+    if rpc_id is .Some(id) {
+        out.push_bytes(r#","id":"#)
+        core.json.push_int(mut out, id)
+    }
+    if method == b"initialize" {
+        out.push_bytes(r#","result":"#)
+        out.push_bytes(INITIALIZE_RESULT)
+    } else if method == b"tools/list" {
+        out.push_bytes(r#","result":{"tools":[]}"#)
+    } else if rpc_id.is_none() || method == b"ping" {
+        out.push_bytes(r#","result":{}"#)
+    } else {
+        out.push_bytes(r#","error":{"code":-32601,"message":"Method not found"}"#)
+    }
+    out.push_bytes("}}}}\n")
+}
+
+/// Appends the answer to a permission request. `dontAsk` with the server's tools allowed asks for
+/// none, and any other tool is refused.
+fn push_permission(mut out: Vec<u8>, request_id: [u8], d: core.json.Doc, asked: u32) {
+    out.push_bytes(CONTROL_SUCCESS)
+    core.json.push_string(mut out, request_id)
+    if (d.get_text(asked, "tool_name") ?? b"").starts_with(PREFIX) {
+        out.push_bytes(r#","response":{"behavior":"allow","updatedInput":"#)
+        match d.get(asked, "input") {
+            .Some(input) => core.value.push(mut out, d, input),
+            .None => { out.push_bytes("{}") },
+        }
+        out.push_bytes("}}}\n")
+    } else {
+        out.push_bytes(r#","response":{"behavior":"deny","message":"Only zeptos's tools run here."}}}"#)
+        out.push('\n')
+    }
+}
+
+/// Appends a `tool_result` block as an MCP `CallToolResult`: text stays text, and an image becomes an
+/// MCP image.
+fn push_call_result(mut out: Vec<u8>, d: core.json.Doc, block: u32) {
+    out.push_bytes(r#"{"content":["#)
+    if d.get(block, "content") is .Some(content) {
+        if d.kind(content) == .String { push_text(mut out, d.text(content)) }
+        for inner in items(d, content) {
+            let kind = type_of(d, inner)
+            if kind == b"text" {
+                push_text(mut out, d.get_text(inner, "text") ?? b"")
+            } else if kind == b"image" {
+                let .Some(source) = d.get(inner, "source") else { continue }
+                let .Some(data) = d.get_text(source, "data") else { continue }
+                push_comma(mut out)
+                out.push_bytes(r#"{"type":"image","data":"#)
+                core.json.push_string(mut out, data)
+                out.push_bytes(r#","mimeType":"#)
+                core.json.push_string(mut out, d.get_text(source, "media_type") ?? b"image/png")
+                out.push('}')
+            }
+        }
+    }
+    out.push_bytes(r#"],"isError":"#)
+    out.push_bytes(if flag(d, block, "is_error") ?? false { "true}" } else { "false}" })
+}
+
+/// Appends a text block, which is an MCP text too.
+fn push_text(mut out: Vec<u8>, text: [u8]) {
+    push_comma(mut out)
+    out.push_bytes(r#"{"type":"text","text":"#)
+    core.json.push_string(mut out, text)
+    out.push('}')
+}
+
+/// Appends one user message with `messages`: the user messages at the end as they are, and the ones
+/// before the last assistant message as a checkpoint of text, since Claude Code takes no assistant
+/// messages as input. `blocks` lead as a user message of their own when there are any.
+fn push_catch_up(mut out: Vec<u8>, d: core.json.Doc, blocks: Vec<u32>, messages: [Message], uuid: [u8]) {
+    let told: u64 = 0
+    for i in 0..messages.len() { if messages[i].role == .Assistant { told = i + 1 } }
+    out.push_bytes(r#"{"type":"user","message":{"role":"user","content":["#)
+    if told > 0 {
+        push_text(mut out, CHECKPOINT_OPEN)
+        if !blocks.is_empty() {
+            push_text(mut out, "<user>")
+            push_history(mut out, d, blocks)
+            push_text(mut out, "</user>")
+        }
+        for m in messages[..told] { push_told(mut out, d, m) }
+        push_text(mut out, CHECKPOINT_CLOSE)
+    } else {
+        push_input(mut out, d, blocks)
+    }
+    for m in messages[told..] {
+        if d.kind(m.content) == .String { push_text(mut out, d.text(m.content)) }
+        push_input(mut out, d, items(d, m.content))
+    }
+    out.push_bytes(r#"]},"uuid":""#)
+    out.push_bytes(uuid)
+    out.push_bytes("\",\"parent_tool_use_id\":null}\n")
+}
+
+/// Appends a user message's blocks as input: text, images, and documents as they are, without cache
+/// marks, and a tool result, which has no call to answer here, as text.
+fn push_input(mut out: Vec<u8>, d: core.json.Doc, blocks: Vec<u32>) {
+    // A tool call is the assistant's, and a user message that holds one loses it.
+    push_history(mut out, d, [b for b in blocks if type_of(d, b) != b"tool_use"])
+}
+
+/// Appends one earlier message inside a checkpoint, as tagged text.
+fn push_told(mut out: Vec<u8>, d: core.json.Doc, m: Message) {
+    let text = d.kind(m.content) == .String
+    if m.role == .User && !text && d.kind(m.content) != .Array { return }
+    push_text(mut out, if m.role == .User { "<user>" } else { "<assistant>" })
+    if text { push_text(mut out, d.text(m.content)) }
+    push_history(mut out, d, items(d, m.content))
+    push_text(mut out, if m.role == .User { "</user>" } else { "</assistant>" })
+}
+
+/// What is left to write of a history: a block, or the end of a tool result whose blocks are done.
+@derive(Copy)
+enum Left {
+    Block { node: u32 }
+    ResultEnd
+}
+
+fn push_left(mut left: Vec<Left>, blocks: Vec<u32>) {
+    for i in 0..blocks.len() { left.push(.Block(blocks[blocks.len() - 1 - i])) }
+}
+
+/// Appends each block that text or media can carry.
+fn push_history(mut out: Vec<u8>, d: core.json.Doc, blocks: Vec<u32>) {
+    let left: Vec<Left> = []
+    push_left(mut left, blocks)
+    // Each pass takes one block out of the document, or ends one.
+    while left.try_pop() is .Some(entry) {
+        let .Block(block) = entry else {
+            push_text(mut out, "</tool_result>")
+            continue
+        }
+        let kind = type_of(d, block)
+        if kind == b"text" {
+            let text = d.get_text(block, "text") ?? b""
+            if !text.is_empty() { push_text(mut out, text) }
+        } else if is_media(kind) {
+            push_comma(mut out)
+            out.push_bytes(r#"{"type":"#)
+            core.json.push_string(mut out, kind)
+            out.push_bytes(r#","source":"#)
+            push_member(mut out, d, block, "source")
+            out.push('}')
+        } else if kind == b"tool_use" {
+            push_told_call(mut out, d, block)
+        } else if kind == b"tool_result" {
+            push_text(mut out, result_tag(d, block))
+            left.push(.ResultEnd)
+            let .Some(content) = d.get(block, "content") else { continue }
+            if d.kind(content) == .String && !d.text(content).is_empty() { push_text(mut out, d.text(content)) }
+            push_left(mut left, items(d, content))
+        }
+    }
+}
+
+/// Appends the member `key` of `n`, or `null` without one.
+fn push_member(mut out: Vec<u8>, d: core.json.Doc, n: u32, key: [u8]) {
+    match d.get(n, key) {
+        .Some(at) => core.value.push(mut out, d, at),
+        .None => { out.push_bytes("null") },
+    }
+}
+
+fn result_tag(d: core.json.Doc, block: u32) -> Vec<u8> {
+    let tag: Vec<u8> = b"<tool_result id=\""
+    tag.push_bytes(d.get_text(block, "tool_use_id") ?? b"")
+    tag.push_bytes(if flag(d, block, "is_error") ?? false { "\" error=\"true\">" } else { "\">" })
+    if tag.len() > MAX_RESULT_TAG { return b"<tool_result>" }
+    tag
+}
+
+/// Appends a tool call as the text `<tool_use name="..." id="...">input</tool_use>`.
+fn push_told_call(mut out: Vec<u8>, d: core.json.Doc, block: u32) {
+    let text: Vec<u8> = b"<tool_use name=\""
+    text.push_bytes(d.get_text(block, "name") ?? b"")
+    text.push_bytes("\" id=\"")
+    text.push_bytes(d.get_text(block, "id") ?? b"")
+    text.push_bytes("\">")
+    let from = text.len()
+    push_member(mut text, d, block, "input")
+    text.truncate(from + MAX_QUOTED_INPUT)
+    text.push_bytes("</tool_use>")
+    push_comma(mut out)
+    out.push_bytes(r#"{"type":"text","text":""#)
+    push_long_escaped(mut out, text)
+    out.push_bytes("\"}")
+}
+
+/// Appends the escaped body of a string, where \b and \f take their long form. The oracle writes a told
+/// call so, and every other text with the short form.
+fn push_long_escaped(mut out: Vec<u8>, text: [u8]) {
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text[i] != 8 && text[i] != 12 { continue }
+        core.json.push_escaped(mut out, text[from..i])
+        out.push_bytes(if text[i] == 8 { "\\u0008" } else { "\\u000c" })
+        from = i + 1
+    }
+    core.json.push_escaped(mut out, text[from..])
+}
