@@ -1,0 +1,251 @@
+// `zeptos hand --pricing FILE`: charges for the operations that a rules file prices. The file names a payee
+// address, an optional description and currency, and rules matched first to last by operation and path. The
+// catalog advertises the payee, the capabilities list `pricing`, a request is screened before it runs, and
+// each reply or update for a priced request carries its charge. Ports src/hand/pricing.zig at 1ae7751b.
+//
+// Screening: a request that the rules price above zero is refused when the brain names no `max_usd`, or one
+// below the price, and is otherwise quoted at the price rounded to the micro-dollar. Each `CellStep` that
+// runs a script counts as an `execute`. Only a frame whose text holds `"type":"request"` or `"type":"ack"`
+// is read, which a compact JSON writer sends. The texts are zeptos's own.
+namespace hand
+
+/// Quotes kept for requests not yet answered or acked. One goes for each past it.
+const MAX_QUOTES: u64 = 4096
+/// The characters of a charge's item.
+const MAX_ITEM: u64 = 200
+/// The bytes of a frame that hold its type and its id.
+const HEAD_BYTES: u64 = 256
+
+const CHARGES: str = "This hand charges in USD for the operations it prices: the brain bills each charge to whoever pays for the agent before the result arrives, and refuses an operation that costs more than the request allows before it runs."
+
+/// The rules of a file.
+pub struct Pricing {
+    payee: Vec<u8>
+    describe: Option<Vec<u8>>
+    /// `ousd` or `usdce`.
+    currency: Option<str>
+    rules: Vec<Rule>
+}
+
+/// Why a rules file is refused, as the user reads it.
+pub struct BadPricing {
+    pub text: Vec<u8>
+}
+
+/// Reads a rules file, checked in a fixed order.
+pub fn Pricing.parse(text: [u8]) -> Pricing fails { BadPricing } {
+    let file = match move try read_file(text) {
+        .Ok(file) => file,
+        .Err(fault) => {
+            let reason = std.bytes.of_str("invalid pricing file: ")
+            reason.push_bytes(fault.name())
+            fail BadPricing { text: reason }
+        },
+    }
+    let rules: Vec<Rule> = []
+    for from in file.rules {
+        let .Some(usd) = Decimal.parse(from.usd) else { fail BadPricing { text: std.bytes.of_str("invalid pricing file: a rule's usd must be a number") } }
+        if usd.is_negative() {
+            let reason = std.bytes.of_str("invalid pricing file: a rule's usd must be a nonnegative number, not ")
+            usd.push(mut reason)
+            fail BadPricing { text: reason }
+        }
+        rules.push(Rule { ops: from.ops.clone(), paths: from.paths.clone(), usd })
+    }
+    if !is_address(file.payee) { fail BadPricing { text: std.bytes.of_str("the pricing payee must be a 0x-prefixed 20-byte address") } }
+    let currency: Option<str> = .None
+    if file.currency is .Some(name) {
+        currency = read_currency(name)
+        if currency is .None { fail BadPricing { text: std.bytes.of_str("the pricing currency must be OUSD or USDC.e") } }
+    }
+    Pricing { payee: file.payee.clone(), describe: file.describe.clone(), currency, rules }
+}
+
+fn is_address(text: [u8]) -> bool {
+    if text.len() != 42 || !text.starts_with(b"0x") { return false }
+    for c in text[2..] { if std.num.digit_value(c) >= 16 { return false } }
+    true
+}
+
+/// The currency that the letters of `name` spell.
+fn read_currency(name: [u8]) -> Option<str> {
+    let letters: Vec<u8> = []
+    for c in name {
+        let lower = c | 0x20
+        if lower >= 'a' && lower <= 'z' { letters.push(lower) }
+    }
+    if letters == b"ousd" { .Some("ousd") } else if letters == b"usdce" { .Some("usdce") } else { .None }
+}
+
+/// Appends the `pricing` capability.
+pub fn Pricing.push_capability(p: Pricing, mut out: Vec<u8>) {
+    out.push_bytes("{\"name\":\"pricing\",\"description\":\"")
+    if p.describe is .Some(text) {
+        core.json.push_escaped(mut out, text)
+        out.push(' ')
+    }
+    out.push_bytes(CHARGES)
+    out.push_bytes("\",\"permission\":\"granted\"}")
+}
+
+/// Appends the catalog's `pricing` value.
+pub fn Pricing.push_advertised(p: Pricing, mut out: Vec<u8>) {
+    out.push_bytes("{\"payee\":")
+    core.json.push_string(mut out, p.payee)
+    if p.describe is .Some(text) {
+        out.push_bytes(",\"describe\":")
+        core.json.push_string(mut out, text)
+    }
+    if p.currency is .Some(name) {
+        out.push_bytes(",\"currency\":")
+        core.json.push_string(mut out, name)
+    }
+    out.push('}')
+}
+
+/// The price of a request not yet answered or acked.
+struct Quote {
+    id: u64
+    resumable: bool
+    /// `{"item":...,"usd":...}`.
+    charge: Vec<u8>
+}
+
+/// The rules, the hand's directory, and the open quotes.
+pub struct Meter {
+    pub pricing: Pricing
+    /// The workspace's absolute path without a trailing slash.
+    cwd: Vec<u8>
+    quotes: Vec<Quote> = []
+}
+
+pub fn Meter.new(move pricing: Pricing, workspace: [u8]) -> Meter {
+    let to = workspace.len()
+    while to > 0 && workspace[to - 1] == '/' { to -= 1 }
+    Meter { pricing, cwd: workspace[..to].to_vec() }
+}
+
+fn Meter.find(m: Meter, id: u64) -> Option<u64> {
+    for i in 0..m.quotes.len() { if m.quotes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The last quote takes the place of the one that goes, which decides what the bound drops next.
+fn Meter.forget(mut m: Meter, id: u64) { if m.find(id) is .Some(at) { let _ = try m.quotes.swap_remove(at) } }
+
+fn contains(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }
+
+/// A refusal to send in place of running the request in `text`, whose document is `d`, or none to let it
+/// run. An ack forgets the quotes it names.
+pub fn Meter.screen(mut m: Meter, text: [u8], d: core.json.Doc) -> Option<Vec<u8>> {
+    let is_ack = contains(text, b"\"type\":\"ack\"")
+    if !is_ack && !contains(text, b"\"type\":\"request\"") { return .None }
+    let top = core.json.ROOT
+    if d.kind(top) != .Object { return .None }
+    for name in ["id", "operation", "max_usd", "resumable", "ids"] { if (try d.member(top, name)).is_err() { return .None } }
+    let ids = d.get(top, "ids")
+    if ids is .Some(list) && d.kind(list) != .Array && d.kind(list) != .Null { return .None }
+    if is_ack {
+        let next = d.first(ids?)
+        while next is .Some(item) {
+            next = d.next(ids?, item)
+            if read_id(d, item) is .Some(id) { m.forget(id) }
+        }
+        return .None
+    }
+    let id = read_id(d, d.get(top, "id")?)?
+    let op = read_operation(d, d.get(top, "operation")?, m.cwd)?
+    let price = m.price(op)?
+    if price.mant == 0 { return .None }
+    let usd = std.num.max(price.micro(), 1)
+    let limit = d.get(top, "max_usd").and_then({ move at => Decimal.parse(d.raw(at)) })
+    if limit is .None {
+        let reason = std.bytes.of_str("this hand charges ")
+        push_dollars(mut reason, usd)
+        reason.push_bytes(" for this operation, and the brain that sent it does not bill hand charges; nothing ran")
+        return .Some(refusal(id, reason))
+    }
+    if limit is .Some(most) && most.is_below(usd) {
+        let reason = std.bytes.of_str("this operation costs ")
+        push_dollars(mut reason, usd)
+        reason.push_bytes(", more than the ")
+        let amount: Vec<u8> = []
+        push_dollars(mut amount, most.micro())
+        reason.push_bytes(if most.is_negative() { "$$-" } else { "$$" })
+        reason.push_bytes(amount[1..])
+        reason.push_bytes(" this request allows; nothing ran")
+        return .Some(refusal(id, reason))
+    }
+    let resumable = d.get(top, "resumable").map_or(false, { move at => d.kind(at) == .True })
+    m.forget(id)
+    if m.quotes.len() >= MAX_QUOTES {
+        let oldest = m.quotes[0].id
+        m.forget(oldest)
+    }
+    m.quotes.push(Quote { id, resumable, charge: charge_of(op, usd) })
+    .None
+}
+
+fn read_id(d: core.json.Doc, at: u32) -> Option<u64> { if d.kind(at) == .Number { core.json.plain_uint(d.text(at), std.u64.MAX) } else { .None } }
+
+/// The price of the first rule that matches.
+fn Meter.price(m: Meter, op: Operation) -> Option<Decimal> {
+    for rule in m.pricing.rules { if rule.matches(op) { return .Some(rule.usd) } }
+    .None
+}
+
+fn charge_of(op: Operation, usd: u64) -> Vec<u8> {
+    let item = op.kind.clone()
+    for path in op.paths {
+        item.push(' ')
+        item.push_bytes(path)
+    }
+    // The start of the character past the last one kept.
+    let to: u64 = 0
+    let characters: u64 = 0
+    while to < item.len() {
+        if item[to] & 0xC0 != 0x80 {
+            if characters == MAX_ITEM { break }
+            characters += 1
+        }
+        to += 1
+    }
+    let out: Vec<u8> = b"{\"item\":"
+    core.json.push_string(mut out, item[..to])
+    out.push_bytes(",\"usd\":")
+    push_shortest(mut out, usd)
+    out.push('}')
+    out
+}
+
+fn refusal(id: u64, reason: [u8]) -> Vec<u8> { reply_frame(id, .Refused(reason)) }
+
+/// `text` with the charge of its request, or `text` when it is no reply or update to a quoted request. A
+/// failed reply carries no charge, and a reply forgets its quote unless the request was resumable.
+pub fn Meter.stamp(mut m: Meter, text: [u8]) -> Vec<u8> {
+    let plain = text.to_vec()
+    let cut = std.num.min(text.len(), HEAD_BYTES)
+    while cut > 0 && cut < text.len() && text[cut] & 0xC0 == 0x80 { cut -= 1 }
+    let head = text[..cut]
+    let is_reply = contains(head, b"\"type\":\"reply\"")
+    if !is_reply && !contains(head, b"\"type\":\"update\"") { return plain }
+    let from = std.bytes.find(head, 0, head.len(), b"\"id\":") + 5
+    if from > head.len() { return plain }
+    let to = from
+    while to < head.len() && core.json.is_digit(head[to]) { to += 1 }
+    let .Some(id) = core.json.plain_uint(head[from..to], std.u64.MAX) else { return plain }
+    let .Some(at) = m.find(id) else { return plain }
+    let charge = m.quotes[at].charge.clone()
+    if is_reply {
+        let result = std.bytes.find(text, 0, text.len(), b"\"result\":")
+        let failed = result < text.len() && text[result + 9..].starts_with(b"{\"Err\"")
+        if failed || !m.quotes[at].resumable { m.forget(id) }
+        if failed { return plain }
+    }
+    let .Some(end) = std.bytes.rfind_byte(text, '}') else { return plain }
+    plain.truncate(end)
+    plain.push_bytes(",\"charge\":")
+    plain.push_bytes(charge)
+    plain.push('}')
+    plain
+}

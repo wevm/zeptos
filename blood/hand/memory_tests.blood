@@ -1,0 +1,88 @@
+// The laws of a hand's memory on runs of any order: H2 and H3 of specs/011-hands, and its bounds. A plain
+// record of what happened to each request is the reference.
+namespace hand
+
+const SMALL: Bounds = Bounds { kept: 2, dropped: 3, kept_bytes: 12 }
+
+/// What truly happened to one request.
+@derive(Copy, Eq)
+enum Past { Never, Acked, Ran { resumable: bool } }
+
+/// Few ids, near each other and at both ends of the numbers, so ranges join and wrap.
+const IDS: [u64; 12] = [0, 1, 2, 3, 4, 7, 8, 9, 40, 41, std.u64.MAX - 1, std.u64.MAX]
+
+test "a request that ran never reads as fresh, and the bounds hold" {
+    verify.property(seed: 11, trials: 3000) { mut t =>
+        let m = Memory.new(SMALL)
+        let pasts: [Past; 24] = [Past.Never; 24]
+        let sound = true
+        for step in 0..40u64 {
+            let at = t.pick(24)
+            let key = Key { session: at / 12, id: IDS[at % 12] }
+            if t.pick(6) == 0 {
+                // An ack frees the id in each session, and only kept replies leave the memory.
+                let other = (at + 12) % 24
+                let held = m.find_kept(key).is_some()
+                let held_other = m.find_kept(Key { session: other / 12, id: key.id }).is_some()
+                m.acked([key.id])
+                if held { pasts[at] = .Acked }
+                if held_other { pasts[other] = .Acked }
+                continue
+            }
+            let resumable = t.bool()
+            // H2: a request goes to a hand once, so only one without `resumable` runs again.
+            if pasts[at] != .Never && pasts[at] != (Past.Ran { resumable: false }) { continue }
+            m.keep(key, t.bytes(8), resumable)
+            pasts[at] = .Ran { resumable }
+            sound = sound && m.kept.len() <= SMALL.kept && m.dropped.len() <= SMALL.dropped && m.expired.len() <= SMALL.dropped
+            for i in 0..24u64 {
+                let k = Key { session: i / 12, id: IDS[i % 12] }
+                if pasts[i] == (Past.Ran { resumable: true }) { sound = sound && m.repeated(k, false) != .Fresh }
+                if pasts[i] is .Ran { .. } { sound = sound && m.resumed(k.id, false) != .Fresh }
+            }
+        }
+        sound
+    }
+}
+
+test "the smallest gap closes once the ranges fill" {
+    let m = Memory.new(SMALL)
+    for id in [10u64, 20, 26, 40] { m.expire(Key { session: 0, id }) }
+    assert m.expired.len() == 3
+    assert m.repeated(Key { session: 0, id: 23 }, false) == .NotKept
+    assert m.repeated(Key { session: 0, id: 15 }, false) == .Fresh
+    assert m.repeated(Key { session: 1, id: 23 }, false) == .Fresh
+}
+
+test "fuzz: any frame gets an answer, and any rules file a verdict" {
+    verify.property(seed: 12, trials: 3000) { mut t =>
+        let text: Vec<u8> = []
+        for _ in 0..t.pick(24) {
+            let word = WORDS[t.pick(WORDS.len())]
+            text.push_bytes(word)
+            if t.pick(30) == 0 { text.push(t.draw<u8>()) }
+        }
+        let read = try read_file(text)
+        // The reader of the rules agrees with the JSON grammar on what is no JSON.
+        if (try core.json.parse(text)).is_err() && read.is_ok() { return false }
+        let options = Options { name: [], workspace: b"/w", platform: [], os_version: [], shell: [], is_git: false, runtime_id: [], pricing: .Some(std.bytes.of_str(RULES)), cells: false }
+        let .Ok(opened) = move try Server.new(move options) else { return false }
+        let server = opened
+        let frame: Vec<u8> = b"{\"type\":\"request\",\"id\":1,\"operation\":"
+        frame.push_bytes(text)
+        frame.push('}')
+        server.receive(text)
+        server.receive(frame)
+        server.stamp(text)
+        server.disconnected().is_empty()
+    }
+}
+
+const RULES: str = "{\"payee\":\"0x00000000000000000000000000000000000000aa\",\"rules\":[{\"ops\":[\"read\"],\"paths\":[\"src/**\"],\"usd\":0.01}]}"
+
+const WORDS: [str; 34] = [
+    "{", "}", "[", "]", ",", ":", "\"", "\\", "null", "true", "1", "-", "1.5e3", "\"Call\":", "{\"Call\":{", "\"name\":\"Read\"",
+    "\"input\":{\"file_path\":\"src/a\"}", "\"context\":{\"call_id\":\"c\",\"session_id\":\"s\"}", "\"payee\":", "\"rules\":[", "\"usd\":1",
+    "{\"Cancel\":{\"session_id\":\"s\"}}", "\\u00e9", "\\ud83d", "\\ude00", "é", "\"cmd\":\"cat 'a b' >../c\"", "\"type\":\"request\",", "\"id\":1,",
+    "\"operation\":", "\"selected_tools\":[\"Read\"]", " ", "\n", "\"describe\":null",
+]

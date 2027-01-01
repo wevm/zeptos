@@ -1,0 +1,292 @@
+// What the pricing rules see of a request: its kind, its access, and the paths that its input names.
+// Ports `operation`, `words`, `normalize` and the matching of src/hand/pricing.zig at 1ae7751b.
+namespace hand
+
+/// What a request does to its paths.
+@derive(Copy, Eq, Show)
+enum Access { Read, Write, Run, Tool, Cell }
+
+fn Access.name(a: Access) -> str {
+    match a {
+        .Read => "read",
+        .Write => "write",
+        .Run => "run",
+        .Tool => "tool",
+        .Cell => "cell",
+    }
+}
+
+const READING: [str; 9] = ["Glob", "Grep", "LS", "NotebookRead", "Read", "grep_files", "list_dir", "read_file", "view_image"]
+const WRITING: [str; 6] = ["Edit", "MultiEdit", "NotebookEdit", "Write", "apply_patch", "write_file"]
+const RUNNING: [str; 7] = ["Bash", "BashOutput", "KillShell", "exec_command", "local_shell", "shell", "write_stdin"]
+
+fn access_of(name: [u8]) -> Access {
+    for n in READING { if same(n, name) { return .Read } }
+    for n in WRITING { if same(n, name) { return .Write } }
+    for n in RUNNING { if same(n, name) { return .Run } }
+    .Tool
+}
+
+fn same(a: [u8], b: [u8]) -> bool { a == b }
+
+/// One request as the rules see it.
+struct Operation {
+    kind: Vec<u8>
+    access: Access
+    paths: Vec<Vec<u8>> = []
+}
+
+/// The fields of a call's input that the rules read. One that repeats voids the input.
+const INPUT_FIELDS: [str; 11] = [
+    "dir_path", "file_path", "notebook_path", "path", "paths", "cmd", "command", "workdir", "cwd", "input", "patch",
+]
+
+/// The headers of a patch that name a file.
+const PATCH_MARKS: [str; 4] = ["*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "]
+
+/// The operation that the value `op` of a request holds, or none for one that no rule prices.
+fn read_operation(d: core.json.Doc, op: u32, cwd: [u8]) -> Option<Operation> {
+    if d.kind(op) != .Object { return .None }
+    // The first key names the variant.
+    let first = d.first(op)?
+    let variant = d.key(first)
+    if variant == b"Execute" { return .Some(Operation { kind: b"execute", access: .Cell }) }
+    if variant == b"Wait" { return .Some(Operation { kind: b"wait", access: .Cell }) }
+    if variant != b"CellStep" && variant != b"Call" { return .None }
+    let .Ok(.Some(body)) = try d.member(op, variant) else { return .None }
+    if d.kind(body) != .Object { return .None }
+    if variant == b"CellStep" {
+        // The last piece of a payload runs the script, so the pieces before it cost nothing.
+        let .Ok(false) = try d.flag(body, "more") else { return .None }
+        return .Some(Operation { kind: b"execute", access: .Cell })
+    }
+    let .Ok(name) = try d.member(body, "name") else { return .None }
+    let .Ok(input) = try d.member(body, "input") else { return .None }
+    let kind = text_of(d, name)?
+    .Some(Operation { kind: kind.to_vec(), access: access_of(kind), paths: paths_of(d, input, cwd) })
+}
+
+/// The string at `at`, or none for another value.
+fn text_of(d: core.json.Doc, at: Option<u32>) -> Option<[u8]> from { d } {
+    let n = at?
+    if d.kind(n) == .String { .Some(d.text(n)) } else { .None }
+}
+
+/// The object `input`, or none when it is no object or names a field that the rules read twice.
+fn sound_input(d: core.json.Doc, input: Option<u32>) -> Option<u32> {
+    let at = input?
+    if d.kind(at) != .Object { return .None }
+    for name in INPUT_FIELDS { if (try d.member(at, name)).is_err() { return .None } }
+    .Some(at)
+}
+
+/// The first string among the members `names` of the object at `holder`.
+fn field(d: core.json.Doc, holder: Option<u32>, names: [str]) -> Option<[u8]> from { d } {
+    let at = holder?
+    for name in names { if d.get_text(at, name) is .Some(text) { return .Some(text) } }
+    .None
+}
+
+/// The distinct paths that a call's input names, in the order that the rules read them.
+fn paths_of(d: core.json.Doc, input: Option<u32>, cwd: [u8]) -> Vec<Vec<u8>> {
+    let holder = sound_input(d, input)
+    let found: Vec<Vec<u8>> = []
+    for name in ["dir_path", "file_path", "notebook_path", "path"] { if holder is .Some(at) && d.get_text(at, name) is .Some(p) { found.push(p.to_vec()) } }
+    if holder is .Some(at) && d.get(at, "paths") is .Some(list) && d.kind(list) == .Array {
+        let next = d.first(list)
+        while next is .Some(item) {
+            next = d.next(list, item)
+            if text_of(d, .Some(item)) is .Some(p) { found.push(p.to_vec()) }
+        }
+    }
+    let patch: Option<[u8]> = if text_of(d, input) is .Some(text) { .Some(text) } else { field(d, holder, ["input", "patch"]) }
+    if patch is .Some(text) { push_patch_paths(mut found, text, b"\r", b" \t\r\n") }
+    let command = field(d, holder, ["cmd", "command"])
+    if command is .Some(text) { push_words(mut found, text) }
+    let base = field(d, holder, ["workdir", "cwd"])
+    let paths: Vec<Vec<u8>> = []
+    for p in found {
+        let path = resolve(p, base, cwd)
+        if !has(paths, path) { paths.push(path) }
+    }
+    paths
+}
+
+/// The lines of `text`.
+struct Lines {
+    text: [u8]
+    at: u64 = 0
+}
+
+/// The next line, or none after the last. A text that ends in a newline ends in an empty line.
+fn Lines.next(mut l: Lines) -> Option<[u8]> {
+    if l.at > l.text.len() { return .None }
+    let from = l.at
+    let to = std.bytes.find_byte(l.text, from, l.text.len(), '\n')
+    l.at = to + 1
+    .Some(l.text[from..to])
+}
+
+/// Appends the path after each file header of `patch`. A line loses the bytes of `ends` at its end first,
+/// and a path the bytes of `around` at both ends.
+fn push_patch_paths(mut found: Vec<Vec<u8>>, patch: [u8], ends: [u8], around: [u8]) {
+    let lines = Lines { text: patch }
+    while lines.next() is .Some(raw) {
+        let to = raw.len()
+        while to > 0 && core.text.holds(ends, raw[to - 1]) { to -= 1 }
+        for mark in PATCH_MARKS { if raw[..to].starts_with(mark) { found.push(core.text.trim(raw[mark.len()..to], around).to_vec()) } }
+    }
+}
+
+/// Appends the words of a command that may name paths: the words of each segment after its command name and
+/// its leading assignments, without flags or redirection marks.
+fn push_words(mut found: Vec<Vec<u8>>, command: [u8]) {
+    let from: u64 = 0
+    while from <= command.len() {
+        let to = from
+        while to < command.len() && !core.text.holds(b"\n;|&()", command[to]) { to += 1 }
+        push_segment(mut found, command[from..to])
+        from = to + 1
+    }
+}
+
+fn push_segment(mut found: Vec<Vec<u8>>, segment: [u8]) {
+    let first = true
+    let word: Vec<u8> = []
+    let quote: Option<u8> = .None
+    let started = false
+    for i in 0..segment.len() + 1 {
+        // The end of the segment ends its last word, also inside a quote.
+        let ends = i == segment.len()
+        let c: u8 = if ends { ' ' } else { segment[i] }
+        if !ends {
+            if quote is .Some(open) {
+                if c == open { quote = .None } else { word.push(c) }
+                continue
+            }
+            if c == '\'' || c == '"' {
+                quote = .Some(c)
+                started = true
+                continue
+            }
+        }
+        if !is_space(c) {
+            word.push(c)
+            started = true
+            continue
+        }
+        if !started { continue }
+        started = false
+        let w = std.mem.take(mut word)
+        let at: u64 = 0
+        while at < w.len() && core.json.is_digit(w[at]) { at += 1 }
+        while at < w.len() && (w[at] == '<' || w[at] == '>') { at += 1 }
+        let rest = w[at..]
+        if first {
+            first = is_assignment(rest)
+            continue
+        }
+        if !rest.is_empty() && rest[0] != '-' { found.push(rest.to_vec()) }
+    }
+}
+
+fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+
+/// Whether `word` sets a variable, as `NAME=value` does.
+fn is_assignment(word: [u8]) -> bool {
+    let to = std.bytes.find_byte(word, 0, word.len(), '=')
+    if to == 0 || to == word.len() { return false }
+    for c in word[..to] { if !(c == '_' || core.json.is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { return false } }
+    true
+}
+
+/// `path` resolved against `base` and `cwd` without a look at the files, and relative to `cwd` inside it.
+fn resolve(path: [u8], base: Option<[u8]>, cwd: [u8]) -> Vec<u8> {
+    let full: Vec<u8> = []
+    if !path.starts_with(b"/") {
+        let from = base ?? b""
+        if !from.starts_with(b"/") { full.push_bytes(cwd) }
+        full.push('/')
+        full.push_bytes(from)
+        full.push('/')
+    }
+    full.push_bytes(path)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < full.len() {
+        let to = std.bytes.find_byte(full, at, full.len(), '/')
+        let part = full[at..to]
+        at = to + 1
+        if part.is_empty() || part == b"." { continue }
+        if part == b".." {
+            out.truncate(std.bytes.rfind_byte(out, '/') ?? 0)
+            continue
+        }
+        out.push('/')
+        out.push_bytes(part)
+    }
+    if out.is_empty() { out.push('/') }
+    if out == cwd || cwd.is_empty() && out == b"/" { return b"." }
+    if out.len() > cwd.len() && out[..cwd.len()] == cwd && out[cwd.len()] == '/' { return out[cwd.len() + 1..].to_vec() }
+    out
+}
+
+/// What a rule prices: the operations and the paths it names, where none names every one.
+struct Rule {
+    ops: Vec<Vec<u8>>
+    paths: Vec<Vec<u8>>
+    usd: Decimal
+}
+
+fn Rule.matches(rule: Rule, op: Operation) -> bool {
+    let reads = op.access == .Run && !op.paths.is_empty()
+    let named = rule.ops.is_empty()
+    for o in rule.ops { if o == op.kind || same(o, op.access.name()) || o == b"read" && reads { named = true } }
+    if !named { return false }
+    if rule.paths.is_empty() { return true }
+    for path in op.paths {
+        for pattern in rule.paths { if fits_pattern(pattern, path) || op.access == .Run && covers(path, pattern) { return true } }
+    }
+    false
+}
+
+/// Whether the directory of a command holds what `pattern` names.
+fn covers(directory: [u8], pattern: [u8]) -> bool {
+    if directory == b"." { return true }
+    let fixed = pattern[..std.bytes.find_byte2(pattern, 0, pattern.len(), '*', '?')]
+    fixed.len() > directory.len() && fixed.starts_with(directory) && fixed[directory.len()] == '/'
+}
+
+/// Whether `pattern` matches all of `text`: `**/` spans whole directories, `**` any text, and `*` and `?`
+/// stay within one. It follows every match at once, so the work is at most the product of the lengths.
+fn fits_pattern(pattern: [u8], text: [u8]) -> bool {
+    // Whether the pattern so far matches the text up to each index.
+    let ends: Vec<bool> = Vec.filled(text.len() + 1, false)
+    ends[0] = true
+    let at: u64 = 0
+    while at < pattern.len() {
+        let c = pattern[at]
+        at += 1
+        if c == '*' {
+            let any = at < pattern.len() && pattern[at] == '*'
+            if any { at += 1 }
+            let whole = any && at < pattern.len() && pattern[at] == '/'
+            if whole { at += 1 }
+            let open = false
+            for i in 0..ends.len() {
+                let edge = i > 0 && text[i - 1] == '/'
+                if edge && !any { open = false }
+                open = open || ends[i]
+                if !whole || edge { ends[i] = open }
+            }
+            continue
+        }
+        let i = text.len()
+        while i > 0 {
+            i -= 1
+            ends[i + 1] = ends[i] && (if c == '?' { text[i] != '/' } else { text[i] == c })
+        }
+        ends[0] = false
+    }
+    ends[text.len()]
+}

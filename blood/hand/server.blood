@@ -1,0 +1,368 @@
+// A hand's decisions over the hand protocol: what to answer each frame that a brain sends, which calls to
+// start or stop, and how each call's output becomes its reply. The host owns the connection, the tasks and
+// the workspace. Ports src/hand/server.zig at 1ae7751b.
+//
+// Laws: specs/011-hands/README.md. Replies are kept until `ack`, by the session that the request names and
+// its id (memory.blood). A kept reply goes out again for a repeated request or a `resume`. An id whose reply
+// the bounds dropped answers that its outcome is unknown, and never runs again. Only an id that the hand
+// cannot have run answers `NOT_RECEIVED` (H3).
+//
+// The session operations answer `{"Ok":null}`. `Cancel`, `CancelTurn` and `CancelCall` stop the calls they
+// name with `CALL_CANCELLED` before their own reply. A call's `selected_tools` set its session's tools, and
+// a new selection is refused while the session's calls run. A reply longer than a brain's buffer is sent as
+// the error that says so.
+namespace hand
+
+/// The largest frame that the hand reads, which its catalog names.
+pub const MAX_FRAME_BYTES: u64 = 1_048_576
+
+/// The longest reply. A brain reads a message and its header into a buffer of `MAX_FRAME_BYTES`, and one past
+/// it ends the connection, so the same reply to the brain's `resume` would end each one after it.
+const MAX_REPLY_BYTES: u64 = MAX_FRAME_BYTES - core.websocket.MAX_HEADER
+
+/// Sessions whose selection the hand keeps. A new one past the bound takes the place of the oldest idle one.
+const MAX_SESSIONS: u64 = 256
+
+// The texts are zeptos's own.
+const NOT_KEPT: str = "the hand dropped this operation's kept reply to bound what it keeps; its outcome is unknown and it was not run again"
+/// For a request that ran without `resumable`. A repeat of it runs again, since it reserved no id.
+const NOT_RESUMABLE: str = "the hand keeps no reply for an operation sent without resumable, so its outcome is unknown, and it was not run again"
+const UNREADABLE: str = "the hand could not read this operation; it was not dispatched"
+const NO_STEPS: str = "this hand has no sandbox for the session's scripts; nothing ran"
+const SELECTION_BUSY: str = "hand tool selection cannot change while this session runs work; nothing was dispatched"
+const CALL_CANCELLED: str = "the call or its session was cancelled while it ran; its outcome is unknown and it was not retried"
+const NO_SCRIPTS: str = "this hand runs no scripts; call its tools with hand from a script that runs elsewhere. Nothing ran."
+const NO_CELLS: str = "this hand has no cells for the session: it restarted or reconnected since the cell started, so the cell's outcome is unknown"
+
+pub struct Options {
+    pub name: Vec<u8>
+    /// The workspace's absolute path.
+    pub workspace: Vec<u8>
+    pub platform: Vec<u8>
+    pub os_version: Vec<u8>
+    pub shell: Vec<u8>
+    pub is_git: bool
+    /// A random id for this process, which shows a brain that the hand restarted.
+    pub runtime_id: Vec<u8>
+    /// The text of a pricing rules file.
+    pub pricing: Option<Vec<u8>>
+    /// The host runs Code Mode cells, so the catalog leaves out `tools_only`.
+    pub cells: bool
+}
+
+/// Reads the options of a server.
+pub fn read_options(text: [u8]) -> Options fails { core.json.Malformed } {
+    let d = core.json.parse(text)?
+    let top = top_object(d)?
+    let pricing = d.string(top, "pricing")?
+    Options {
+        name: required(d, top, "name")?.to_vec(),
+        workspace: required(d, top, "workspace")?.to_vec(),
+        platform: required(d, top, "platform")?.to_vec(),
+        os_version: required(d, top, "os_version")?.to_vec(),
+        shell: required(d, top, "shell")?.to_vec(),
+        is_git: d.flag(top, "is_git")?,
+        runtime_id: required(d, top, "runtime_id")?.to_vec(),
+        pricing: if pricing is .Some(rules) { .Some(rules.to_vec()) } else { .None },
+        cells: d.flag(top, "cells")?,
+    }
+}
+
+/// A call that the host runs.
+struct Running {
+    id: u64
+    session: Vec<u8>
+    turn: Vec<u8>
+    call_id: Vec<u8>
+    resumable: bool
+    done: bool = false
+}
+
+/// The tools that a session's calls may use: the names joined by newlines, or none for every tool.
+struct Selection {
+    session: Vec<u8>
+    tools: Option<Vec<u8>>
+}
+
+pub struct Server {
+    options: Options
+    memory: Memory
+    /// Oldest first.
+    selections: Vec<Selection> = []
+    /// The least of `MAX_REPLY_BYTES` and every `max_frame_bytes` that a request named.
+    limit: u64 = MAX_REPLY_BYTES
+    /// The calls started and not yet reaped, in start order.
+    calls: Vec<Running> = []
+    /// One meter lasts the hand's life, so a quote outlives a connection.
+    meter: Option<Meter>
+}
+
+/// A server, whose rules file must read.
+pub fn Server.new(move options: Options) -> Server fails { BadPricing } {
+    let meter: Option<Meter> = .None
+    if options.pricing is .Some(text) { meter = .Some(Meter.new(Pricing.parse(text)?, options.workspace)) }
+    Server { options, memory: Memory.new(Bounds {}), meter }
+}
+
+/// The `catalog` frame, which the hand sends first on each connection. `definitions` lists the hand's tools.
+pub fn Server.catalog(s: Server, definitions: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(definitions.len() + 1024)
+    out.push_bytes("{\"type\":\"catalog\",\"definitions\":[")
+    out.push_bytes(definitions)
+    out.push(']')
+    push_member(mut out, "name", s.options.name)
+    push_member(mut out, "workspace", s.options.workspace)
+    push_member(mut out, "runtime_id", s.options.runtime_id)
+    out.push_bytes(",\"max_frame_bytes\":")
+    core.json.push_uint(mut out, MAX_FRAME_BYTES)
+    out.push_bytes(",\"resumable\":true,\"tool_selection\":true,\"cancels_calls\":true,\"job_notices\":true,\"environment\":{\"platform\":")
+    core.json.push_string(mut out, s.options.platform)
+    push_member(mut out, "os_version", s.options.os_version)
+    push_member(mut out, "shell", s.options.shell)
+    push_switch(mut out, "git_repository", s.options.is_git)
+    out.push('}')
+    if s.meter is .Some(meter) {
+        out.push_bytes(",\"capabilities\":[")
+        meter.pricing.push_capability(mut out)
+        out.push(']')
+    }
+    if !s.options.cells { out.push_bytes(",\"tools_only\":true") }
+    if s.meter is .Some(meter) {
+        out.push_bytes(",\"pricing\":")
+        meter.pricing.push_advertised(mut out)
+    }
+    out.push('}')
+    out
+}
+
+/// `text` as it goes to the wire: a reply or an update to a quoted request carries its charge, also when it
+/// goes out again.
+pub fn Server.stamp(mut s: Server, text: [u8]) -> Vec<u8> {
+    let .Some(meter) = std.mem.take(mut s.meter) else { return text.to_vec() }
+    let m = meter
+    let stamped = m.stamp(text)
+    s.meter = .Some(move m)
+    stamped
+}
+
+/// The connection ended, so none of its calls answers a repeated id any more. Returns the operations that
+/// stop what its cells ran.
+pub fn Server.disconnected(mut s: Server) -> Vec<Op> {
+    for c in std.mem.take(mut s.calls) {
+        // H3: a call that never reached `finish` may have run, so a `resume` of it reads an unknown outcome.
+        if !c.done { s.memory.drop(Key.of(c.session, c.id), c.resumable) }
+    }
+    []
+}
+
+/// Cell operation `op` ended with `status` and `text`: the replies it settles and the operations that
+/// follow, or none for an `exec` whose input cannot start.
+pub fn Server.cell_answer(mut s: Server, op: u64, status: u32, text: [u8]) -> Option<Action> { .Some(Action {}) }
+
+/// What to do with one text frame from the brain.
+pub fn Server.receive(mut s: Server, text: [u8]) -> Action {
+    // A request that reuses the id of a call that ended finds no call for it.
+    s.calls.retain { c => !c.done }
+    let .Ok(d) = try core.json.parse(text) else { return Action {} }
+    // A request that the rules refuse is answered before it runs, and the answer is not kept.
+    if std.mem.take(mut s.meter) is .Some(meter) {
+        let m = meter
+        let refused = m.screen(text, d)
+        s.meter = .Some(move m)
+        if refused is .Some(frame) { return Action { send: [frame.clone()] } }
+    }
+    if text.len() > MAX_FRAME_BYTES { return Action {} }
+    let .Ok(frame) = try core.remote.read_frame(d) else { return Action {} }
+    match frame {
+        .Request { id, operation, flags } => {
+            if flags.max_frame_bytes is .Some(most) { s.limit = std.num.min(s.limit, most) }
+            s.answer(d, id, operation, flags)
+        },
+        .Ack(ids) => {
+            s.memory.acked(ids)
+            Action {}
+        },
+        .Resume(ids) => {
+            let action = Action {}
+            for id in ids { if s.resumed(id) is .Some(reply) { action.send.push(reply.clone()) } }
+            action
+        },
+        .CallbackResult { .. } | .Catalog(_) | .Reply { .. } | .Callback { .. } | .CallbackCancel(_) | .Other => Action {},
+    }
+}
+
+/// The answer to a `resume` of `id`, or none while a call with that id runs, which answers when it ends.
+fn Server.resumed(s: Server, id: u64) -> Option<Vec<u8>> {
+    let runs = false
+    for c in s.calls { if c.id == id { runs = true } }
+    match s.memory.resumed(id, runs) {
+        .Reply(at) => .Some(s.memory.reply(at).to_vec()),
+        .Runs => .None,
+        .NotKept => .Some(s.fit(id, .Refused(NOT_KEPT))),
+        .NotResumable => .Some(s.fit(id, .Refused(NOT_RESUMABLE))),
+        .Fresh => .Some(s.fit(id, .Refused(core.hands.NOT_RECEIVED))),
+    }
+}
+
+/// The reply of `call`, which ended as `ran`: kept when the request was resumable. The call ends before the
+/// reply goes out, so a brain that answers it finds the session idle.
+pub fn Server.finish(mut s: Server, call: Call, ran: Ran) -> Vec<u8> {
+    let key = Key.of(call.session, call.id)
+    for i in 0..s.calls.len() { if s.calls[i].id == call.id && s.calls[i].session == call.session { s.calls[i].done = true } }
+    let value: Vec<u8> = match ran {
+        .Cancelled => { return s.kept(key, .Refused(CALL_CANCELLED), call.flags) },
+        .Notices { notices, busy } => {
+            let out: Vec<u8> = std.bytes.of_str(if busy { "{\"busy\":true,\"notices\":[" } else { "{\"busy\":false,\"notices\":[" })
+            push_texts(mut out, notices)
+            out.push_bytes("]}")
+            out
+        },
+        .Output { text, is_error, notices } => {
+            if notices.is_empty() && !is_error && call.name == b"exec_command" && Process.read(text) is .Some(process) {
+                // The text before the output stands apart only for a request that asks for both forms, and with
+                // an output to follow it. A resend carries the full form.
+                let split = call.flags.compact && call.flags.output_prefix && process.from < text.len()
+                let full = process.value(false)
+                if !split { return s.kept(key, .Value(full), call.flags) }
+                let sent = s.fit(call.id, .Value(process.value(true)))
+                s.kept(key, .Value(full), call.flags)
+                return sent
+            }
+            output_value(call.name, call.input, text, is_error, notices)
+        },
+    }
+    s.kept(key, .Value(value), call.flags)
+}
+
+/// The reply to request `key`, which the memory keeps when the request was resumable.
+fn Server.kept(mut s: Server, key: Key, result: Result, flags: core.hands.Flags) -> Vec<u8> {
+    let frame = s.fit(key.id, result)
+    s.memory.keep(key, frame, flags.resumable)
+    frame
+}
+
+/// The same as the answer that goes out now.
+fn Server.answered(mut s: Server, key: Key, result: Result, flags: core.hands.Flags) -> Action { Action { send: [s.kept(key, result, flags)] } }
+
+/// The reply to `id`, or the error that says that it is longer than the brain's `max_frame_bytes`.
+fn Server.fit(s: Server, id: u64, result: Result) -> Vec<u8> {
+    let frame = reply_frame(id, result)
+    if frame.len() <= s.limit { return frame }
+    let reason = std.bytes.of_str("remote frame of ")
+    core.json.push_uint(mut reason, frame.len())
+    reason.push_bytes(" bytes exceeds the connection's max_frame_bytes policy of ")
+    core.json.push_uint(mut reason, s.limit)
+    reason.push_bytes(" bytes; the result was not sent")
+    reply_frame(id, .Refused(reason))
+}
+
+fn Server.answer(mut s: Server, d: core.json.Doc, id: u64, op: u32, flags: core.hands.Flags) -> Action {
+    let key = Key.of(session_of(d, op), id)
+    let runs = false
+    for c in s.calls { if c.id == id && Key.of(c.session, id) == key { runs = true } }
+    match s.memory.repeated(key, runs) {
+        .Reply(at) => { return Action { send: [s.memory.reply(at).to_vec()] } },
+        .Runs => { return Action {} },
+        .NotKept => { return Action { send: [s.fit(id, .Refused(NOT_KEPT))] } },
+        .NotResumable | .Fresh => {},
+    }
+    let name = tag_of(d.raw(op))
+    if name == b"Call" { return s.start(d, key, op, flags) }
+    if name == b"Notices" {
+        let .Ok((session, wait)) = try read_notices(d, op) else { return s.answered(key, .Refused(UNREADABLE), flags) }
+        return s.started(Call { id, session: session.to_vec(), notices_ms: .Some(wait), flags })
+    }
+    if name == b"CancelCall" || name == b"CancelTurn" || name == b"Cancel" {
+        let .Ok(target) = try read_target(d, op) else { return s.answered(key, .Refused(UNREADABLE), flags) }
+        let stop = s.stop_calls(target)
+        return Action { stop, after: .Some(s.kept(key, .Value("null"), flags)) }
+    }
+    if name.starts_with(b"Cell") && is_cell_step(d, op) { return s.answered(key, .Refused(NO_STEPS), flags) }
+    if name == b"Execute" { return s.answered(key, .Refused(NO_SCRIPTS), flags) }
+    if name == b"Wait" { return s.answered(key, .Refused(NO_CELLS), flags) }
+    if name == b"HostInfo" { return s.answered(key, .Refused("this hand reports no host information"), flags) }
+    if name == b"Capabilities" {
+        let value = std.bytes.of_str("{\"capabilities\":[")
+        if s.meter is .Some(meter) { meter.pricing.push_capability(mut value) }
+        value.push_bytes("]}")
+        return s.answered(key, .Value(value), flags)
+    }
+    if name == b"RequestCapability" {
+        if s.meter is .None { return s.answered(key, .Value("{\"permission\":\"denied\"}"), flags) }
+        let .Ok(wanted) = try read_capability(d, op) else { return s.answered(key, .Refused(UNREADABLE), flags) }
+        // The pricing capability is granted, and the hand offers no other.
+        if wanted == b"pricing" { return s.answered(key, .Value("{\"permission\":\"granted\"}"), flags) }
+        let reason = std.bytes.of_str("this hand offers no capability named `")
+        reason.push_bytes(wanted)
+        reason.push('`')
+        return s.answered(key, .Refused(reason), flags)
+    }
+    s.answered(key, .Value("null"), flags)
+}
+
+fn read_capability(d: core.json.Doc, op: u32) -> [u8] from { d } fails { core.json.Malformed } { required(d, only_variant(d, op, "RequestCapability")?, "name")? }
+
+fn Server.start(mut s: Server, d: core.json.Doc, key: Key, op: u32, flags: core.hands.Flags) -> Action {
+    let .Ok((call, selection)) = try read_request(d, op, key.id, flags) else { return s.answered(key, .Refused(UNREADABLE), flags) }
+    if !s.select(call.session, selection) { return s.answered(key, .Refused(SELECTION_BUSY), flags) }
+    if selection is .Some(names) && !permits(names, call.name) {
+        // A tool left out answers as a failed call.
+        let reason = std.bytes.of_str("hand tool `")
+        reason.push_bytes(call.name)
+        reason.push_bytes("` is not permitted for this session")
+        return s.answered(key, .Value(output_value(call.name, "", reason, true, [])), flags)
+    }
+    s.started(move call)
+}
+
+/// Records `call` as running, for the host to start.
+fn Server.started(mut s: Server, move call: Call) -> Action {
+    s.calls.push(Running {
+        id: call.id,
+        session: call.session.clone(),
+        turn: call.turn.clone(),
+        call_id: call.call_id.clone(),
+        resumable: call.flags.resumable,
+    })
+    Action { start: .Some(call) }
+}
+
+/// Keeps `tools` as the session's selection. False when another one is kept while the session's calls run.
+fn Server.select(mut s: Server, session: [u8], tools: Option<Vec<u8>>) -> bool {
+    for i in 0..s.selections.len() {
+        if s.selections[i].session != session { continue }
+        if s.selections[i].tools == tools { return true }
+        if s.runs(session) { return false }
+        s.selections[i].tools = tools.clone()
+        return true
+    }
+    if s.selections.len() >= MAX_SESSIONS {
+        let idle: u64 = 0
+        for i in 0..s.selections.len() {
+            if !s.runs(s.selections[i].session) {
+                idle = i
+                break
+            }
+        }
+        let _ = s.selections.try_remove(idle)
+    }
+    s.selections.push(Selection { session: session.to_vec(), tools: tools.clone() })
+    true
+}
+
+/// Whether a call of the session runs.
+fn Server.runs(s: Server, session: [u8]) -> bool {
+    for c in s.calls { if !c.done && c.session == session { return true } }
+    false
+}
+
+/// Forgets the calls that `target` names, and returns their ids in start order, for the host to stop.
+fn Server.stop_calls(mut s: Server, target: Target) -> Vec<u64> {
+    let stopped: Vec<u64> = []
+    s.calls.retain { c =>
+        let hit = c.session == target.session && (target.turn ?? c.turn) == c.turn && (target.call_id ?? c.call_id) == c.call_id
+        if hit { stopped.push(c.id) }
+        !hit
+    }
+    stopped
+}

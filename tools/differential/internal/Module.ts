@@ -42,7 +42,8 @@ export type Loaded = {
   run: (call: Call) => string
 }
 
-const decoder = new TextDecoder('latin1')
+/** One character for each byte, which `Buffer.from(text, 'latin1')` takes back. */
+const decode = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1')
 
 /** Instantiates the module `bytes` holds. */
 export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
@@ -83,7 +84,7 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
 
         const read = (at: string, len: string) => {
           const [from, size] = [make(at, returned), make(len, returned)].map((n) => Number(n) >>> 0)
-          return size! > 0 ? decoder.decode(new Uint8Array(exports.memory.buffer, from!, size)) : ''
+          return size! > 0 ? decode(new Uint8Array(exports.memory.buffer, from!, size)) : ''
         }
         const text = read('result_ptr', 'result_len')
         const fields = suite.fields.map((field) => `${field}=${make(`result_${field}`, returned)}`)
@@ -103,6 +104,6 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
 
 /** Writes an argument for a report. */
 export function show(value: Value): string {
-  if (value instanceof Uint8Array) return JSON.stringify(decoder.decode(value))
+  if (value instanceof Uint8Array) return JSON.stringify(decode(value))
   return typeof value === 'object' ? `handle ${value.handle}` : `${value}`
 }
