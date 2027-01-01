@@ -357,7 +357,7 @@ pub fn Engine.poll(mut e: Engine) -> u32 {
                 continue
             }
         }
-        if !e.cells.replays.is_empty() {
+        if core.families.CELLS && !e.cells.replays.is_empty() {
             let at = e.next_replay()
             let .Ok(replay) = try e.cells.replays.remove(at) else { break }
             e.replay_nest(replay)

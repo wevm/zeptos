@@ -188,7 +188,7 @@ pub fn Reply.close(mut r: Reply) fails { Error } {
         .None => {},
         .Text => {
             let text = r.texts[r.texts.len() - 1]
-            if r.drop_blank && is_blank(text.of(r.content)) {
+            if core.families.ANTHROPIC && r.drop_blank && is_blank(text.of(r.content)) {
                 r.content.truncate(r.block_start)
                 r.blocks -= 1
                 r.texts.truncate(r.texts.len() - 1)
