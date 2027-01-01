@@ -219,6 +219,7 @@ fn Engine.store_nest_result(mut e: Engine, slot: u64, status: u32, bytes: [u8]) 
 
 /// The answer of nested call `id` reaches its cell, after the host's PostToolUse hooks when it is ok. Returns whether `id` was a cell's operation.
 fn Engine.answer_nested(mut e: Engine, id: u64, status: u32, bytes: [u8]) -> bool {
+    assert core.families.CELLS
     let .Some(index) = e.hooks.nests.find_index({ n => n.op == id && n.stage == .Running }) else { return e.answer_cell(id, status, bytes) }
     if status != 0 || !e.hooked(.PostToolUse) {
         e.end_nest(index, status, bytes)

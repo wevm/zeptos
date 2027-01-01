@@ -85,6 +85,7 @@ fn Reply.end_only(mut r: Reply) fails { Error } { r.raw([core.protocol.chat.ONLY
 
 /// Closes the open step with the signature that it came with.
 fn Reply.close_step(mut r: Reply) fails { Error } {
+    assert core.families.GEMINI
     let thought = r.block == .ThoughtStep
     if r.block == .FunctionStep { r.close_input()? } else if r.text_open { r.raw("\"}]")? }
     if !r.signature.is_empty() {

@@ -167,6 +167,7 @@ fn Engine.answer_cell(mut e: Engine, id: u64, status: u32, bytes: [u8]) -> bool 
 
 /// Every observed cell yields at once, and runs on.
 fn Engine.preempt_cells(mut e: Engine) {
+    assert core.families.CELLS
     let acts: Vec<cells.Act> = []
     e.cells.live.preempt(mut acts, mut e.out.next_op)
     e.carry_acts(move acts)

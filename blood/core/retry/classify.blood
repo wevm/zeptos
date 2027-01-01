@@ -69,6 +69,7 @@ pub fn classify(cause: Cause) -> Failure {
 /// `x-should-retry` decides when it is `true` or `false`. Otherwise a retryable status does, or a payment
 /// problem that passes, unless an upstream provider refused the request.
 fn classify_messages(http: Http) -> Failure {
+    assert core.families.ANTHROPIC
     let transient = match should_retry(http) {
         .Some(asked) => asked,
         .None => {
@@ -100,6 +101,7 @@ fn stream_kind(kind: [u8], message: [u8]) -> Kind {
 
 /// `x-should-retry`, else a retryable status whose body holds no terminal error.
 fn classify_responses(http: Http) -> Failure {
+    assert core.families.OPENAI
     let transient = match should_retry(http) {
         .Some(asked) => asked,
         .None => is_retryable(http.status) && !(read_fields(http.body, ENVELOPE_PATHS, .Strict) is .Some(f) && is_terminal(f)),
@@ -112,6 +114,7 @@ fn classify_responses(http: Http) -> Failure {
 /// A 429 and every 5xx but 501 and 505 go again, unless the 429 names a used-up quota. `x-should-retry`
 /// does not count.
 fn classify_chat(http: Http) -> Failure {
+    assert core.families.CHAT
     let transient = http.status == 429 && !is_quota(http.body) ||
         is_server(http.status) && http.status != 501 && http.status != 505
     let kind: Kind = if transient && http.status == 529 { .Server } else { status_kind(transient, http.status) }
@@ -120,6 +123,7 @@ fn classify_chat(http: Http) -> Failure {
 
 /// 408, 429 and 5xx go again, but not a used-up daily quota or a feature that the API lacks (501).
 fn classify_interactions(http: Http) -> Failure {
+    assert core.families.GEMINI
     let transient = http.status == 408 || is_server(http.status) && http.status != 501 ||
         http.status == 429 && !is_daily_quota(http.body)
     let kind: Kind = if transient && http.status == 529 { .Server } else { status_kind(transient, http.status) }
@@ -129,6 +133,7 @@ fn classify_interactions(http: Http) -> Failure {
 /// The 429 codes but `quota_exceeded` wait as a throttled stream does, and the 5xx codes go again. A
 /// blocked reply, a malformed call and any other code do not.
 fn interactions_kind(code: [u8]) -> Kind {
+    assert core.families.GEMINI
     if code == b"rate_limit_exceeded" || code == b"too_many_requests" { return .StreamThrottled }
     let server = code == b"api_error" || code == b"deadline_exceeded" || code == b"gateway_timeout" ||
         code == b"service_unavailable"
@@ -239,6 +244,7 @@ fn is_terminal_code(code: [u8]) -> bool {
 /// when its code is terminal, so the stream that then closes without `response.completed` goes again too.
 /// Here both go again as a server error.
 pub fn responses_event_class(event: [u8]) -> Option<[u8]> {
+    assert core.families.OPENAI
     let f = read_fields(event, ENVELOPE_PATHS, .Strict)?
     if is_terminal(f) { return .None }
     let error = if f.at("error/").is_some() { "error/" } else { "response/error/" }

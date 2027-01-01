@@ -191,7 +191,7 @@ fn Engine.steered(mut e: Engine, known: u32) {
     // `exec` or `wait` observer when user input arrives (codex-rs/core/src/session/input_queue.rs:322-342
     // and codex-rs/code-mode-protocol/src/session.rs:190-205 at openai/codex c376cf73). The cells run on, and
     // the next model call reads the steer.
-    if e.set.code_mode { e.preempt_cells() }
+    if core.families.CELLS && e.set.code_mode { e.preempt_cells() }
     // A hold that waits for background work ends at once, so the steer goes into the next call. The host
     // stops waiting, and its late answer is dropped.
     if e.phase == .Holding && e.run.waiting != 0 {

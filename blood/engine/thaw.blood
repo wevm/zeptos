@@ -219,6 +219,7 @@ fn Engine.output_read(e: Engine, t: Thaw) -> bool {
 /// J10: thaws each cell that the restarted turn cut off whose starting step began again, at the first step past the stored ones, so the cell runs on beside
 /// the turn. A later call of the batch may have a stored result that took its cell's end, which it reads when it replays.
 fn Engine.thaw_cells(mut e: Engine) {
+    assert core.families.CELLS
     e.configure_cells()
     let waiting: Vec<Thaw> = []
     for t in std.mem.take(mut e.cells.thaws) {
@@ -321,6 +322,7 @@ fn Engine.nest_result_at(e: Engine, at: u32) -> Option<u32> {
 /// The thawed nested call that the log answers next: the one whose result it stored first, so a race that the cell ran before the crash settles as it did, and then
 /// each that a crash cut off.
 fn Engine.next_replay(e: Engine) -> u64 {
+    assert core.families.CELLS
     let best: u64 = 0
     let first = std.u32.MAX
     for i in 0..e.cells.replays.len() {
@@ -335,6 +337,7 @@ fn Engine.next_replay(e: Engine) -> u64 {
 
 /// Answers thawed nested call `r` from the log: its stored result, or the crash text as a failure when a crash cut it off (J4).
 fn Engine.replay_nest(mut e: Engine, r: NestReplay) {
+    assert core.families.CELLS
     e.cells.logged = r.op
     if e.nest_result_at(r.at) is .Some(at) {
         let stored = e.log.payloads[at.to_u64()].clone()
@@ -351,6 +354,7 @@ const LOST_RESULT_BYTES: u64 = 2_000
 /// The text of cell call `index`, which a crash cut off: the crash text, whether its cell thawed and runs on, and then each nested call its cell made with its
 /// stored result, or as interrupted. The text is zeptos's own, since Codex CLI has no journal.
 fn Engine.lost_cell_text(e: Engine, index: u64) -> Vec<u8> {
+    assert core.families.CELLS
     let out = std.bytes.of_str(CRASH)
     // An `exec` names its cell by its step, and a `wait` by the cell's id.
     let waited = e.reply.tool_name(index) == b"wait"

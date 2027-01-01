@@ -31,9 +31,9 @@ pub fn push_text_message(mut out: Vec<u8>, role: Role, text: [u8]) {
 /// Appends a prompt with files up to its content, which is a list of parts. The files follow as
 /// `core.attachments` writes them, each with its comma, and then `push_user_tail`. A prompt without files
 /// is a `push_text_message`.
-pub fn push_user_head(mut out: Vec<u8>) { out.push_bytes("{
+pub fn push_user_head(mut out: Vec<u8>) {
     assert core.families.CHAT
-    \"role\":\"user\",\"content\":[")
+    out.push_bytes("{\"role\":\"user\",\"content\":[")
 }
 
 pub fn push_user_tail(mut out: Vec<u8>, text: [u8]) {

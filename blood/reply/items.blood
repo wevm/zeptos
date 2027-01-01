@@ -83,6 +83,7 @@ fn Reply.push_parts(mut r: Reply, head: str, parts: [core.text.Range], texts: [u
 
 /// Ends the open item, whose text or arguments are in `rest` when none streamed.
 fn Reply.end_item(mut r: Reply, rest: [u8]) fails { Error } {
+    assert core.families.OPENAI
     if r.block == .Message {
         r.add_text(rest)?
         return r.end_message()?
