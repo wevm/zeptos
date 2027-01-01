@@ -25,15 +25,15 @@
   },
   {
     "name": "kept-child",
-    "file": "blood/tree/tools.blood",
+    "file": "blood/tree/close.blood",
     "find": "if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { fail core.tree.Refusal.Unauthorized }",
     "replace": "if i == id.to_u64() { fail core.tree.Refusal.Unauthorized }"
   },
   {
     "name": "deferred-report",
-    "file": "blood/tree/tools.blood",
-    "find": "    t.resume_reports()\n    stopped\n",
-    "replace": "    stopped\n"
+    "file": "blood/tree/close.blood",
+    "find": "    t.resume_reports()\n    .None\n",
+    "replace": "    .None\n"
   },
   {
     "name": "whole-float",
