@@ -26,9 +26,19 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$tree"
+# A file belongs to the longest module that its name starts with, so `hand` leaves `hand_server` out.
 for file in "$tree"/blood/capi/*.blood; do
-  name=${file##*/}
-  case ${name%.blood} in "$module" | "$module"_* | package | shim) ;; *) rm "$file" ;; esac
+  owner=${file##*/}
+  owner=${owner%.blood}
+  while [ ! -f "$root/blood/capi/$owner.c" ]; do
+    case $owner in *_*) owner=${owner%_*} ;; *) break ;; esac
+  done
+  case $owner in "$module" | package | shim) ;; *) rm "$file" ;; esac
+done
+# A shell script that a C file embeds loses its comments and indentation.
+for file in "$tree"/blood/capi/*.sh.inc; do
+  sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' "$file" >"$file.short"
+  mv "$file.short" "$file"
 done
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
@@ -36,11 +46,11 @@ grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file;
 done
 
 # Every function that the module's C file exports, and those of the macros it uses.
-"${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -E "$root/blood/capi/$module.c" |
+"${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -E "$tree/blood/capi/$module.c" |
   grep -oE 'export_name\("[a-z_]+"\)' | sed 's/.*"\(.*\)".*/\1/' | sort -u >"$work/exports"
 for file in shim "$module"; do
   "${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -Oz -Wall -flto=full -mbulk-memory \
-    -c "$root/blood/capi/$file.c" -o "$work/$file.bc"
+    -c "$tree/blood/capi/$file.c" -o "$work/$file.bc"
   echo "$work/$file.bc" >>"$work/extra"
 done
 

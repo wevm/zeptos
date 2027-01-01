@@ -38,18 +38,44 @@ struct zeptos_blood_result *zeptos_blood_result_new(void) {
 void zeptos_blood_result_free(struct zeptos_blood_result *r) {
   if (r == NULL) return;
   zeptos_blood_drop(r->text, r->len == 0 ? 1 : r->len);
+  zeptos_blood_drop(r->extra, r->extra_len == 0 ? 1 : r->extra_len);
   zeptos_blood_drop(r, sizeof *r);
 }
 
-// Copies `bytes` into the result behind `reply`. Returns 0 when no memory is left. An empty text has
-// an address too, since a host reads a NULL one as no result.
-uint32_t zeptos_blood_give(uint64_t reply, const uint8_t *bytes, size_t len) {
-  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
+// Copies `bytes` into memory that `at` and `size` name. Returns 0 when no memory is left. An empty text
+// has an address too, since a host reads a NULL one as no result.
+static uint32_t copy_out(uint8_t **at, uint32_t *size, const uint8_t *bytes, size_t len) {
   if (len > UINT32_MAX) return 0;
   uint8_t *text = zeptos_blood_take(len == 0 ? 1 : len);
   if (text == NULL) return 0;
   if (len > 0) memcpy(text, bytes, len);
-  r->text = text;
-  r->len = (uint32_t)len;
+  *at = text;
+  *size = (uint32_t)len;
   return 1;
+}
+
+uint32_t zeptos_blood_give(uint64_t reply, const uint8_t *bytes, size_t len) {
+  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
+  return copy_out(&r->text, &r->len, bytes, len);
+}
+
+uint32_t zeptos_blood_give_extra(uint64_t reply, const uint8_t *bytes, size_t len) {
+  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
+  return copy_out(&r->extra, &r->extra_len, bytes, len);
+}
+
+void zeptos_blood_mark(uint64_t reply, uint32_t kind, uint32_t value, uint64_t id) {
+  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
+  r->kind = kind;
+  r->value = value;
+  r->id = id;
+}
+
+void zeptos_blood_mark_error(uint64_t reply) { ((struct zeptos_blood_result *)(uintptr_t)reply)->error = 1; }
+
+struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box) {
+  if (box == 0) return NULL;
+  struct zeptos_blood_handle *h = zeptos_blood_take(sizeof *h);
+  if (h != NULL) h->box = box;
+  return h;
 }

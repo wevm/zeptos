@@ -1,0 +1,10 @@
+// Base64 into a byte buffer.
+namespace core.text
+
+/// Appends `bytes` in the standard alphabet, padded.
+pub fn push_base64(mut out: Vec<u8>, bytes: [u8]) {
+    let from = out.len()
+    out.resize_u8(from + std.enc.base64_encoded_len(bytes.len(), .Standard), 0)
+    let to = out.len()
+    let _ = std.enc.base64_encode_into(bytes, .Standard, mut out.slice_mut(from, to))
+}

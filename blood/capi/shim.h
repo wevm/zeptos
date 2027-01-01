@@ -25,6 +25,10 @@ extern int32_t zeptos_last_trap_code(void);
 extern const char *zeptos_last_trap_msg(void);
 // A trap means that the core broke an invariant, so the process ends, as a failed assertion does.
 #define CHECK() do { if (zeptos_last_trap_code() != 0) zeptos_blood_stop(); } while (0)
+#define EXTRA(prefix) \
+  const uint8_t *EXPORT(prefix##_result_extra_ptr)(const prefix##_result *r) { return r == NULL ? NULL : ((const struct zeptos_blood_result *)r)->extra; } \
+  uint32_t EXPORT(prefix##_result_extra_len)(const prefix##_result *r) { return r == NULL ? 0 : ((const struct zeptos_blood_result *)r)->extra_len; }
+
 #endif
 
 void *zeptos_blood_take(size_t size);
@@ -38,10 +42,20 @@ struct zeptos_blood_result {
   uint32_t value;
   uint32_t error;
   uint64_t id;
+  // A second text, or NULL for none.
+  uint8_t *extra;
+  uint32_t extra_len;
 };
 
 struct zeptos_blood_result *zeptos_blood_result_new(void);
 void zeptos_blood_result_free(struct zeptos_blood_result *r);
+
+// What a host holds of an object that lives between calls: the box of `std.hot` with the object.
+struct zeptos_blood_handle {
+  uint64_t box;
+};
+
+struct zeptos_blood_handle *zeptos_blood_handle_new(uint64_t box);
 
 static inline uint32_t given(const uint8_t *at, uint32_t len) { return at != NULL || len == 0; }
 
@@ -68,5 +82,9 @@ static inline uint32_t given(const uint8_t *at, uint32_t len) { return at != NUL
 
 #define FIELD(prefix, field, type) \
   type EXPORT(prefix##_result_##field)(const prefix##_result *r) { return r == NULL ? 0 : ((const struct zeptos_blood_result *)r)->field; }
+
+#define EXTRA(prefix) \
+  const uint8_t *EXPORT(prefix##_result_extra_ptr)(const prefix##_result *r) { return r == NULL ? NULL : ((const struct zeptos_blood_result *)r)->extra; } \
+  uint32_t EXPORT(prefix##_result_extra_len)(const prefix##_result *r) { return r == NULL ? 0 : ((const struct zeptos_blood_result *)r)->extra_len; }
 
 #endif

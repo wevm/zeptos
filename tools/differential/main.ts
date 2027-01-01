@@ -22,11 +22,16 @@ const random = Random.create(Number(seed))
 
 const results = new Map<string, Set<string>>()
 let made = 0
-for (const call of suite.calls(random)) {
-  if (made === Number(count)) break
+const calls = suite.calls(random)
+let returned = ''
+while (made < Number(count)) {
+  const next = calls.next(returned)
+  if (next.done) break
+  const call = next.value
   made++
 
   const [wanted, got] = [oracle.run(call), port.run(call)]
+  returned = wanted
   if (wanted !== got) {
     console.log(`call ${made}: ${call.name}`)
     for (const value of call.values) console.log('  ', Module.show(value))
