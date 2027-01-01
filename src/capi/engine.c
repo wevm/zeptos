@@ -108,6 +108,21 @@ void zeptos_blood_engine_emit(uint64_t host, const uint8_t *event, size_t len) {
 #endif
 }
 
+#if defined(__wasm__)
+// A Wasm module that runs out of its 4 GB traps, where a native library returns an error. So a call that reads `len` bytes in a
+// module near its end starts only when twice the largest request still fits.
+#define ROOM 67108864u
+static uint32_t room(size_t len) {
+  if (__builtin_wasm_memory_size(0) < 49152) return 1;
+  size_t size = ROOM + (len < ROOM ? len : ROOM);
+  void *at = zeptos_blood_take(size);
+  zeptos_blood_drop(at, size);
+  return at != NULL;
+}
+#else
+#define room(len) 1
+#endif
+
 // Opens an engine. `limits` may be NULL for the defaults. `host` is NULL in Wasm and only there. Returns NULL when
 // memory runs out or the arguments are wrong.
 void *EXPORT(zeptos_open)(const zeptos_limits *limits, const zeptos_host *host) {
@@ -118,6 +133,7 @@ void *EXPORT(zeptos_open)(const zeptos_limits *limits, const zeptos_host *host) 
 #endif
   static const zeptos_limits defaults = {65536, 16384, 65536, 1048576, 33554432, 64, 8388608, 16, 500};
   const zeptos_limits *l = limits == NULL ? &defaults : limits;
+  if (!room(0)) return NULL;
   struct handle *h = zeptos_blood_take(sizeof *h);
   if (h == NULL) return NULL;
   *h = (struct handle){0};
@@ -167,6 +183,7 @@ static uint32_t gone(struct handle *h) {
 int32_t EXPORT(zeptos_command)(void *engine, const uint8_t *bytes, size_t len) {
   struct handle *h = engine;
   if (h == NULL || (bytes == NULL && len != 0)) return INVALID_ARGUMENT;
+  if (!room(len)) return OUT_OF_MEMORY;
   int32_t status = zeptos_blood_engine_command(h->box, (uint64_t)(uintptr_t)h, bytes, len);
   if (gone(h)) return OUT_OF_MEMORY;
   return status;
@@ -175,6 +192,7 @@ int32_t EXPORT(zeptos_command)(void *engine, const uint8_t *bytes, size_t len) {
 int32_t EXPORT(zeptos_complete)(void *engine, uint64_t id, uint32_t status, const uint8_t *bytes, size_t len) {
   struct handle *h = engine;
   if (h == NULL || (bytes == NULL && len != 0)) return INVALID_ARGUMENT;
+  if (!room(len)) return OUT_OF_MEMORY;
   int32_t answer = zeptos_blood_engine_complete(h->box, (uint64_t)(uintptr_t)h, id, status, bytes, len);
   if (gone(h)) return OUT_OF_MEMORY;
   return answer;
