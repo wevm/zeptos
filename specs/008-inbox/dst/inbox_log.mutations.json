@@ -63,7 +63,7 @@
     {
       "id": "lost_on_renewal",
       "breaks": "X5, a sender reads a claimed message as lost at the next renewal of its live claimer",
-      "find": "        .Some(before) => before.owner != held.owner,\n",
+      "find": "        .Some(before) => !core.text.same(before.owner, held.owner),\n",
       "replace": "        .Some(_) => true,\n",
       "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
     },

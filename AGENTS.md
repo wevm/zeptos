@@ -326,7 +326,7 @@ node tools/harness/main.ts --check    # the texts of the harnesses against their
 
 - **No `std.Unsafe` outside `capi` and the host.** Blood's repository allows none (BA, Zero `unsafe`).
 - **Pure packages reach the outside through a service.** A library cannot `provide` an extern service, so the program's layer provides it.
-- **Pass state down as `mut e: Engine`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`. Claim it with a `BoxKey` constant and `try_box_lease`: `try_box_take` hashes the type, about 150 ns a call. The table of handles holds 65,533 boxes of one native process or one Wasm instance, whose table grows as they open. The next open fails as out of memory does.
+- **Pass state down as `mut e: Engine`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`. Claim it with a `BoxKey` constant and `try_box_lease`: `try_box_take` hashes the type, about 150 ns a call. Box a list of one for a large struct, since a lease moves the value, which copies and clears each field twice. The table of handles holds 65,533 boxes of one native process or one Wasm instance, whose table grows as they open. The next open fails as out of memory does.
 - **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Keep an index or a span, end the view, then write.
 - **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.
 - **Never pass a field of a returned view to a call.** `f(vars.at(i).items)` copies the whole field. Pass the place, or bind the view with `let` first. A copy per step of a long history is the likeliest slowdown here.
@@ -388,7 +388,7 @@ Each one cost a run. None is a compiler bug.
 - **Two calls of a `mut` method that each return a view cannot both live.** Copy the first text.
 - **`std.bytes.find` returns `to` when it finds nothing,** and `std.bytes.of_str` returns an owned `Vec`.
 - **Write `$` in a string as `$$`.** `"$value"` prints an error as `Error.Name`.
-- **Small helpers of std are large in Wasm.** `std.bytes.find_byte` costs 1.7 kB and `try_box_take` 2.5 kB, and `core.digest` is 5 kB smaller than `std.crypto.Sha256`.
+- **Small helpers of std are large in Wasm.** `std.bytes.find_byte` costs 1.7 kB, `==` on bytes 0.9 kB (`core.text.same` compares short texts), and `try_box_take` 2.5 kB, and `core.digest` is 5 kB smaller than `std.crypto.Sha256`.
 - **`verify` has no implicit stuttering.** Add a `Rest` action that is always enabled, or liveness misses a system that stops.
 - **Plain `blood test` runs 8 cases of a fuzz test.** Pass `--fuzz 4s` for more.
 - **Rare states need tens of thousands of cases.** Three defects of the engine first showed after 1,500 to 11,700 cases. Run `blood test src/engine -k 'fuzz:' --release --seeds START:COUNT` with 40,000 after a change to a resume or a record.

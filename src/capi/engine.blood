@@ -10,7 +10,9 @@ extern service Host {
     fn emit(host: u64, event: [u8]) = "zeptos_blood_engine_emit"
 }
 
-const ENGINE: std.hot.BoxKey<engine.Engine> = std.hot.box_key<engine.Engine>()
+// The box holds a list of one engine, since a call that moves the engine itself copies and clears every field twice. That took half
+// the time of a host that passes a stream a few bytes at a time.
+const ENGINE: std.hot.BoxKey<Vec<engine.Engine>> = std.hot.box_key<Vec<engine.Engine>>()
 
 const INVALID_ARGUMENT: i32 = -6
 
@@ -34,15 +36,15 @@ fn status_of(refused: engine.Error) -> i32 {
 /// Runs `f` on the engine behind `raw`, and passes on what it left.
 @inline(never)
 fn with_engine(raw: u64, host: u64, missing: i32, f: (mut engine.Engine) -> i32) -> i32 needs { Host } {
-    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return missing }
-    let answer = f(mut e)
-    for at in 0..e.items() {
-        match e.item_op(at) {
-            .Some(op) => Host.op(host, op.id, op.stream, op.kind.code().to_u32(), op.flags.to_u32(), op.limit, e.item_payload(at)),
-            .None => Host.emit(host, e.item_payload(at)),
+    let .Claimed((lease, engines)) = move std.hot.try_box_lease<Vec<engine.Engine>>(raw, ENGINE) else { return missing }
+    let answer = f(mut engines[0])
+    for at in 0..engines[0].items() {
+        match engines[0].item_op(at) {
+            .Some(op) => Host.op(host, op.id, op.stream, op.kind.code().to_u32(), op.flags.to_u32(), op.limit, engines[0].item_payload(at)),
+            .None => Host.emit(host, engines[0].item_payload(at)),
         }
     }
-    std.hot.box_restore(move lease, move e)
+    std.hot.box_restore(move lease, move engines)
     answer
 }
 
@@ -50,11 +52,11 @@ fn with_engine(raw: u64, host: u64, missing: i32, f: (mut engine.Engine) -> i32)
 pub fn engine_open(event_bytes: u32, read_bytes: u32, scratch_bytes: u32, reply_bytes: u32, request_bytes: u32, tool_calls: u32, result_bytes: u32, queue: u32, model_calls: u32) -> u64 {
     let limits = engine.Limits { event_bytes, read_bytes, scratch_bytes, reply_bytes, request_bytes, tool_calls, result_bytes, queue, model_calls }
     let .Ok(e) = try engine.Engine.open(limits) else { return 0 }
-    std.hot.try_box_new_shared_with_key<engine.Engine>(move e, ENGINE).ok() ?? 0
+    std.hot.try_box_new_shared_with_key<Vec<engine.Engine>>([move e], ENGINE).ok() ?? 0
 }
 
 @export("zeptos_blood_engine_close")
-pub fn engine_close(raw: u64) { if move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
+pub fn engine_close(raw: u64) { if move std.hot.try_box_lease<Vec<engine.Engine>>(raw, ENGINE) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
 
 @export("zeptos_blood_engine_command")
 pub fn engine_command(raw: u64, host: u64, bytes: [u8]) -> i32 needs { Host } {
@@ -81,17 +83,17 @@ pub fn engine_poll(raw: u64, host: u64) -> u32 needs { Host } { with_engine(raw,
 
 @export("zeptos_blood_engine_view")
 pub fn engine_view(raw: u64, reply: u64, requests: u32) -> u32 needs { Shim } {
-    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return 0 }
+    let .Claimed((lease, engines)) = move std.hot.try_box_lease<Vec<engine.Engine>>(raw, ENGINE) else { return 0 }
     let out: Vec<u8> = []
-    if requests != 0 { e.push_requests(mut out) } else { e.push_view(mut out) }
-    std.hot.box_restore(move lease, move e)
+    if requests != 0 { engines[0].push_requests(mut out) } else { engines[0].push_view(mut out) }
+    std.hot.box_restore(move lease, move engines)
     Shim.give(reply, out)
 }
 
 @export("zeptos_blood_engine_standing")
 pub fn engine_standing(raw: u64, id: [u8]) -> i32 {
-    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return -1 }
-    let found = e.standing(id)
-    std.hot.box_restore(move lease, move e)
+    let .Claimed((lease, engines)) = move std.hot.try_box_lease<Vec<engine.Engine>>(raw, ENGINE) else { return -1 }
+    let found = engines[0].standing(id)
+    std.hot.box_restore(move lease, move engines)
     if found is .Some(code) { code.to_i32() } else { -1 }
 }
