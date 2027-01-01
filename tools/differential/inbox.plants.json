@@ -44,7 +44,7 @@
   {
     "name": "repeated-field",
     "file": "blood/core/json/member.blood",
-    "find": "            if found is .Some(_) { fail Malformed {} }\n",
+    "find": "        if found[i] is .Some(_) { fail Malformed {} }\n",
     "replace": ""
   }
 ]
