@@ -1,0 +1,23 @@
+// The blob of a prompt's files comes back from a store, so its reader takes any bytes.
+namespace core.attachments
+
+/// A sound blob of two files with one byte changed, or any bytes.
+fn damaged(mut t: std.Tape) -> Vec<u8> {
+    if t.bool() { return t.bytes(120) }
+    let blob: Vec<u8> = []
+    let sha256: [u8; 32] = [7; 32]
+    push_blob(mut blob, [
+        Attachment { kind: .Png, data: b"AAAA", name: b"", sha256 }
+        Attachment { kind: .Pdf, data: b"AAA=", name: b"a.pdf", sha256 }
+    ])
+    blob[t.pick(blob.len())] = t.pick(256).to_u8()
+    blob
+}
+
+test "fuzz: a blob that reads back is the blob that its files write" (seed: u64, mut t: std.Tape) {
+    let blob = damaged(mut t)
+    let again: Vec<u8> = []
+    let found = try read_blob(blob)
+    if found is .Ok(list) { push_blob(mut again, list) }
+    assert found.is_err() || again == blob
+}

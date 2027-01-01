@@ -9,7 +9,7 @@
 // is zeptos's own.
 namespace core.turn
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Phase {
     Queued
     Calling
@@ -23,7 +23,7 @@ pub enum Phase {
     Yielded
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum FailReason {
     None
     Model
@@ -38,7 +38,7 @@ pub const MAX_CONTINUES: u8 = 8
 /// The default cap on a turn's model calls.
 pub const DEFAULT_CALLS: u32 = 500
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub struct State {
     pub phase: Phase = .Queued
     /// The tool calls of the last reply that have not reported.
@@ -62,7 +62,7 @@ pub struct State {
     pub max_calls: u32 = DEFAULT_CALLS
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Event {
     /// The host starts the turn. `stop` says that the host may have Stop hooks when it would complete.
     Start { schema: bool, stop: bool }
@@ -85,7 +85,7 @@ pub enum Event {
     Yield
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Plan {
     None
     /// Send the next model call. With `enforce` it carries the message that asks for the structured

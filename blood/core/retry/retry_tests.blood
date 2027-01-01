@@ -1,0 +1,286 @@
+// The laws of specs/003-retry over the shipped `step`. The world answers each attempt with one of a few
+// failures or a success, fires each timer, and may cancel at any time. Four sets of failures keep the
+// sums of the waits few: plain ones with the throttled stream, patient ones, offline ones, and the
+// longest Retry-After values, each with tools on and off.
+//
+// The deadline of an attempt (R10) and the body read late (R12) belong to the host, whose reports are the
+// kinds below. The lanes (R11) are functions of a response, which the last test checks for every status.
+namespace core.retry
+
+/// A planted bug, each after a mutation of specs/003-retry/tla/mutations.json.
+@derive(Copy, Eq, Show)
+enum Bug {
+    None
+    OffByOne
+    RetryRejected
+    IgnoreRetryAfter
+    UnboundedWait
+    SendAfterCancel
+    SilentRetry
+    StallForgotten
+    RetryAfterSuccess
+    LostTimer
+    OfflineCounts
+    OfflineForever
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+struct World {
+    s: State
+    /// An attempt is in flight, and a timer runs.
+    flying: bool = false
+    timer: bool = false
+    /// The attempts that left the machine, and the timeouts among them.
+    sent: u8 = 0
+    timeouts: u8 = 0
+    cancelled: bool = false
+    end: Option<Phase> = .None
+    broken: u8 = 0
+}
+
+@derive(Copy, Eq)
+enum Failures { Plain, Patient, Offline, Long }
+
+@derive(Copy)
+struct Calls { bug: Bug, failures: Failures }
+
+fn mutant(bug: Bug, mut s: State, event: Event) -> Plan {
+    let before = s
+    if event is .Failed(f) {
+        match bug {
+            .RetryRejected => if f.kind == .Rejected { return step(mut s, .Failed(Failure { kind: .Server })) },
+            .IgnoreRetryAfter => { return step(mut s, .Failed(Failure { retry_after_ms: .None, ..f })) },
+            .StallForgotten => { s.stalled = false },
+            .OfflineCounts => if f.kind == .Offline && s.phase == .Sending { return step(mut s, .Failed(Failure { kind: .Server })) },
+            .OfflineForever => if f.kind == .Offline && s.offline_ms == OFFLINE_LIMIT_MS {
+                s.offline_ms -= 1
+                s.offline_waits -= 1
+            },
+            _ => {},
+        }
+    }
+    if bug == .SendAfterCancel && event == .Cancel && s.phase == .Waiting { return send(mut s) }
+    if bug == .RetryAfterSuccess && event == .Cancel && s.phase == .Completed {
+        s.phase = .Cancelled
+        return .End { phase: .Cancelled, reason: .None }
+    }
+    if bug == .LostTimer && event == .TimerFired { return .None }
+    let plan = step(mut s, event)
+    if plan is .End { reason, .. } && (bug == .OffByOne && reason == .Attempts || bug == .UnboundedWait && reason == .WaitTooLong) {
+        s.phase = .Waiting
+        s.reason = .None
+        // The next attempt keeps the number that the core allows, and the world counts it.
+        if bug == .OffByOne { s.attempt -= 1 }
+        let after = if event is .Failed(f) { f.retry_after_ms ?? 0 } else { 0 }
+        return .Wait(Retrying {
+            attempt: before.attempt
+            next_attempt: before.attempt + 1
+            max_attempts: s.max_attempts()
+            delay_ms: std.num.max(after, backoff_ms(before.attempt))
+            server_requested_delay: false
+            throttled: false
+        })
+    }
+    if bug == .SilentRetry && plan is .Wait(_) { return send(mut s) }
+    plan
+}
+
+/// The laws that one wait after failure `f` of attempt `n` keeps.
+fn wait_law(before: State, s: State, f: Failure, r: Retrying) -> u8 {
+    if f.kind == .Rejected { return 2 }
+    if f.kind == .Offline {
+        let kept = s.attempt + 1 == before.attempt && s.waited_ms == before.waited_ms && r.delay_ms <= 40_000 && s.offline_ms <= 3_600_000
+        return if kept { 0 } else { 13 }
+    }
+    // R3: no wait is below the schedule, and R4: the budget of its kind bounds it.
+    let least = std.num.max(f.retry_after_ms ?? 0, std.num.min(500u64 << (before.attempt - 1).to_u32(), 32_000))
+    if r.delay_ms < least || r.delay_ms > least * 5 / 4 && f.opened { return 3 }
+    let patient = !before.tools_off && !f.opened && (f.kind == .Unavailable || f.kind == .Throttled)
+    let over = if patient {
+        s.waited_ms > 600_000
+    } else {
+        r.delay_ms > 60_000 || !before.tools_off && f.kind == .StreamThrottled && s.waited_ms > 180_000
+    }
+    if over { 4 } else { 0 }
+}
+
+fn advance(m: Calls, w: World, event: Event) -> Option<World> {
+    let fits = match event {
+        .Start => w.s.phase == .Idle,
+        .Succeeded | .Failed(_) => w.flying,
+        .TimerFired => w.timer,
+        .Cancel => !w.cancelled,
+    }
+    if !fits { return .None }
+    let n = w
+    if event == .Cancel {
+        n.cancelled = true
+        n.timer = false
+        n.flying = false
+    }
+    if event is .Succeeded | .Failed(_) { n.flying = false }
+    // A core that drops the event is asked again for ever.
+    if event == .TimerFired { n.timer = m.bug == .LostTimer }
+    if event is .Failed(f) {
+        // A request that never left the machine is no attempt (R13).
+        if f.kind == .Offline { n.sent -= 1 }
+        if f.kind == .Timeout { n.timeouts += 1 }
+    }
+    let plan = mutant(m.bug, mut n.s, event)
+    match plan {
+        .None => {},
+        .Send(_) => {
+            if n.cancelled { n.broken = 5 }
+            if event is .Failed(_) { n.broken = 6 }
+            n.flying = true
+            n.sent += 1
+        },
+        .Wait(r) => {
+            n.timer = true
+            if event is .Failed(f) { n.broken = wait_law(w.s, n.s, f, r) }
+            if n.timeouts > 1 && event is .Failed(f) && f.kind == .Timeout { n.broken = 7 }
+        },
+        .End { phase, .. } => {
+            if n.end.is_some() { n.broken = 8 }
+            n.end = .Some(phase)
+        },
+    }
+    .Some(n)
+}
+
+fn Failures.list(f: Failures) -> Vec<Failure> {
+    let list: Vec<Failure> = []
+    let kinds: Vec<Kind> = match f {
+        .Plain => [.Rejected, .Server, .StreamThrottled, .Timeout],
+        .Patient => [.Unavailable, .Throttled],
+        .Offline => [.Offline, .Server],
+        .Long => [.Server, .StreamThrottled, .Throttled],
+    }
+    let waits: Vec<Option<u64>> = match f {
+        .Plain | .Offline => [.None],
+        .Patient => [.None, .Some(20_000)],
+        .Long => [.Some(59_999), .Some(60_000), .Some(60_001)],
+    }
+    for kind in kinds {
+        for retry_after_ms in waits {
+            list.push(Failure { kind, retry_after_ms, opened: kind == .StreamThrottled })
+        }
+    }
+    list
+}
+
+impl verify.Model<World, Event> for Calls {
+    fn init(m: Self, mut out: Vec<World>) {
+        for tools_off in [false, true] { out.push(World { s: State { tools_off, index: 1, seed: 7 } }) }
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Event>) {
+        let events: Vec<Event> = [.Start, .Succeeded, .TimerFired, .Cancel]
+        for f in m.failures.list() { events.push(.Failed(f)) }
+        for e in events { if advance(m, w, e) is .Some(_) { out.push(e) } }
+    }
+
+    fn step(m: Self, w: World, e: Event) -> Option<World> { advance(m, w, e) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.sent > (if w.s.tools_off { 3 } else { 11 }) { broken.push(law(1)) }
+        if w.broken > 0 { broken.push(law(w.broken)) }
+        if w.end != (if w.s.terminal() { .Some(w.s.phase) } else { .None }) { broken.push(law(8)) }
+    }
+}
+
+impl verify.Named<Event> for Calls { fn action_name(m: Self, e: Event) -> str { "${e}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("retry", verify.FailureKind.Custom("R${n}")) }
+
+/// Each attempt gets an answer and each timer fires.
+@derive(Copy, Eq)
+enum Fair { Answers }
+
+@derive(Copy, Eq)
+enum Ends { Ended }
+
+impl verify.Temporal<World, Event, Ends, Fair> for Calls {
+    fn holds(m: Self, p: Ends, w: World) -> bool { w.s.terminal() }
+    fn law(m: Self, e: Event) -> Option<Fair> { if e == .Cancel { .None } else { .Some(.Answers) } }
+    fn properties(m: Self, mut props: Vec<verify.Property<Ends>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(.Eventually(.Ended))
+        fair.push(.Weak(.Answers))
+    }
+}
+
+fn model(bug: Bug, failures: Failures) -> verify.Spec<Calls, World, Event, verify.Exact<Calls, World>> {
+    verify.spec<Calls, World, Event>(Calls { bug, failures })
+}
+
+fn states_of(failures: Failures) -> u64 {
+    let sp = model(.None, failures)
+    let found = sp.try_explore(.{ name: "retry" })
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    // R9: every call ends.
+    assert sp.try_liveness(found.space, .{ name: "retry" }) is .Proved { .. }
+    states
+}
+
+test "a call keeps its laws for every order of plain failures" { assert states_of(.Plain) == 244 }
+
+test "a call keeps its laws for every order of patient failures" { assert states_of(.Patient) == 124189 }
+
+test "a call keeps its laws for every order of offline and server failures" { assert states_of(.Offline) == 9444 }
+
+test "a call keeps its laws for the longest Retry-After values" { assert states_of(.Long) == 51218 }
+
+fn caught(bug: Bug, failures: Failures, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${bug}", model(bug, failures).try_explore(.{ name: "retry" }).verdict, op: .Some("retry"), kind: .Some(verify.FailureKind.Custom("R${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.OffByOne, .Plain, 1),
+        caught(.RetryRejected, .Plain, 2),
+        caught(.IgnoreRetryAfter, .Patient, 3),
+        caught(.UnboundedWait, .Long, 4),
+        caught(.SendAfterCancel, .Plain, 5),
+        caught(.SilentRetry, .Plain, 6),
+        caught(.StallForgotten, .Plain, 7),
+        caught(.RetryAfterSuccess, .Plain, 8),
+        caught(.OfflineCounts, .Offline, 13),
+    ])
+    let bugs: [Bug; 2] = [.LostTimer, .OfflineForever]
+    for bug in bugs {
+        let sp = model(bug, .Offline)
+        let found = sp.try_explore(.{ name: "retry", max_states: .Some(200_000) })
+        verify.breaks("${bug}", sp.try_liveness(found.space, .{ name: "retry" }), .{}).assert_caught()
+    }
+}
+
+// R11: what each lane does with a status and the header, by the tables of specs/003-retry.
+test "the lane decides which status goes again, for every status and header" {
+    let headers: [Option<[u8]>; 3] = [.None, .Some(b"true"), .Some(b"false")]
+    for status in 400u16..601 {
+        for header in headers {
+            let http = Http { status, body: b"{\"error\":{\"code\":\"insufficient_quota\"}}", should_retry: header }
+            let asked: Option<bool> = match header {
+                .Some(h) => .Some(h == b"true"),
+                .None => .None,
+            }
+            let server = status >= 500 && status < 600
+            assert is_sent_again(.Http(http)) == (asked ?? (server || status == 408 || status == 409 || status == 429))
+            assert is_sent_again(.ResponsesHttp(http)) == (asked ?? false)
+            assert is_sent_again(.ChatHttp(http)) == (server && status != 501 && status != 505)
+            assert is_sent_again(.InteractionsHttp(http)) == (server && status != 501 || status == 408 || status == 429)
+        }
+    }
+}
+
+fn is_sent_again(cause: Cause) -> bool { classify(cause).kind != .Rejected }
+
+test "fuzz: a body, a header and an event of any bytes end in a class" (seed: u64, mut t: std.Tape) {
+    let data = t.bytes(200)
+    let http = Http { status: 429, body: data, retry_after_ms: .Some(data), retry_after: .Some(data) }
+    for cause in [Cause.Http(http), .ResponsesHttp(http), .ChatHttp(http), .InteractionsHttp(http), .ResponsesEvent(data)] {
+        let f = classify(cause)
+        // An opened stream reads no header.
+        assert !f.opened || f.retry_after_ms.is_none()
+    }
+}

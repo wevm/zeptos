@@ -1,0 +1,14 @@
+namespace core.price
+
+test "fuzz: a price of any text has rates in bounds, each tier above the last" (seed: u64, mut t: std.Tape) {
+    let text: Vec<u8> = []
+    for _ in 0..t.pick(40) { text.push(b"0123456789./>:"[t.pick(14)]) }
+    let p = parse(text) ?? Price { tiers: [Tier { rates: Usage {} }] }
+    assert p.tiers.len() >= 1
+    assert p.tiers.len() <= MAX_TIERS
+    for i in 0..p.tiers.len() {
+        let rates = p.tiers[i].rates
+        for rate in [rates.input, rates.output, rates.cache_read, rates.cache_write] { assert rate <= MAX_RATE }
+        assert i == 0 || p.tiers[i].above > p.tiers[i - 1].above
+    }
+}

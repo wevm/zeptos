@@ -20,7 +20,7 @@ pub const MAX_LIMIT: u8 = 64
 /// The limit of a host that sets none.
 pub const DEFAULT_LIMIT: u8 = 16
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Turn {
     /// No request runs.
     Idle
@@ -31,10 +31,10 @@ pub enum Turn {
 }
 
 /// How the running turn ended.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Outcome { Completed, Failed, Cancelled }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Event {
     /// The host sent a request with an id the session does not know. With `steer` it goes into the
     /// running turn when that takes it.
@@ -58,7 +58,7 @@ pub enum Event {
     End { outcome: Outcome }
 }
 
-@derive(Eq, Show)
+@derive(Eq, Ord, Hash, Show)
 pub enum Plan {
     /// Nothing to do. After a send, the request is in the queue. After a move, it has its new place.
     None
@@ -80,7 +80,7 @@ pub enum Plan {
     NotRunning
 }
 
-@derive(Eq, Show)
+@derive(Eq, Ord, Hash, Show)
 pub struct State {
     /// The most queued requests, from 1 to `MAX_LIMIT`.
     pub limit: u8 = DEFAULT_LIMIT

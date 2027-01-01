@@ -6,13 +6,13 @@
 // Batches run in order, and results keep the position of their call. A cancel waits for no running call.
 namespace core.tools
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Phase { Waiting, Permitting, Running, Done }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Outcome { None, Ok, Failed, Denied, Interrupted }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub struct Call {
     /// The call needs a permit from the host before it runs.
     pub gated: bool
@@ -22,7 +22,7 @@ pub struct Call {
     pub outcome: Outcome = .None
 }
 
-@derive(Eq, Show)
+@derive(Eq, Ord, Hash, Show)
 pub struct Reply {
     pub calls: Vec<Call>
     /// Every call may share a batch, safe or not.
@@ -42,7 +42,7 @@ pub fn Reply.new(move calls: Vec<Call>, parallel: bool) -> Reply {
     Reply { calls: move calls, parallel }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Event {
     Start
     /// The host answered the permit of call `index`.
@@ -52,7 +52,7 @@ pub enum Event {
     Cancel
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Hash, Show)
 pub enum Plan {
     None
     /// The calls from `from` up to `to` left `Waiting`. Each is now `Permitting`, so the engine asks for
