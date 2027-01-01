@@ -8362,6 +8362,45 @@ const FailsOnce = struct {
     }
 };
 
+/// What the C library allocates with in this program (`ZEPTOS_ALLOCATOR` in tools/library.sh). The calls that a turn of
+/// the sweep makes count as its own, so each of them fails once too.
+const library = struct {
+    threadlocal var turn: ?*FailsOnce = null;
+    /// The process before a resume has memory.
+    threadlocal var spared: bool = false;
+
+    fn refused() bool {
+        if (spared) return false;
+        const gpa = (turn orelse return false).allocator();
+        const byte = gpa.rawAlloc(1, .@"1", @returnAddress()) orelse return true;
+        gpa.rawFree(byte[0..1], .@"1", @returnAddress());
+        return false;
+    }
+
+    fn malloc(size: usize) callconv(.c) ?*anyopaque {
+        return if (refused()) null else std.c.malloc(size);
+    }
+
+    fn calloc(count: usize, size: usize) callconv(.c) ?*anyopaque {
+        return if (refused()) null else std.c.calloc(count, size);
+    }
+
+    fn realloc(at: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
+        return if (refused()) null else std.c.realloc(at, size);
+    }
+
+    fn posixMemalign(at: *?*anyopaque, alignment: usize, size: usize) callconv(.c) c_int {
+        return if (refused()) @backingInt(std.c.E.NOMEM) else std.c.posix_memalign(at, alignment, size);
+    }
+};
+
+comptime {
+    @export(&library.malloc, .{ .name = "zeptos_test_malloc" });
+    @export(&library.calloc, .{ .name = "zeptos_test_calloc" });
+    @export(&library.realloc, .{ .name = "zeptos_test_realloc" });
+    @export(&library.posixMemalign, .{ .name = "zeptos_test_posix_memalign" });
+}
+
 /// Runs `turn` on a client that allocates from `gpa` and reads the time from `clock`, in a fresh
 /// repository under `dir` and against a fresh `zeptos-mock`. Returns the requests the mock took
 /// when the turn completed, and null when it failed with an out of memory text or closed the session, as
@@ -8456,6 +8495,8 @@ fn sweepProcess(
     work: []const u8,
     process: SweepProcess,
 ) !bool {
+    library.spared = process == .first;
+    defer library.spared = false;
     const base = try testing.allocator.print("{s}/v1", .{url});
     defer testing.allocator.free(base);
     const provider = if (turn.harness == .generic)
@@ -8556,6 +8597,8 @@ fn sweepTurn(turn: SweepTurn, next_day: std.Io) !void {
             .{ .stack_trace_frames = 0 },
         );
         var once: FailsOnce = .{ .inner = .init(safe.allocator(), .{ .fail_index = index }) };
+        library.turn = &once;
+        defer library.turn = null;
         const result = sweepRun(
             once.allocator(),
             scratch.allocator(),

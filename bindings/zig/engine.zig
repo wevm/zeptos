@@ -198,7 +198,8 @@ pub const Engine = struct {
         const host: Host = .{ .ctx = self, .op = onOp, .emit = onEmit };
         self.handle = zeptos_open(&limits, &host) orelse return error.OutOfMemory;
         errdefer zeptos_close(self.handle);
-        try self.look();
+        self.look();
+        if (self.stopped) return error.OutOfMemory;
         return self;
     }
 
@@ -211,7 +212,7 @@ pub const Engine = struct {
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         self.askHooks();
         const status = zeptos_command(self.handle, bytes.ptr, bytes.len);
-        try self.look();
+        self.look();
         return refusal(status);
     }
 
@@ -219,7 +220,7 @@ pub const Engine = struct {
     pub fn complete(self: *Engine, id: u64, status: u32, bytes: []const u8) Error!void {
         self.askHooks();
         const answer = zeptos_complete(self.handle, id, status, bytes.ptr, bytes.len);
-        try self.look();
+        self.look();
         return refusal(answer);
     }
 
@@ -227,7 +228,7 @@ pub const Engine = struct {
     pub fn poll(self: *Engine) u32 {
         self.askHooks();
         const open_ops = zeptos_poll(self.handle);
-        self.look() catch @panic("out of memory");
+        self.look();
         return open_ops;
     }
 
@@ -261,14 +262,23 @@ pub const Engine = struct {
         for (waiting) |*index| index.* = from.word();
         std.debug.assert(from.bytes.len == 0);
         // The library writes both answers to one buffer, which the texts of `look` point into.
-        try self.look();
+        self.look();
         return .{ all, waiting };
     }
 
-    /// Reads where the session stands. The texts stay until the next call.
-    fn look(self: *Engine) error{OutOfMemory}!void {
+    /// Reads where the session stands. The texts stay until the next call. The library has no state to
+    /// give once memory ran out in a call, which ends the session.
+    fn look(self: *Engine) void {
         var len: usize = 0;
-        const at = zeptos_state(self.handle, &len) orelse return error.OutOfMemory;
+        const at = zeptos_state(self.handle, &len) orelse {
+            self.stopped = true;
+            self.broken = "out of memory";
+            self.model = "";
+            self.request_id = "";
+            self.effort = "";
+            self.active_hand = "";
+            return;
+        };
         var from: Reader = .{ .bytes = at[0..len] };
         self.phase = @fromBackingInt(from.byte());
         const flags = from.byte();

@@ -19,10 +19,13 @@ void zeptos_blood_drop(void *at, size_t size) {
 #endif
 }
 
-void zeptos_blood_stop(void) {
+// Returns 1 when memory ran out, and ends the process for any other trap.
+uint32_t zeptos_blood_stop(void) {
 #if defined(__wasm__)
   __builtin_trap();
 #else
+  // `std.rt.TRAP_ARENA_OUT_OF_MEMORY`.
+  if (zeptos_last_trap_code() == 7) return 1;
   const char *text = zeptos_last_trap_msg();
   fprintf(stderr, "zeptos: %s\n", text == NULL ? "trap" : text);
   abort();
