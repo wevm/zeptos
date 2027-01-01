@@ -7,6 +7,7 @@ set -eu
 [ $# -ge 2 ] || { sed -n '2,5s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 cd "$(dirname "$0")/../../.."
+zig=$(tools/reference.sh)/src
 flags="-target wasm32-freestanding -O${3:-ReleaseSafe}"
 families=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-oracle.XXXXXX")
 trap 'rm -rf "$families"' EXIT
@@ -17,7 +18,7 @@ zig build-exe $flags -fsingle-threaded -fstrip -fno-unwind-tables -fno-entry -rd
   --cache-dir "${ZIG_GLOBAL_CACHE_DIR:-${TMPDIR:-/tmp}/zeptos-zig}/oracle" \
   --dep cells --dep core --dep reply --dep schema --dep summary --dep transcript --dep wasm_heap \
   "-Mroot=tools/differential/oracle/$1.zig" \
-  $flags --dep core -Mcells=src/cells/cells.zig $flags -Mcore=src/core/core.zig \
-  $flags --dep core --dep families -Mreply=src/reply.zig $flags "-Mfamilies=$families/families.zig" \
-  $flags -Mschema=src/schema.zig $flags --dep core -Msummary=src/summary.zig \
-  $flags --dep core -Mtranscript=src/transcript.zig $flags -Mwasm_heap=src/wasm_heap.zig "-femit-bin=$out"
+  $flags --dep core "-Mcells=$zig/cells/cells.zig" $flags "-Mcore=$zig/core/core.zig" \
+  $flags --dep core --dep families "-Mreply=$zig/reply.zig" $flags "-Mfamilies=$families/families.zig" \
+  $flags "-Mschema=$zig/schema.zig" $flags --dep core "-Msummary=$zig/summary.zig" \
+  $flags --dep core "-Mtranscript=$zig/transcript.zig" $flags "-Mwasm_heap=$zig/wasm_heap.zig" "-femit-bin=$out"

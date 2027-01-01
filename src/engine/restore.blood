@@ -549,7 +549,7 @@ fn Engine.restore_steers(mut e: Engine, lone: Vec<Lone>, unread: u64, last: [u64
 
 /// Drops what a refused `restore` added.
 fn Engine.forget(mut e: Engine) {
-    e.cells.live.clear_stored()
+    if core.families.CELLS { e.cells.live.clear_stored() }
     e.history.clear()
     e.digest = core.journal.Conversation.new()
     e.requests.clear()

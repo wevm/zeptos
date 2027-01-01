@@ -40,11 +40,5 @@
     "file": "src/core/price/price.blood",
     "find": "if context > tier.above {",
     "replace": "if context >= tier.above {"
-  },
-  {
-    "name": "catalog-models-after-an-empty-provider",
-    "file": "src/core/catalog/list.blood",
-    "find": "if count > 0 { c.models += count + 1 }",
-    "replace": "c.models += count + 1"
   }
 ]

@@ -1,8 +1,7 @@
 //! Writes the provider index of each binding, and the table of the docs, from the definitions in
 //! `bindings/zig/core/providers.zig`, and copies `THIRD_PARTY_NOTICES.md` into the npm package, whose index
 //! holds their data. With `--check` it writes nothing, and fails when a committed file
-//! differs from what it would write. `src/core/catalog/providers.inc` holds every definition as the
-//! text that `src/core/catalog/list.blood` reads. Run from the repository root.
+//! differs from what it would write. Run from the repository root.
 //!
 //! Every binding names a provider by its id in camelCase, such as `fireworksAi`, with `_` before an
 //! id that starts with a digit. The five providers with functions of their own (`handwritten`) are
@@ -20,7 +19,6 @@ const files = [_]struct { []const u8, *const fn (*Writer) Writer.Error!void }{
     .{ "bindings/swift/Sources/Zeptos/Providers.swift", swift },
     .{ "bindings/ts/src/internal/Vendors.ts", vendors },
     .{ "bindings/ts/src/providers/index.ts", typescript },
-    .{ "src/core/catalog/providers.inc", blood },
     .{ "site/src/content/docs/models/provider-list.md", docs },
     .{ "bindings/zig/sdk/providers.zig", zig },
 };
@@ -280,25 +278,6 @@ fn swiftProtocol(protocol: catalog.Protocol) []const u8 {
         .@"openai-chat-completions" => ".openaiChatCompletions",
         .@"gemini-interactions" => ".geminiInteractions",
     };
-}
-
-/// One line of fields between tabs for each definition, an empty line, then the model lines of all.
-fn blood(w: *Writer) Writer.Error!void {
-    const all = [_]*const Definition{&catalog.ollama} ++ catalog.providers.all;
-    for (all) |d| {
-        std.debug.assert(d.models.len == 0);
-        try w.print("{s}\t{s}\t{s}\t{s}\t{s}\t", .{ d.id, d.name, d.docs, d.base_url, catalog.word(d.protocol) });
-        for (d.endpoints, 0..) |e, i|
-            try w.print("{s}{s} {s}", .{ if (i > 0) " " else "", catalog.word(e.protocol), e.base_url });
-        try w.print("\t{t}\t", .{d.responses_harness});
-        for (d.key_env, 0..) |name, i| try w.print("{s}{s}", .{ if (i > 0) " " else "", name });
-        try w.print("\t{s}\t{t}\t{d}\n", .{ d.base_url_env, d.checked, d.model_lines.len });
-    }
-    for (all) |d| {
-        // The models of a definition start and end a line, so a reader finds them by their bytes.
-        if (d.model_lines.len > 0) try w.print("\n{s}", .{d.model_lines});
-    }
-    try w.writeByte('\n');
 }
 
 fn docs(w: *Writer) Writer.Error!void {
