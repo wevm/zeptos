@@ -43,3 +43,70 @@ test "unread input past the bound and a long name fail" {
     long.push_bytes("\ndata: 1\n\n")
     assert (try events(long, 99)).is_err()
 }
+
+/// The events of `body` as `events` shows them, read line by line with the whole stream at hand.
+fn reference(body: [u8]) -> Vec<u8> fails { EventTooLarge } {
+    let out: Vec<u8> = []
+    let name: Vec<u8> = []
+    let data: Option<Vec<u8>> = .None
+    let line: Vec<u8> = []
+    let at: u64 = if body.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 }
+    // A long name fails only once its event is whole.
+    let long = false
+    while at < body.len() {
+        let c = body[at]
+        at += 1
+        if c != '\r' && c != '\n' {
+            line.push(c)
+            continue
+        }
+        if c == '\r' && at < body.len() && body[at] == '\n' { at += 1 }
+        if line.is_empty() {
+            if long { fail EventTooLarge {} }
+            if data is .Some(d) { out.push_bytes("${std.text.from_utf8_lossy(name)}=${std.text.from_utf8_lossy(d)};") }
+            name.clear()
+            data = .None
+            continue
+        }
+        let colon = line.find_index({ b => b == ':' }) ?? line.len()
+        let value = line[std.num.min(colon + 1, line.len())..].to_vec()
+        if value[..].starts_with(b" ") { value.drop_front(1) }
+        if line[..colon] == b"data" {
+            let joined: Vec<u8> = []
+            if data is .Some(d) {
+                joined.push_bytes(d)
+                joined.push('\n')
+            }
+            joined.push_bytes(value)
+            data = .Some(move joined)
+        }
+        if line[..colon] == b"event" {
+            if value.len() > MAX_NAME { long = true }
+            name = move value
+        }
+        line.clear()
+    }
+    out
+}
+
+const PIECES: [str; 16] = [
+    "data: ", "data:", "data", "event: ", "event", ": ping", "id: 7", "a", " b", ":", "\n", "\r", "\r\n", "\n\n", "\r\r", "\u{feff}",
+]
+
+test "fuzz: a stream in any pieces gives the events of its lines" (seed: u64) {
+    verify.property(seed: seed, trials: 600) { mut t =>
+        let body: Vec<u8> = []
+        for _ in 0..t.pick(24) { body.push_bytes(PIECES[t.pick(PIECES.len())]) }
+        if t.pick(8) == 0 {
+            body.push_bytes("event: ")
+            for _ in 0..60 + t.pick(8) { body.push('n') }
+            body.push_bytes("\ndata: 1\n\n")
+        }
+        let step = 1 + t.pick(body.len() + 1)
+        match (try reference(body), try events(body, step)) {
+            (.Ok(want), .Ok(got)) => want == got,
+            (.Err(_), .Err(_)) => true,
+            _ => false,
+        }
+    }
+}
