@@ -1,0 +1,441 @@
+// The engine against any host: commands, answers and records of any bytes. No call traps, each event is JSON, and the records of a
+// session resume it. tools/differential/engine.ts compares the sessions themselves with the Zig engine.
+namespace engine
+
+const COMMANDS: [str; 31] = [
+    "{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"go\"}",
+    "{\"type\":\"send\",\"request_id\":\"r2\",\"text\":\"next\"}",
+    "{\"type\":\"send\",\"request_id\":\"r3\",\"text\":\"look\",\"attachments\":[{\"media_type\":\"image/png\",\"data\":\"iVBORw==\"}]}",
+    "{\"type\":\"send\",\"request_id\":\"r4\",\"text\":\"read this\",\"steer\":true,\"meta\":{\"a\":1}}",
+    "{\"type\":\"send\",\"request_id\":\"r5\",\"text\":\"\\u00e9\\ud83d\\ude00\",\"steer\":true}",
+    "{\"type\":\"send\",\"request_id\":\"r\\\"6\",\"text\":\"a \\\"quote\\\" and \\\\\"}",
+    "{\"type\":\"replace\",\"request_id\":\"r2\",\"edit_id\":\"e1\",\"text\":\"edited\"}",
+    "{\"type\":\"move\",\"request_id\":\"r3\",\"before\":\"r2\"}",
+    "{\"type\":\"steer\",\"request_id\":\"r2\"}",
+    "{\"type\":\"cancel\"}",
+    "{\"type\":\"cancel\",\"note\":false}",
+    "{\"type\":\"cancel\",\"request_id\":\"r3\"}",
+    "{\"type\":\"compact\",\"request_id\":\"c1\"}",
+    "{\"type\":\"notice\",\"text\":\"a task ended\"}",
+    "{\"type\":\"report\",\"request_id\":\"r1\"}",
+    "{\"type\":\"yield\"}",
+    "{\"type\":\"hooks\",\"hooks\":[\"PreToolUse\",\"PostToolUse\",\"Stop\"]}",
+    "{\"type\":\"hooks\",\"hooks\":[\"SessionStart\",\"UserPromptSubmit\"]}",
+    "{\"type\":\"switch\",\"model\":\"another\",\"provider\":\"p\",\"context_window_tokens\":200000}",
+    "{\"type\":\"switch\",\"model\":\"m\",\"harness\":\"codex\",\"instructions\":\"rules\",\"skills\":\"s\"}",
+    "{\"type\":\"switch\",\"model\":\"m\",\"harness\":\"generic\"}",
+    "{\"type\":\"switch\",\"model\":\"m\",\"harness\":\"gemini\"}",
+    "{\"type\":\"switch\",\"model\":\"m\",\"harness\":\"claude\"}",
+    "{\"type\":\"settings\",\"max_tokens\":4096,\"effort\":\"high\",\"retry_seed\":7,\"permission_mode\":\"ask\"}",
+    "{\"type\":\"settings\",\"tools\":[{\"name\":\"Lookup\",\"description\":\"d\",\"effect\":\"none\",\"input_schema\":{\"type\":\"object\"}}]}",
+    "{\"type\":\"settings\",\"servers\":[{\"name\":\"s\",\"tools\":[{\"name\":\"t\",\"description\":\"d\",\"input_schema\":{\"type\":\"object\"}}]}]}",
+    "{\"type\":\"settings\",\"output_schema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}},\"required\":[\"a\"]}}",
+    "{\"type\":\"settings\",\"live_deltas\":true,\"tool_input_deltas\":true,\"nested_events\":true}",
+    "{\"type\":\"settings\",\"auto_compact_token_limit\":1,\"context_window_tokens\":100000}",
+    "{\"type\":\"settings\",\"agent_providers\":[{\"id\":\"p\",\"models\":[\"m\"]}],\"agent_labels\":[\"fast\"],\"max_depth\":2}",
+    "{\"type\":\"resume\",\"entries\":[\"AAAAAAAAAAAAAAAAAAAAAA==\"],\"seq\":4,\"restore_queue\":true}",
+]
+
+/// What the cells of a host report.
+const REPORTS: [str; 12] = [
+    "{\"calls\":[{\"id\":1,\"tool\":\"exec_command\",\"input\":\"{\\\"cmd\\\":\\\"echo hi\\\"}\"},{\"id\":2,\"tool\":\"nope\",\"input\":\"null\"}],\"output\":[]}",
+    "{\"calls\":[{\"id\":1,\"tool\":\"Read\",\"input\":\"{\\\"file_path\\\":\\\"gone.txt\\\"}\"},{\"id\":2,\"tool\":\"Bash\",\"input\":\"{\\\"command\\\":\\\"exit 3\\\"}\"}]}",
+    "{\"calls\":[{\"id\":3,\"input\":\"0\",\"timer\":true,\"tool\":\"setTimeout\"},{\"id\":4,\"input\":\"5000\",\"timer\":true,\"tool\":\"setTimeout\"}],\"cleared\":[4]}",
+    "{\"now\":1300,\"calls\":[],\"output\":[]}",
+    "{\"calls\":[],\"output\":[{\"text\":\"a\",\"type\":\"text\"},{\"detail\":\"low\",\"image_url\":\"data:image/png;base64,AA==\",\"type\":\"image\"}],\"stores\":[{\"key\":\"k\",\"value\":\"{\\\"n\\\":1}\"}]}",
+    "{\"calls\":[],\"output\":[{\"text\":\"half\",\"type\":\"text\"}],\"yield\":true}",
+    "{\"calls\":[],\"output\":[{\"text\":\"started\",\"type\":\"text\"}]}",
+    "{\"error\":\"Error: boom\"}",
+    "{\"calls\":[{\"id\":5,\"tool\":\"apply_patch\",\"input\":\"\\\"*** Begin Patch\\\"\"}],\"answers\":[{\"call\":1,\"value\":1}],\"snapshot\":\"AAEC\"}",
+    "{}",
+    "null",
+    "",
+]
+
+/// What tools, permits and hooks answer.
+const ANSWERS: [str; 9] = [
+    "out\n",
+    "",
+    "{\"stdout\":\"\",\"stderr\":\"oops\\n\",\"exit_code\":3,\"interrupted\":false}",
+    "Chunk ID: ab12cd\nWall time: 0.0512 seconds\nProcess exited with code 3\nOriginal token count: 1\nOutput:\nhi\n",
+    "<tool_use_error>File does not exist.</tool_use_error>",
+    "[{\"decision\":\"block\",\"reason\":\"no\"}]",
+    "[{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"additionalContext\":\"c\"}}]",
+    "[{\"continue\":false,\"stopReason\":\"stop\"}]",
+    "\x00",
+]
+
+/// Changes a few bytes of `bytes`, or cuts it short.
+fn damage(mut t: std.Tape, mut bytes: Vec<u8>) {
+    for _ in 0..1 + t.pick(3) {
+        if bytes.is_empty() { return }
+        let at = t.pick(bytes.len())
+        match t.pick(3) {
+            0 => { bytes[at] = t.draw<u8>() },
+            1 => { bytes[at] = b"{}[]\",:\\"[t.pick(8)] },
+            _ => { bytes.truncate(at + 1) },
+        }
+    }
+}
+
+/// One of `texts`, damaged once in `often`.
+fn any_of(mut t: std.Tape, texts: [str], often: u64) -> Vec<u8> {
+    let bytes = std.bytes.of_str(texts[t.pick(texts.len())])
+    if t.pick(often) == 0 { damage(mut t, mut bytes) }
+    move bytes
+}
+
+fn push_event(mut out: Vec<u8>, event: [u8]) {
+    out.push_bytes(b"data: ")
+    out.push_bytes(event)
+    out.push_bytes(b"\n\n")
+}
+
+/// `before`, `text` as a JSON string, and `after`.
+fn with_string(before: [u8], text: [u8], after: [u8]) -> Vec<u8> {
+    let out = before.to_vec()
+    core.json.push_string(mut out, text)
+    out.push_bytes(after)
+    move out
+}
+
+/// The stream of a reply that calls `tool` with `input`, or that says something when `tool` is empty.
+fn stream_of(h: Harness, tool: [u8], input: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let calls = !tool.is_empty()
+    match h {
+        .Claude | .Plain => {
+            push_event(mut out, b"{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":30,\"output_tokens\":1}}}")
+            if calls {
+                push_event(mut out, with_string(b"{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"input\":{},\"name\":", tool, b"}}"))
+                push_event(mut out, with_string(b"{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":", input, b"}}"))
+            } else {
+                push_event(mut out, b"{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}")
+                push_event(mut out, with_string(b"{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":", input, b"}}"))
+            }
+            push_event(mut out, b"{\"type\":\"content_block_stop\",\"index\":0}")
+            push_event(mut out, if calls { "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":20}}" } else { "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":20}}" })
+            push_event(mut out, b"{\"type\":\"message_stop\"}")
+        },
+        .Codex | .Grok => {
+            if calls {
+                let custom = tool == b"exec" || tool == b"apply_patch"
+                let item = with_string(if custom { "{\"type\":\"custom_tool_call\",\"id\":\"i\",\"call_id\":\"c1\",\"name\":" } else { "{\"type\":\"function_call\",\"id\":\"i\",\"call_id\":\"c1\",\"name\":" }, tool, if custom { ",\"input\":" } else { ",\"arguments\":" })
+                let whole = with_string(item, input, b"}")
+                let added = b"{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":".to_vec()
+                added.push_bytes(whole)
+                added.push('}')
+                push_event(mut out, added)
+                let done = b"{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":".to_vec()
+                done.push_bytes(whole)
+                done.push('}')
+                push_event(mut out, done)
+            } else {
+                push_event(mut out, b"{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\"}}")
+                push_event(mut out, with_string(b"{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":", input, b"}"))
+                push_event(mut out, b"{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\"}}")
+            }
+            push_event(mut out, b"{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"output_tokens\":5}}}")
+        },
+        .Generic => {
+            if calls {
+                let start = with_string(b"{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":", tool, b",\"arguments\":")
+                push_event(mut out, with_string(start, input, b"}}]}}]}"))
+                push_event(mut out, b"{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}")
+            } else {
+                push_event(mut out, with_string(b"{\"choices\":[{\"index\":0,\"delta\":{\"content\":", input, b"}}]}"))
+                push_event(mut out, b"{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}")
+            }
+            push_event(mut out, b"[DONE]")
+        },
+        .Gemini => {
+            if calls {
+                push_event(mut out, with_string(b"{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"arguments\":{},\"name\":", tool, b"}}"))
+                push_event(mut out, with_string(b"{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":", input, b"}}"))
+            } else {
+                push_event(mut out, b"{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}")
+                push_event(mut out, with_string(b"{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":", input, b"}}"))
+            }
+            push_event(mut out, b"{\"event_type\":\"step.stop\",\"index\":0}")
+            push_event(mut out, if calls { "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}" } else { "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}" })
+        },
+    }
+    move out
+}
+
+/// An operation that the host has not answered.
+@derive(Copy)
+struct Open { id: u64, kind: OpKind, limit: u32 }
+
+struct Host {
+    open: Vec<Open> = []
+    /// The records that wait for an answer, in the order of their operations, and the stored ones.
+    waiting: Vec<Vec<u8>> = []
+    stored: Vec<Vec<u8>> = []
+    /// A record was refused, so each later one that waits is refused too, as a log never has a hole.
+    refusing: bool = false
+    /// The `settings` that the engine took. A host gives them again after a restart.
+    settings: Vec<Vec<u8>> = []
+    /// The reply that streams, and how much of it the engine read.
+    body: Vec<u8> = []
+    read: u64 = 0
+    /// Every event was JSON.
+    json: bool = true
+    /// Every operation had an id of its own.
+    distinct: bool = true
+}
+
+/// Takes what the last call of `e` left.
+fn Host.take(mut h: Host, e: Engine) {
+    for at in 0..e.items() {
+        let payload = e.item_payload(at)
+        let .Some(op) = e.item_op(at) else {
+            if !core.json.valid(payload) { h.json = false }
+            continue
+        }
+        if op.id == 0 || h.open.any({ o => o.id == op.id }) { h.distinct = false }
+        match op.kind {
+            .Close => h.open.retain({ o => o.kind != .Read }),
+            .Cancel => h.open.retain({ o => o.id != op.stream }),
+            .Store => {
+                h.waiting.push(payload.to_vec())
+                h.open.push(Open { id: op.id, kind: op.kind, limit: op.limit })
+            },
+            _ => h.open.push(Open { id: op.id, kind: op.kind, limit: op.limit }),
+        }
+    }
+}
+
+/// A reply of the model that the harness of `e` may send, damaged once in eight.
+fn any_reply(mut t: std.Tape, e: Engine) -> Vec<u8> {
+    let (tool, input): (str, str) = match t.pick(8) {
+        0 | 1 => ("", "Done."),
+        2 => ("exec", "text(1)"),
+        3 => ("exec", "{\"code\":\"text(1)\"}"),
+        4 => ("exec_command", "{\"cmd\":\"echo hi\"}"),
+        5 => ("Bash", "{\"command\":\"echo hi\"}"),
+        6 => ("wait", "{\"cell_id\":\"1\"}"),
+        _ => ("Lookup", "{\"a\":1}"),
+    }
+    let out = stream_of(e.set.harness, std.bytes.of_str(tool), std.bytes.of_str(input))
+    if t.pick(8) == 0 { damage(mut t, mut out) }
+    move out
+}
+
+/// Answers one open operation. The host stores records in their order.
+fn Host.answer(mut h: Host, mut t: std.Tape, mut e: Engine) {
+    if h.open.is_empty() { return }
+    let at = t.pick(h.open.len())
+    if h.open[at].kind == .Store { at = h.open.find_index({ o => o.kind == .Store }) ?? at }
+    let op = h.open[at]
+    let _ = try h.open.remove(at)
+    let status: u32 = 0
+    let bytes: Vec<u8> = []
+    match op.kind {
+        .Fetch => {
+            status = [200u32, 200, 200, 200, 200, 200, 500, 429, 400, 0, 1, 2, 3][t.pick(13)]
+            if status == 429 { bytes = b"retry-after: 2\n".to_vec() }
+            h.body = if status == 200 { any_reply(mut t, e) } else { std.bytes.of_str("{\"error\":{\"type\":\"api_error\",\"message\":\"m\"}}") }
+            h.read = 0
+        },
+        .Read => {
+            let n = std.num.min(h.body.len() - h.read, std.num.min(1 + t.pick(400), op.limit.to_u64()))
+            bytes.push_bytes(h.body[h.read..h.read + n])
+            h.read += n
+            if t.pick(60) == 0 {
+                status = 1
+                bytes = b"connection reset".to_vec()
+            }
+        },
+        .Store => {
+            let record = (try h.waiting.remove(0)).ok() ?? []
+            if t.pick(80) == 0 { h.refusing = true }
+            if h.refusing {
+                h.refusing = !h.waiting.is_empty()
+                status = 1
+                bytes = b"disk full".to_vec()
+            } else { h.stored.push(move record) }
+        },
+        .Cell => {
+            status = t.pick(3).to_u32()
+            bytes = any_of(mut t, REPORTS, 4)
+        },
+        .Wait => { core.json.push_uint(mut bytes, 1000 + t.pick(40_000)) },
+        .Hold => {},
+        _ => {
+            status = t.pick(2).to_u32()
+            // A host answers with UTF-8, which the engine does not check.
+            bytes = std.bytes.of_str(std.text.from_utf8_lossy(any_of(mut t, ANSWERS, 8)))
+        },
+    }
+    let _ = try e.complete(op.id, status, bytes)
+    h.take(e)
+}
+
+/// Runs `steps` calls of a host that has nothing in mind.
+fn Host.run(mut h: Host, mut t: std.Tape, mut e: Engine, steps: u64) {
+    for _ in 0..steps {
+        if t.pick(8) == 0 {
+            let command = any_of(mut t, COMMANDS, 6)
+            if (try e.command(command)).is_ok() && command[..].starts_with(b"{\"type\":\"settings\"") { h.settings.push(move command) }
+        } else {
+            let _ = e.poll()
+        }
+        h.take(e)
+        h.answer(mut t, mut e)
+    }
+}
+
+/// An engine of a journaled session on `harness`.
+fn opened(harness: Harness, code_mode: bool) -> Engine fails { Error } {
+    let e = Engine.open(Limits {})?
+    let settings = "{\"type\":\"settings\",\"journal\":true,\"workdir\":\"/w\",\"date\":\"2026-11-18\",\"session_id\":\"s1\",\"model\":\"m\",\"harness\":\"${harness.name()}\"${if code_mode { ",\"orchestration\":\"code-mode\"" } else { "" }}}"
+    e.command(std.bytes.of_str(settings))?
+    move e
+}
+
+/// A new engine that takes up what the session of `e` stored, and what it answered to the records. `harness` is the one that the
+/// host opens it on.
+fn Host.restart(h: Host, e: Engine, harness: Harness) -> (Engine, Result<(), Error>) fails { Error } {
+    let again = opened(harness, e.set.code_mode && harness.runs_cells())?
+    // A harness refuses the settings that it does not serve.
+    for command in h.settings { let _ = try again.command(command) }
+    let taken = try again.command(resume_of(h.stored))
+    (move again, taken)
+}
+
+/// The `resume` command of `records`.
+fn resume_of(records: [Vec<u8>]) -> Vec<u8> {
+    let out = b"{\"type\":\"resume\",\"entries\":[".to_vec()
+    for at in 0..records.len() {
+        out.push_bytes(if at == 0 { "\"" } else { ",\"" })
+        out.push_bytes(std.bytes.of_str(std.enc.base64_str(records[at], .Standard)))
+        out.push('"')
+    }
+    out.push_bytes(b"]}")
+    move out
+}
+
+test "fuzz: a command of any bytes is taken or refused, and every event is JSON" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let .Ok(e) = try opened(HARNESSES[t.pick(6)].1, false) else { return false }
+        let h = Host {}
+        for _ in 0..t.pick(12) {
+            let _ = try e.command(any_of(mut t, COMMANDS, 2))
+            h.take(e)
+        }
+        h.json && h.distinct
+    }
+}
+
+test "fuzz: a session goes on with any answer, and a restart takes up what it stored" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        let harness = HARNESSES[t.pick(6)].1
+        let code_mode = harness.runs_cells() && t.pick(3) != 0
+        let .Ok(e) = try opened(harness, code_mode) else { return false }
+        let h = Host {}
+        let _ = try e.command(std.bytes.of_str(COMMANDS[0]))
+        h.take(e)
+        let steps = 20 + t.pick(100)
+        h.run(mut t, mut e, steps)
+        // The process dies here. Its records resume the session on the harness of the last checkpoint, and another is a conflict. A
+        // host keeps that harness beside them.
+        let .Ok((again, taken)) = try h.restart(e, e.set.harness) else { return false }
+        for named in HARNESSES {
+            if !(taken is .Err(.Conflict)) { break }
+            let (other, answer) = h.restart(e, named.1) ?? { return false }
+            again = move other
+            taken = answer
+        }
+        if taken.is_err() { return false }
+        let other = Host { stored: h.stored.clone() }
+        other.take(again)
+        other.run(mut t, mut again, 20)
+        h.json && h.distinct && other.json && other.distinct
+    }
+}
+
+test "fuzz: a resume of damaged records is refused and changes nothing, or goes on" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let harness = HARNESSES[t.pick(6)].1
+        let code_mode = harness.runs_cells() && t.pick(3) != 0
+        let .Ok(e) = try opened(harness, code_mode) else { return false }
+        let h = Host {}
+        let _ = try e.command(std.bytes.of_str(COMMANDS[0]))
+        h.take(e)
+        let steps = 20 + t.pick(60)
+        h.run(mut t, mut e, steps)
+        if h.stored.is_empty() { return true }
+        let at = t.pick(h.stored.len())
+        match t.pick(4) {
+            0 => { let _ = try h.stored.remove(at) },
+            1 => { h.stored.push(h.stored[at].clone()) },
+            _ => {
+                let record = h.stored[at].clone()
+                damage(mut t, mut record)
+                h.stored[at] = move record
+            },
+        }
+        let .Ok((again, taken)) = try h.restart(e, e.set.harness) else { return false }
+        if taken.is_err() { return again.history.is_empty() && again.requests.is_empty() && again.phase == .Idle }
+        // The engine checks where the parts of a stored reply lie, not that each is the inside of a JSON string, so an event may hold
+        // what the damage left.
+        let other = Host {}
+        other.take(again)
+        other.run(mut t, mut again, 20)
+        other.distinct
+    }
+}
+
+/// Runs the first request of `e` to its end: each record is stored, and the model says something.
+fn Host.one_turn(mut h: Host, mut e: Engine) {
+    let _ = try e.command(std.bytes.of_str(COMMANDS[0]))
+    for _ in 0..40 {
+        h.take(e)
+        if h.open.is_empty() {
+            if e.phase == .Idle { return }
+            let _ = e.poll()
+            continue
+        }
+        let op = h.open[0]
+        let _ = try h.open.remove(0)
+        let reply = stream_of(e.set.harness, b"", b"Done.")
+        let _ = match op.kind {
+            .Fetch => try e.complete(op.id, 200, b""),
+            .Read => try e.complete(op.id, 0, reply[h.read..]),
+            _ => try e.complete(op.id, 0, b""),
+        }
+        if op.kind == .Read { h.read = reply.len() }
+    }
+}
+
+test "a compaction that a cancel ends before its summary call leaves the session as it was" {
+    for harness in HARNESSES {
+        let assert .Ok(e) = try opened(harness.1, false)
+        let h = Host {}
+        h.one_turn(mut e)
+        assert e.phase == .Idle
+        let segments = e.history.len()
+        assert segments > 0
+        for _ in 0..2 {
+            try e.command(b"{\"type\":\"compact\",\"request_id\":\"c1\"}")
+            try e.command(b"{\"type\":\"cancel\"}")
+            assert e.phase == .Idle
+            assert e.comp.state.phase == .Idle
+        }
+        assert e.history.len() == segments
+        try e.command(std.bytes.of_str(COMMANDS[1]))
+        let _ = e.poll()
+        assert e.phase != .Idle
+    }
+}
+
+test "the providers of agents are checked when there is only one" {
+    let assert .Ok(e) = try opened(.Claude, false)
+    for list in ["[{\"models\":[\"m\"]}]", "[{\"id\":1}]", "[{\"id\":\"p\",\"models\":5}]", "[{\"id\":\"\"},{\"id\":\"p\"}]"] {
+        assert (try e.command(std.bytes.of_str("{\"type\":\"settings\",\"agent_providers\":${list}}"))) is .Err(.InvalidCommand)
+    }
+    for list in ["[]", "[{\"id\":\"p\"}]", "[{\"id\":\"\"}]"] {
+        try e.command(std.bytes.of_str("{\"type\":\"settings\",\"agent_providers\":${list}}"))
+    }
+}
