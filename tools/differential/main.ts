@@ -3,9 +3,11 @@
  * call whose results differ. The Zig module is the oracle (tools/reference.sh):
  * `node tools/differential/main.ts MODULE ZIG.wasm BLOOD.wasm [CALLS] [SEED]`.
  *
- * Each module's calls come from `tools/differential/MODULE.ts`, which exports `calls`.
+ * Each module's calls come from `tools/differential/MODULE.ts`, which exports `calls`. `TRAIL=N`
+ * prints the last N calls before a difference too.
  * @module
  */
+import * as Crypto from 'node:crypto'
 import * as Fs from 'node:fs'
 import * as Path from 'node:path'
 
@@ -22,26 +24,30 @@ const random = Random.create(Number(seed))
 
 const results = new Map<string, Set<string>>()
 let made = 0
-const calls = suite.calls(random)
-let returned = ''
-while (made < Number(count)) {
-  const next = calls.next(returned)
-  if (next.done) break
+const calls = suite.calls(random)[Symbol.iterator]()
+// The calls before this one, for a failure that an earlier call led to.
+const trail: Module.Call[] = []
+let next = calls.next()
+while (!next.done && made < Number(count)) {
   const call = next.value
   made++
+  trail.push(call)
+  if (trail.length > Number(process.env['TRAIL'] ?? 0)) trail.shift()
 
   const [wanted, got] = [oracle.run(call), port.run(call)]
-  returned = wanted
-  if (wanted !== got) {
+  if (wanted.shown !== got.shown) {
+    for (const past of trail) console.log('after', past.name, ...past.values.map(Module.show))
     console.log(`call ${made}: ${call.name}`)
     for (const value of call.values) console.log('  ', Module.show(value))
-    console.log('zig  ', wanted)
-    console.log('blood', got)
+    console.log('zig  ', wanted.shown)
+    console.log('blood', got.shown)
     process.exit(1)
   }
 
   const seen = results.get(call.name) ?? new Set()
-  results.set(call.name, seen.add(wanted))
+  // A digest keeps long results out of memory.
+  results.set(call.name, seen.add(Crypto.hash('md5', wanted.shown)))
+  next = calls.next(wanted)
 }
 
 console.log(`${made} equal calls, seed ${seed}`)

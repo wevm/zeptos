@@ -435,7 +435,7 @@ pub const Queue = struct {
                 defer first.free(q.gpa);
                 return q.store(e, writer.journal, first);
             }
-            std.debug.assert(e.stores.items.len == 0);
+            std.debug.assert(!e.storing);
         }
     };
 

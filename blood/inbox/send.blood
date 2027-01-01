@@ -1,0 +1,76 @@
+// The sender's side of the log.
+namespace inbox
+
+/// The next step of sending `command`, after the host read every new row, or none from a process that owns
+/// the session or whose message ended.
+pub fn Log.send(mut l: Log, command: [u8], now: u64) -> Option<Next> {
+    let free = l.holder(now) == .Free
+    match l.state.role {
+        .Idle => .Some(if free { .Unowned(if l.again { .Lost } else { .Unowned }) } else { l.queue(command) }),
+        .Waiting => l.follow_up(command, free),
+        .Owning | .Done => .None,
+    }
+}
+
+/// How this process's queued message stands.
+fn Log.follow_up(mut l: Log, command: [u8], free: bool) -> Option<Next> {
+    // The log keeps this process's message until the process ends.
+    let i = l.find(l.mine?)?
+    let status = l.messages[i].status
+    if core.inbox.step(mut l.state, .Poll(status == .Answered)) == .Done {
+        return .Some(.Answered(l.messages[i].answer.clone()))
+    }
+    if !free {
+        // X5: a waiting sender reads its message's end once the lease is free, and queues a lost one again
+        // for the new owner, which admits it once (X6).
+        if status != .Lost { return .Some(.Wait) }
+        let _ = core.inbox.step(mut l.state, .Stranded)
+        l.mine = .None
+        l.again = true
+        if is_named(command) { return .Some(l.queue(command)) }
+        // Without a request id the new owner would run the message twice.
+        l.state.role = .Done
+        return .Some(.Unowned(.Lost))
+    }
+    if status == .Queued {
+        return .Some(.Append { row: number_row(b"{\"withdraw\":", l.messages[i].seq), expected: l.length })
+    }
+    // X2: a claimed message stays the claimer's, so it is lost, never withdrawn.
+    let mine: core.inbox.Mine = if status == .Withdrawn { .Queued } else { .Claimed }
+    let plan = core.inbox.step(mut l.state, .Lease { acquired: true, mine })
+    l.state.role = .Done
+    .Some(.Unowned(if plan == .Withdraw && !l.again { .Withdrawn } else { .Lost }))
+}
+
+/// The row that queues `command` for the owner, unless the inbox is full (X7).
+fn Log.queue(mut l: Log, command: [u8]) -> Next {
+    let state = l.state
+    if core.inbox.step(mut state, .Held(l.unclaimed())) == .Enqueue {
+        let row: Vec<u8> = Vec.with_capacity(command.len() + 8)
+        row.push_bytes("{\"msg\":")
+        row.push_bytes(command)
+        row.push('}')
+        return .Append { row: move row, expected: l.length }
+    }
+    // The owner claims what waits, so a message queued again gets its place.
+    if l.again { return .Wait }
+    l.state = state
+    .InboxFull
+}
+
+/// After a `send` row was appended at `expected` and ingested: the message row names this process's
+/// message.
+pub fn Log.sent(mut l: Log, expected: u32) {
+    if l.state.role != .Idle { return }
+    let _ = core.inbox.step(mut l.state, .Held(0))
+    l.mine = .Some(expected.to_u64() + 1)
+}
+
+/// Whether a command names its request, so an owner admits it once. A JSON string escapes its quotes, so
+/// the bytes are a key.
+fn is_named(command: [u8]) -> bool {
+    for i in 0..command.len() {
+        if command[i] == '"' && command[i..].starts_with(b"\"request_id\":\"") { return true }
+    }
+    false
+}

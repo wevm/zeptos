@@ -1,0 +1,13 @@
+namespace core.digest
+
+test "the digest of every length up to three blocks is that of std.crypto" {
+    let text: Vec<u8> = []
+    for n in 0..193 {
+        let small = Sha256 {}
+        for c in text { small.push(c) }
+        let full = std.crypto.Sha256.new()
+        full.update(text)
+        assert small.finish() == full.finish()
+        text.push((n * 167 + 13 & 255).to_u8())
+    }
+}

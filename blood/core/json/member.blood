@@ -5,6 +5,7 @@ namespace core.json
 
 /// The member `key` of the object `holder`, or none when it is absent.
 pub fn Doc.member(d: Doc, holder: u32, key: [u8]) -> Option<u32> fails { Malformed } {
+    if d.kind(holder) != .Object { fail Malformed {} }
     let found: Option<u32> = .None
     let m = d.first(holder)
     while m is .Some(at) {

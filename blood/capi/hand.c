@@ -130,23 +130,20 @@ zh_offload *EXPORT(zh_offload_open)(TEXT_IN(input), TEXT_IN(own), uint64_t key) 
 }
 
 void EXPORT(zh_offload_close)(zh_offload *call) {
-  if (call == NULL) return;
-  zeptos_blood_hand_offload_close(call->box);
-  CHECK();
-  zeptos_blood_drop(call, sizeof *call);
+  ACT(call != NULL, zeptos_blood_hand_offload_close(zeptos_blood_handle_end(call)));
 }
 
 zh_result *EXPORT(zh_offload_hand)(const zh_offload *call) {
   if (call == NULL) return NULL;
-  RESULT(zh_result, zeptos_blood_hand_offload_hand(REPLY, call->box));
+  RESULT(zh_result, zeptos_blood_hand_offload_hand(REPLY, box_of(call)));
 }
 
 zh_result *EXPORT(zh_offload_start)(zh_offload *call, uint32_t found, TEXT_IN(here), TEXT_IN(there)) {
   if (call == NULL || (found != 0 && (!GIVEN(here) || !GIVEN(there)))) return NULL;
-  RESULT(zh_result, zeptos_blood_hand_offload_start(REPLY, call->box, found, PASS(here), PASS(there), script, sizeof script));
+  RESULT(zh_result, zeptos_blood_hand_offload_start(REPLY, box_of(call), found, PASS(here), PASS(there), script, sizeof script));
 }
 
 zh_result *EXPORT(zh_offload_next)(zh_offload *call, uint32_t failed, TEXT_IN(text)) {
   if (call == NULL || !GIVEN(text)) return NULL;
-  RESULT(zh_result, zeptos_blood_hand_offload_next(REPLY, call->box, failed, PASS(text), script, sizeof script));
+  RESULT(zh_result, zeptos_blood_hand_offload_next(REPLY, box_of(call), failed, PASS(text), script, sizeof script));
 }

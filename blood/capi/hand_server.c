@@ -53,10 +53,7 @@ zs_server *EXPORT(zs_server_open)(TEXT_IN(options)) {
 }
 
 void EXPORT(zs_server_close)(zs_server *server) {
-  if (server == NULL) return;
-  zeptos_blood_hand_server_close(server->box);
-  CHECK();
-  zeptos_blood_drop(server, sizeof *server);
+  ACT(server != NULL, zeptos_blood_hand_server_close(zeptos_blood_handle_end(server)));
 }
 
 zs_result *EXPORT(zs_server_pricing_error)(TEXT_IN(text)) {
@@ -66,30 +63,30 @@ zs_result *EXPORT(zs_server_pricing_error)(TEXT_IN(text)) {
 
 zs_result *EXPORT(zs_server_catalog)(zs_server *server) {
   if (server == NULL) return NULL;
-  RESULT(zs_result, zeptos_blood_hand_server_catalog(REPLY, server->box, definitions, sizeof definitions));
+  RESULT(zs_result, zeptos_blood_hand_server_catalog(REPLY, box_of(server), definitions, sizeof definitions));
 }
 
 zs_result *EXPORT(zs_server_receive)(zs_server *server, TEXT_IN(text)) {
   if (server == NULL || !GIVEN(text)) return NULL;
-  RESULT(zs_result, zeptos_blood_hand_server_receive(REPLY, server->box, PASS(text)));
+  RESULT(zs_result, zeptos_blood_hand_server_receive(REPLY, box_of(server), PASS(text)));
 }
 
 zs_result *EXPORT(zs_server_finish)(zs_server *server, TEXT_IN(call), TEXT_IN(ran)) {
   if (server == NULL || !GIVEN(call) || !GIVEN(ran)) return NULL;
-  RESULT(zs_result, zeptos_blood_hand_server_finish(REPLY, server->box, PASS(call), PASS(ran)));
+  RESULT(zs_result, zeptos_blood_hand_server_finish(REPLY, box_of(server), PASS(call), PASS(ran)));
 }
 
 zs_result *EXPORT(zs_server_stamp)(zs_server *server, TEXT_IN(text)) {
   if (server == NULL || !GIVEN(text)) return NULL;
-  RESULT(zs_result, zeptos_blood_hand_server_stamp(REPLY, server->box, PASS(text)));
+  RESULT(zs_result, zeptos_blood_hand_server_stamp(REPLY, box_of(server), PASS(text)));
 }
 
 zs_result *EXPORT(zs_server_cell_answer)(zs_server *server, TEXT_IN(op), uint32_t status, TEXT_IN(text)) {
   if (server == NULL || !GIVEN(op) || !GIVEN(text)) return NULL;
-  RESULT(zs_result, zeptos_blood_hand_server_cell_answer(REPLY, server->box, PASS(op), status, PASS(text)));
+  RESULT(zs_result, zeptos_blood_hand_server_cell_answer(REPLY, box_of(server), PASS(op), status, PASS(text)));
 }
 
 zs_result *EXPORT(zs_server_disconnected)(zs_server *server) {
   if (server == NULL) return NULL;
-  RESULT(zs_result, zeptos_blood_hand_server_disconnected(REPLY, server->box));
+  RESULT(zs_result, zeptos_blood_hand_server_disconnected(REPLY, box_of(server)));
 }

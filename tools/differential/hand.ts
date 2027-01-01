@@ -25,7 +25,7 @@ const flags = [
 
 type Entry = readonly [name: string, value: string]
 
-export function* calls(random: Random.Random): Generator<Module.Call, void, string> {
+export function* calls(random: Random.Random): Generator<Module.Call, void, Module.Answer> {
   const bytes = (text: string) => {
     const value = encoder.encode(text)
     return random.chance(8) ? random.damage(value) : value
@@ -126,18 +126,18 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
 function* offload(
   random: Random.Random,
   options: { object: (entries: readonly Entry[]) => string; quoted: () => string },
-): Generator<Module.Call, void, string> {
+): Generator<Module.Call, void, Module.Answer> {
   const { object, quoted } = options
   const text = (value: string) => encoder.encode(value)
   const handle = { handle: 'call' }
   const command = random.chance(30) ? JSON.stringify('x'.repeat(65530 + random.below(12))) : random.chance(9) ? '""' : quoted()
   const input = object([['command', command], ['hand', random.pick(['"gpu"', '"gpu"', '"h1"', quoted()])]])
-  yield { keep: 'call', name: 'offload_open', returns: 'handle', values: [text(input), text('h1'), BigInt(random.below(2 ** 32)) << BigInt(random.below(32))] }
+  yield { name: 'offload_open', returns: { handle: 'call' }, values: [text(input), text('h1'), BigInt(random.below(2 ** 32)) << BigInt(random.below(32))] }
 
-  const named = yield { name: 'offload_hand', returns: 'result', values: [handle] }
+  const named = (yield { name: 'offload_hand', returns: 'result', values: [handle] }).shown
   // A host reaches only a hand that has a name.
   const reached = named.startsWith('kind=0 error=0') && !named.endsWith('value=0 ') && !random.chance(9)
-  let step = yield { name: 'offload_start', returns: 'result', values: [handle, reached ? 1 : 0, text(`/here/${random.text()}`), text(random.text())] }
+  let step = (yield { name: 'offload_start', returns: 'result', values: [handle, reached ? 1 : 0, text(`/here/${random.text()}`), text(random.text())] }).shown
 
   const hex = (size: number) => Array.from({ length: size }, () => random.pick(['0', 'a', 'F', '9'])).join('')
   const object_id = () => random.chance(30) ? hex(random.below(66)) : random.chance(40) ? `${hex(39)}g` : hex(random.pick([40, 40, 64]))
@@ -164,7 +164,7 @@ function* offload(
     })()
     const status = random.chance(30) ? random.pick(['1', '127', '4294967296', 'null']) : '0'
     const body = object([['status', status], ['stdout', random.quote(reply)], ['stderr', quoted()]])
-    step = yield { name: 'offload_next', returns: 'result', values: [handle, random.chance(40) ? 1 : 0, random.chance(40) ? random.damage(text(body)) : text(body)] }
+    step = (yield { name: 'offload_next', returns: 'result', values: [handle, random.chance(40) ? 1 : 0, random.chance(40) ? random.damage(text(body)) : text(body)] }).shown
   }
   yield { name: 'offload_close', returns: 'nothing', values: [handle] }
 }

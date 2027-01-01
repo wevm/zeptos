@@ -15,6 +15,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "bindings/zig",
         "src",
         "specs",
         "tests/fixtures/claude-code",

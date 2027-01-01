@@ -1,0 +1,189 @@
+// A model call's request: the attempts of the call, and the request each harness writes from history.
+namespace engine
+
+/// Starts a model call: its first attempt, under a fresh `core.retry` state. Every attempt of the call sends the
+/// same request, and only the call counts as a turn step. With `journal` set the call's step begins first, and
+/// it acts once its records are stored.
+fn Engine.start_call(mut e: Engine) {
+    if !e.set.journal {
+        e.fresh_attempt()
+        e.first_attempt()
+        return
+    }
+    e.fresh_attempt()
+    e.phase = .Journaling
+    e.restore_context()
+    let input = e.history_digest()
+    e.begin_call(.Model, input)
+}
+
+fn Engine.fresh_attempt(mut e: Engine) {
+    // The plain harness sends no tools but the agent tools.
+    let tools_off = e.on(.Plain) && !e.set.agents
+    e.run.attempt = core.retry.State { tools_off, index: e.run.call_index, seed: e.set.retry_seed }
+}
+
+/// Begins the journal step of a model call. An eager one goes out at once, beside its intent, unless the host
+/// asked for a yield, whose safe point needs every record stored (J11).
+fn Engine.begin_call(mut e: Engine, kind: core.journal.Kind, input: u64) {
+    assert e.phase == .Journaling
+    e.log.state.eager = e.set.eager_calls && !e.yield_asked
+    let plan = core.journal.step(mut e.log.state, .Begin { kind, input, joins: false })
+    e.carry_journal(plan)
+    if !e.log.state.eager || !(plan is .Append(_)) { return }
+    if e.stopped || e.phase != .Journaling { return }
+    let pumped = core.journal.step(mut e.log.state, .Pump)
+    e.carry_journal(pumped)
+}
+
+fn Engine.first_attempt(mut e: Engine) {
+    let plan = core.retry.step(mut e.run.attempt, .Start)
+    assert plan is .Send(_)
+    e.send()
+}
+
+/// Sends the attempt that `core.retry` planned.
+fn Engine.send(mut e: Engine) {
+    e.stream.reset()
+    e.reply.reset(e.set.harness.protocol(), e.chat_tag())
+    e.run.error_body.clear()
+    e.run.error_head.clear()
+    if e.comp.running is .Some(s) {
+        let next = s
+        next.block = false
+        next.tools = false
+        next.blocks = 0
+        next.in_message = false
+        e.comp.running = .Some(next)
+        e.comp.text.clear()
+        e.comp.signature.clear()
+    }
+    // A retry sends the bytes its first attempt wrote, since history does not change while a call retries, so a
+    // retried call serializes history once. Without a network the first attempt goes again, and writes the same
+    // bytes again.
+    if e.run.attempt.attempt <= 1 && !e.write_request() { return }
+    e.close_stream()
+    e.run.stream = e.out.place(Op { kind: .Fetch }, .Request)
+    e.run.waiting = e.run.stream
+    e.phase = .Fetching
+}
+
+/// Writes the call's request. False when it is too large, which compacts here as a request that the provider
+/// refuses for its size does, or ends the run.
+fn Engine.write_request(mut e: Engine) -> bool {
+    // The host may still read the last request until it takes this call's items.
+    if e.out.closed { e.out.kept.push(std.mem.take(mut e.request)) }
+    let out = std.mem.take(mut e.request)
+    out.clear()
+    out.reserve(std.num.max(e.request_hint, 4_096))
+    let from: u64 = 0
+    let to = e.history.len()
+    if e.comp.running is .Some(s) {
+        if (try e.write_ask(s)).is_err() {
+            e.fail(UNREADABLE_HISTORY)
+            return false
+        }
+        from = s.from.to_u64()
+        to = s.cut.to_u64()
+    }
+    e.push_request(mut out, from, to)
+    let size = out.len()
+    e.request = move out
+    if size > e.limits.request_bytes.to_u64() {
+        // A summary request fits, since the request before this one held all it summarizes.
+        let text = "the request exceeded ${e.limits.request_bytes} bytes"
+        if e.comp.running.is_none() { e.overflow("", text) } else { e.fail(text) }
+        return false
+    }
+    if e.comp.running.is_none() {
+        let history: u64 = 0
+        for segment in e.history { history += segment.len() }
+        e.comp.overhead = size.saturating_sub(history).to_u32()
+    }
+    true
+}
+
+/// Writes the request over the history segments `from` to `to`, and for a summary call what asks for it.
+fn Engine.push_request(e: Engine, mut out: Vec<u8>, from: u64, to: u64) {
+    let history = e.history[from..to]
+    let ask: [u8] = if e.comp.running.is_some() { e.comp.ask[..] } else { "" }
+    // C18: the block's model summarizes what the current one cannot read, as Codex compacts with the previous
+    // turn's model.
+    let foreign = e.on(.Codex) && e.comp.running.is_some() && e.comp.state.foreign
+    let effort = e.effort(if foreign { e.comp.block_model } else { e.set.model })
+    match e.set.harness {
+        .Codex => {
+            let options = e.codex_options(effort)
+            if e.comp.running is .Some(s) {
+                options.summary = .Some(core.harness.codex.Summary {
+                    remote: s.server,
+                    manual: s.mode == .Manual,
+                    pre_turn: s.after == 0 && !e.comp.round_reply,
+                    switched: s.mode == .SwitchModel,
+                })
+                if foreign { options.model = e.comp.block_model }
+            }
+            core.harness.codex.push_head(mut out, options)
+            core.harness.codex.push_body(mut out, options, history, ask)
+        },
+        .Grok => {
+            core.harness.grok.push_head(mut out)
+            core.harness.grok.push_body(mut out, e.grok_options(effort), history, ask)
+        },
+        .Gemini => {
+            let reader = e.chat_tag()
+            core.harness.gemini.push_head(mut out)
+            core.harness.gemini.push_body(mut out, e.gemini_options(effort, reader), history, ask)
+        },
+        .Generic => {
+            let reader = e.chat_tag()
+            core.harness.generic.push_head(mut out)
+            core.harness.generic.push_body(mut out, e.generic_options(effort, reader), history, ask)
+        },
+        .Claude => {
+            let options = e.claude_options(effort)
+            if e.comp.running is .Some(s) {
+                options.summarize = s.server
+                options.force_text = s.force_text
+            }
+            if e.comp.compacted {
+                // A block that another model wrote goes as its text.
+                let foreign = !e.comp.block_model.is_empty() && e.comp.block_model != e.set.model
+                options.head = if foreign { .Projected } else { .Compacted }
+            }
+            core.harness.claude.push_head(mut out, options, e.set.arch)
+            core.harness.claude.push_body(mut out, options, history, ask)
+        },
+        .Plain => {
+            out.push_bytes("POST /v1/messages\ncontent-type: application/json\naccept: text/event-stream\nanthropic-version: 2023-06-01\n\n")
+            core.protocol.messages.push_request(mut out, e.set.model, e.set.max_tokens ?? 32_768, e.set.system, history, ask)
+            e.push_plain_tools(mut out)
+            out.push('}')
+        },
+    }
+}
+
+/// The agent tools of a plain request, with their leading comma. The Messages API needs them on a summary call
+/// too, whose history holds calls to them.
+fn Engine.push_plain_tools(e: Engine, mut out: Vec<u8>) {
+    if !e.set.agents { return }
+    if e.comp.running is .Some(s) && s.force_text { out.push_bytes(",\"tool_choice\":{\"type\":\"none\"}") }
+    out.push_bytes(",\"tools\":[")
+    if e.agents() is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Plain) }
+    out.push(']')
+}
+
+/// Appends a segment to history.
+fn Engine.push_segment(mut e: Engine, move segment: Vec<u8>) {
+    // A segment is written with room to grow, and history keeps it for the session.
+    if segment.cap() > segment.len() + segment.len() / 8 + 64 { e.history.push(segment[..].to_vec()) } else { e.history.push(move segment) }
+}
+
+/// Whether a history segment holds tool results, as `Reply` writes them.
+fn is_results(segment: [u8]) -> bool {
+    segment.starts_with(b"{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\"")
+        || segment.starts_with(b"{\"type\":\"function_call_output\"")
+        || segment.starts_with(b"{\"type\":\"custom_tool_call_output\"")
+        || segment.starts_with(b"{\"role\":\"tool\"")
+        || segment.starts_with(b"{\"type\":\"function_result\"")
+}

@@ -1,0 +1,29 @@
+#!/bin/sh
+# tools/link/musl TARGET DIR - write a sysroot of Zig's musl for BLOOD_MUSL_SYSROOT, on a system
+# without the musl of that processor. TARGET is x86_64-linux-musl or aarch64-linux-musl.
+set -eu
+[ $# -eq 2 ] || { sed -n '2,3s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+include=$2/usr/include/$1 libs=$2/usr/lib/$1
+ar=${ZEPTOS_AR:-llvm-ar-22}
+source=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
+family=${1%%-*}
+[ "$family" != x86_64 ] || family=x86
+mkdir -p "$include" "$libs"
+for name in any-linux-any "$family-linux-any" generic-musl "$1"; do cp -R "$source/$name/." "$include"; done
+
+# Zig keeps musl as source and builds it for a link, whose command names the files. With a cold cache, the
+# commands of those builds come first.
+echo 'int main(void) { return 0; }' >"$2/main.c"
+zig build-exe -target "$1" -lc --verbose-link "$2/main.c" -femit-bin="$2/main" 2>&1 | grep '^ld\.lld ' | tail -n 1 | tr ' ' '\n' >"$2/files"
+cp "$(grep '/crt1\.o$' "$2/files")" "$libs/crt1.o"
+{
+  echo "create $libs/libc.a"
+  grep -E '/lib(c|zigc|compiler_rt)\.a$' "$2/files" | sed 's/^/addlib /'
+  printf 'save\nend\n'
+} | "$ar" -M
+
+# `libc.a` above holds all of musl and the compiler's functions, so the rest that Clang names is empty.
+for name in m pthread dl rt gcc gcc_eh; do "$ar" rcs "$libs/lib$name.a"; done
+for name in crti crtn crtbeginT crtend; do
+  "${ZEPTOS_CLANG:-clang-22}" --target="$1" -xc -c /dev/null -o "$libs/$name.o"
+done

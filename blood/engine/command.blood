@@ -1,0 +1,381 @@
+// The commands of a host. Each is one JSON object with a `type`. The table below holds every member a
+// command may have, so a member of the wrong kind refuses the command before it changes anything.
+namespace engine
+
+@derive(Copy, Eq)
+enum Kind {
+    Text
+    Flag
+    /// A flag that may not be null.
+    Bool
+    /// Plain decimal digits, at most the bound.
+    Uint { most: u64 }
+    /// Any value, `null` too, whose reader checks it.
+    Raw
+    /// An array of strings.
+    Texts
+    /// An array of objects.
+    Objects
+}
+
+const MAX_U32: u64 = 4_294_967_295
+const MAX_U64: u64 = 18_446_744_073_709_551_615
+
+const MEMBERS: [(str, Kind); 60] = [
+    ("type", .Text), ("request_id", .Text), ("hand", .Text), ("default_hand", .Text),
+    ("resource_id", .Text), ("text", .Text), ("edit_id", .Text), ("meta", .Raw), ("before", .Text),
+    ("harness", .Text), ("model", .Text), ("provider", .Text), ("system", .Text),
+    ("max_tokens", .Uint { most: MAX_U32 }), ("effort", .Text), ("session_id", .Text),
+    ("device_id", .Text), ("workdir", .Text), ("platform", .Text), ("arch", .Text), ("shell", .Text),
+    ("os_version", .Text), ("date", .Text), ("timezone", .Text), ("is_git", .Flag), ("plan", .Flag),
+    ("parallel_tools", .Flag), ("max_depth", .Uint { most: 255 }), ("relative_addressing", .Flag),
+    ("agent_providers", .Objects), ("agent_labels", .Texts), ("orchestration", .Text),
+    ("harness_tools", .Flag), ("instructions", .Text), ("skills", .Text), ("sandbox_tools", .Text),
+    ("live_deltas", .Flag), ("tool_input_deltas", .Flag), ("nested_events", .Flag),
+    ("permission_mode", .Text), ("steer", .Flag), ("journal", .Flag), ("note", .Bool),
+    ("entries", .Texts), ("restore_queue", .Flag), ("crashes", .Uint { most: MAX_U32 }),
+    ("seq", .Uint { most: MAX_U64 }), ("context_window_tokens", .Uint { most: MAX_U64 }),
+    ("price", .Text), ("auto_compact_token_limit", .Uint { most: MAX_U64 }), ("hand_name", .Text),
+    ("hand_workspace", .Text), ("hand_tools", .Uint { most: MAX_U32 }), ("hand_cells", .Flag),
+    ("hooks", .Texts), ("retry_seed", .Uint { most: MAX_U32 }), ("eager_calls", .Flag),
+    ("tools", .Objects), ("servers", .Objects), ("attachments", .Objects),
+]
+
+/// A command whose members have the kinds of `MEMBERS`. A null member reads as an absent one.
+struct Command { doc: core.json.Doc }
+
+fn read_command(bytes: [u8]) -> Command fails { Error } {
+    let .Ok(doc) = try core.json.parse(bytes) else { fail Error.InvalidCommand }
+    if doc.names_twice(core.json.ROOT) { fail Error.InvalidCommand }
+    let next = doc.first(core.json.ROOT)
+    while next is .Some(at) {
+        next = doc.next(core.json.ROOT, at)
+        for m in MEMBERS {
+            if core.harness.same(doc.key(at), m.0) && !has_kind(doc, at, m.1) { fail Error.InvalidCommand }
+        }
+    }
+    Command { doc: move doc }
+}
+
+fn has_kind(doc: core.json.Doc, at: u32, kind: Kind) -> bool {
+    let is = doc.kind(at)
+    if is == .Null { return !(kind is .Bool) }
+    match kind {
+        .Text => is == .String,
+        .Flag | .Bool => is == .True || is == .False,
+        .Uint(most) => is == .Number && core.json.plain_uint(doc.text(at), most).is_some(),
+        .Raw => true,
+        .Texts => is == .Array && holds_each(doc, at, .String),
+        .Objects => is == .Array && holds_each(doc, at, .Object),
+    }
+}
+
+fn holds_each(doc: core.json.Doc, list: u32, kind: core.json.Kind) -> bool {
+    let next = doc.first(list)
+    while next is .Some(at) {
+        if doc.kind(at) != kind { return false }
+        if kind == .Object && doc.names_twice(at) { return false }
+        next = doc.next(list, at)
+    }
+    true
+}
+
+fn Command.member(c: Command, name: str) -> Option<u32> {
+    let at = c.doc.get(core.json.ROOT, name)?
+    if c.doc.kind(at) == .Null { .None } else { .Some(at) }
+}
+
+fn Command.text(c: Command, name: str) -> Option<[u8]> from { c } {
+    let at = c.member(name)?
+    .Some(c.doc.text(at))
+}
+
+/// A member the command must have.
+fn Command.need(c: Command, name: str) -> [u8] from { c } fails { Error } {
+    match c.text(name) {
+        .Some(t) => t,
+        .None => fail Error.InvalidCommand,
+    }
+}
+
+fn Command.flag(c: Command, name: str) -> Option<bool> {
+    let at = c.member(name)?
+    .Some(c.doc.kind(at) == .True)
+}
+
+fn Command.uint(c: Command, name: str) -> Option<u64> {
+    let at = c.member(name)?
+    core.json.plain_uint(c.doc.text(at), MAX_U64)
+}
+
+/// The strings of a list member.
+fn Command.texts(c: Command, name: str) -> Option<Vec<Vec<u8>>> {
+    let list = c.member(name)?
+    let out: Vec<Vec<u8>> = []
+    let next = c.doc.first(list)
+    while next is .Some(at) {
+        out.push(c.doc.text(at).to_vec())
+        next = c.doc.next(list, at)
+    }
+    .Some(move out)
+}
+
+/// The string member `name` of an object in a list. `fallback` stands for an absent one, and nothing
+/// for one that is null or no string.
+fn entry_text(doc: core.json.Doc, holder: u32, name: str) -> [u8] from { doc } fails { Error } {
+    let .Some(text) = entry_option(doc, holder, name)? else { fail Error.InvalidCommand }
+    text
+}
+
+/// The same, with none for a member that is absent.
+fn entry_option(doc: core.json.Doc, holder: u32, name: str) -> Option<[u8]> from { doc } fails { Error } {
+    let .Some(at) = doc.get(holder, name) else { return .None }
+    if doc.kind(at) != .String { fail Error.InvalidCommand }
+    .Some(doc.text(at))
+}
+
+/// Runs one command. src/engine.zig states what each one does above its own `command`.
+pub fn Engine.command(mut e: Engine, bytes: [u8]) fails { Error } {
+    e.out.clear()
+    if e.stopped { fail Error.InvalidCommand }
+    let c = read_command(bytes)?
+    let name = c.need("type")?
+    if name == b"settings" { e.settings(c)? }
+    else if name == b"hooks" { e.take_hooks(hook_set(c)?) }
+    else if name == b"send" { e.send_command(c)? }
+    else if name == b"steer" { e.steer_command(c)? }
+    else if name == b"cancel" { e.cancel_command(c)? }
+    else if name == b"resume" { e.resume_command(c)? }
+    else if name == b"report" {
+        // J15: the journal holds an end that the host's log lost with the process.
+        let .Some(known) = e.find_request(c.need("request_id")?) else { fail Error.InvalidCommand }
+        let model = (c.text("model") ?? e.set.model).to_vec()
+        e.report_stored(known, model)?
+    }
+    else if name == b"replace" { e.replace_command(c)? }
+    else if name == b"move" { e.move_command(c)? }
+    else if name == b"compact" { e.compact_command(c)? }
+    else if name == b"yield" {
+        // Only a journal resumes what a yield leaves open. An agent tree and a hand's cells hold state
+        // outside the journal, which a yield would cut.
+        if !e.set.journal || e.set.agents || e.hand.cells { fail Error.InvalidCommand }
+        e.yield_asked = true
+        e.stop_if_done()
+    }
+    else if name == b"switch" { e.switch_command(c)? }
+    else if name == b"notice" { e.notice_command(c)? }
+    else { fail Error.InvalidCommand }
+}
+
+/// The events that a command lists by Claude Code's names.
+fn hook_set(c: Command) -> core.hooks.Set fails { Error } {
+    let .Some(names) = c.texts("hooks") else { fail Error.InvalidCommand }
+    let set = core.hooks.Set {}
+    for name in names {
+        let .Some(event) = core.hooks.parse_event(name) else { fail Error.InvalidCommand }
+        set.add(event)
+    }
+    set
+}
+
+fn Engine.cancel_command(mut e: Engine, c: Command) fails { Error } {
+    if c.text("request_id") is .Some(id) {
+        let .Some(known) = e.find_request(id) else { fail Error.NotQueued }
+        if e.phase == .Idle || known != e.queue.running {
+            // Q6: a queued request ends cancelled without running.
+            if !(core.queue.step(mut e.queue, .Cancel(known)) is .Dequeued) { fail Error.NotQueued }
+            e.requests[known.to_u64()].state = .Dequeued
+            e.store_request(known)
+            return
+        }
+    }
+    if e.phase == .Idle { fail Error.NoRun }
+    // J12: an interrupted turn cannot commit a stop until its journal opens. The original hand must
+    // confirm the resource before any recovery write.
+    if !e.log.records.is_empty() && (e.phase == .Queued || e.phase == .Selecting) { fail Error.Busy }
+    // The first cancel of a turn decides, and its record holds the decision.
+    if !e.log.state.cancelling { e.cancel_note = c.flag("note") ?? true }
+    e.cancel()
+}
+
+/// The crashes in a row that end a turn whose log holds its outcomes.
+const MAX_CRASHES: u64 = 6
+
+fn Engine.resume_command(mut e: Engine, c: Command) fails { Error } {
+    if e.phase != .Idle { fail Error.Busy }
+    // A resume rebuilds the session from nothing, so it comes before any send.
+    if !e.set.journal || !e.requests.is_empty() || !e.history.is_empty() { fail Error.InvalidCommand }
+    let .Some(entries) = c.member("entries") else { fail Error.InvalidCommand }
+    // The restarted turn's `running` goes out with the host's next seq.
+    let seq = e.out.seq
+    if c.uint("seq") is .Some(n) { e.out.seq = n }
+    match try e.restore(c.doc, entries) {
+        .Ok(_) => {},
+        .Err(refused) => {
+            e.out.seq = seq
+            fail refused
+        },
+    }
+    e.run.crashed_out = (c.uint("crashes") ?? 0) >= MAX_CRASHES && !e.log.records.is_empty()
+    // The SDK consumes these queue snapshots during open, outside the event log.
+    if c.flag("restore_queue") ?? false {
+        let next = e.out.seq
+        let model = e.set.model.clone()
+        for known in 0..e.requests.len() { let _ = try e.report_stored(known.to_u32(), model) }
+        for i in 0..e.queue.queue.len() {
+            let known = e.queue.queue[i].to_u64()
+            e.out.event(e.requests[known].id, .Queued)
+        }
+        e.out.seq = next
+    }
+}
+
+fn Engine.compact_command(mut e: Engine, c: Command) fails { Error } {
+    let id = c.need("request_id")?
+    if id.is_empty() { fail Error.InvalidCommand }
+    // A manual compaction runs only between requests. The engine is idle only once the queue is empty.
+    if e.phase != .Idle { fail Error.Busy }
+    if e.set.journal && e.broken.is_some() { fail Error.InvalidCommand }
+    e.comp.manual_id = id.to_vec()
+    e.comp.state.threshold = e.compact_threshold()
+    e.comp.state.provider = e.provider_compacts()
+    e.sync_foreign()
+    // Nothing besides an earlier summary lies in history.
+    if !(e.compact_step(.Compact) is .Compact { .. }) { fail Error.NoRun }
+    e.comp.manual = true
+    e.phase = .Queued
+}
+
+fn Engine.switch_command(mut e: Engine, c: Command) fails { Error } {
+    let model = c.need("model")?
+    if model.is_empty() { fail Error.InvalidCommand }
+    // A switch without a price leaves the new model's unknown.
+    let price = read_price(c.text("price") ?? b"")?
+    let window = c.uint("context_window_tokens")
+    let provider: Option<Vec<u8>> = match c.text("provider") {
+        .Some(p) => .Some(p.to_vec()),
+        .None => .None,
+    }
+    if c.text("harness") is .Some(name) {
+        let harness = harness_named(name)?
+        if harness != e.set.harness {
+            let next = Switch { model: model.to_vec(), provider: move provider, window, price }
+            // The texts of the old harness mean nothing on the new one.
+            e.convert(harness, move next, c.text("instructions") ?? b"", c.text("skills") ?? b"")?
+            return
+        }
+    }
+    // A switch keeps the provider and the window that an earlier one named.
+    let next = Switch { model: model.to_vec(), provider: move provider, window, price }
+    if e.next is .Some(earlier) {
+        if next.provider.is_none() { next.provider = earlier.provider.clone() }
+        if next.window.is_none() { next.window = earlier.window }
+    }
+    e.next = .Some(move next)
+    if e.phase == .Idle { e.take_model() }
+}
+
+fn Engine.notice_command(mut e: Engine, c: Command) fails { Error } {
+    if e.phase == .Idle || e.phase == .Closing { fail Error.NoRun }
+    // Only the claude harness has a notice message shape.
+    if e.set.harness != .Claude { fail Error.InvalidCommand }
+    let text = c.need("text")?
+    let waiting: u64 = 0
+    for notice in e.notices { waiting += notice.len() }
+    // Every queued notice goes into the next request, so the queue fits in one.
+    if text.is_empty() || waiting + text.len() > e.limits.request_bytes.to_u64() { fail Error.InvalidCommand }
+    e.notices.push(text.to_vec())
+}
+
+/// Answers one operation. An answer to an operation the run no longer waits for, such as a read that
+/// raced a cancel, is dropped.
+pub fn Engine.complete(mut e: Engine, id: u64, status: u32, bytes: [u8]) fails { Error } {
+    e.out.clear()
+    if id == 0 || id >= e.out.next_op { fail Error.UnknownOperation }
+    if e.stopped { return }
+    // J2: the host stores records in order, so it answers the oldest first.
+    if e.log.stores.len() > 0 {
+        if e.log.stores[0].id == id {
+            e.on_stored(status, bytes)
+            return
+        }
+        for s in e.log.stores { if s.id == id { fail Error.UnknownOperation } }
+    }
+    // A cell lives across the model calls of its turn, so its answers come in any phase.
+    if e.set.harness.runs_cells() {
+        if e.on_nest_hook(id, status, bytes) { return }
+        if e.on_cell_op(id, status, bytes) { return }
+    }
+    if e.phase == .Tools {
+        e.on_call_op(id, status, bytes)
+        return
+    }
+    if id != e.run.waiting { return }
+    match e.phase {
+        .Fetching => e.on_fetched(status, bytes),
+        .Streaming => e.on_read(status, bytes),
+        .Retrying => {
+            e.run.waiting = 0
+            // A host that could not start the timer says so, as a full timer table does, and the run
+            // fails rather than retry at once. Any other answer means it fired.
+            if status != 0 {
+                e.fail_with("the host could not time the retry's wait: ", core.text.floor_prefix(bytes, 160))
+                return
+            }
+            let plan = core.retry.step(mut e.run.attempt, .TimerFired)
+            assert plan is .Send(_)
+            e.send()
+        },
+        .Holding => {
+            e.run.waiting = 0
+            e.end_hold()
+        },
+        .Hooking => e.on_turn_hook(status, bytes),
+        .Selecting => e.on_selected(status, bytes),
+        .Idle | .Queued | .Journaling | .Closing | .Tools => {},
+    }
+}
+
+/// Runs until the engine can make no progress. Returns the number of operations it waits for.
+pub fn Engine.poll(mut e: Engine) -> u32 {
+    e.out.clear()
+    if e.stopped { return 0 }
+    while true {
+        // A begin that fails ends its run, and the next queued request may start in its place.
+        if e.phase == .Queued {
+            e.take_model()
+            if e.comp.manual { e.begin_manual() } else { e.begin() }
+            continue
+        }
+        if e.phase == .Tools {
+            if e.logged_call() is .Some(index) {
+                e.take_verdict(index)
+                continue
+            }
+            if e.local_call() is .Some(index) {
+                e.answer_local(index)
+                continue
+            }
+        }
+        if !e.cells.replays.is_empty() {
+            let at = e.next_replay()
+            let .Ok(replay) = try e.cells.replays.remove(at) else { break }
+            e.replay_nest(replay)
+            continue
+        }
+        let .Some(deferred) = e.log.deferred else { break }
+        if deferred is .ResumeFetch {
+            if !e.log.stores.is_empty() { break }
+            if e.cells.any_busy() { return 1 }
+        }
+        e.log.deferred = .None
+        e.replay(deferred)
+    }
+    let open = e.log.stores.len().to_u32()
+    if e.phase == .Tools {
+        for call in e.reply.calls { if call.op != 0 { open += 1 } }
+    } else if e.run.waiting != 0 {
+        open += 1
+    }
+    open
+}

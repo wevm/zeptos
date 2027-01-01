@@ -32,7 +32,7 @@ type Call = { call_id: string; id: string; name: string; session: string }
 type Op = { id: string; kind: 'cancel' | 'cell' | 'tool' | 'wait'; payload: string; stream: string }
 type Action = { cell: Op[]; send: string[]; start: Call | null; stop: string[] }
 
-export function* calls(random: Random.Random): Generator<Module.Call, void, string> {
+export function* calls(random: Random.Random): Generator<Module.Call, void, Module.Answer> {
   const maybe = (text: string) => (random.chance(40) ? random.damage(bytes(text)) : bytes(text))
   const quoted = () => random.quote(random.text())
   const string = (value: string) => (random.chance(9) ? random.quote(value) : JSON.stringify(value))
@@ -119,7 +119,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       ['is_git', random.pick(['true', 'false'])], ['runtime_id', quoted()], ...(priced ? [['pricing', JSON.stringify(rules)] as const] : []), ['cells', JSON.stringify(cells)],
     ], 300)
     const server = { handle: 'server' }
-    const opened = yield { keep: 'server', name: 'server_open', returns: 'handle', values: [bytes(options)] }
+    const opened = (yield { name: 'server_open', returns: { handle: 'server' }, values: [bytes(options)] }).shown
     if (opened === 'none' || opened === 'trap') continue
     yield { name: 'server_catalog', returns: 'result', values: [server] }
 
@@ -131,7 +131,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
     let ops: Op[] = []
     let callbacks: number[] = []
     /** Takes what an action asks, and answers a few of the operations that wait. */
-    function* take(returned: string): Generator<Module.Call, boolean, string> {
+    function* take(returned: string): Generator<Module.Call, boolean, Module.Answer> {
       const from = returned.indexOf('{')
       if (from < 0) return false
       const left = [returned.slice(from)]
@@ -152,7 +152,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
         if (!op) continue
         ops.splice(at, 1)
         const [status, text] = op.kind === 'cell' ? report() : op.kind === 'wait' ? [0, `${random.below(90_000)}`] : [random.below(2), random.pick([random.text(), 'y'.repeat(90), random.json(1)])]
-        const answered = yield { name: 'server_cell_answer', returns: 'result', values: [server, bytes(op.id), status, maybe(text)] }
+        const answered = (yield { name: 'server_cell_answer', returns: 'result', values: [server, bytes(op.id), status, maybe(text)] }).shown
         const next = answered.indexOf('{')
         if (next < 0) return false
         left.push(answered.slice(next))
@@ -171,7 +171,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
       const many = random.chance(2)
       for (let at = 0; at < 70; at++) {
         const operation = { Execute: { context: { call_id: `c${at}`, session_id: many ? `m${at}` : 'm' }, input: 'text(1)' } }
-        const returned = yield { name: 'server_receive', returns: 'result', values: [server, bytes(JSON.stringify({ id: next++, operation, resumable: true, type: 'request' }))] }
+        const returned = (yield { name: 'server_receive', returns: 'result', values: [server, bytes(JSON.stringify({ id: next++, operation, resumable: true, type: 'request' }))] }).shown
         const from = returned.indexOf('{')
         if (from >= 0) ops.push(...(JSON.parse(Buffer.from(returned.slice(from), 'latin1').toString()) as Action).cell)
       }
@@ -234,7 +234,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
           ...(sized && random.chance(30) ? [['max_frame_bytes', random.pick(['300', '1048576', '900', '0'])] as const] : []),
         ], 400)
       })()
-      const returned = yield { name: 'server_receive', returns: 'result', values: [server, maybe(frame)] }
+      const returned = (yield { name: 'server_receive', returns: 'result', values: [server, maybe(frame)] }).shown
       if (!(yield* take(returned))) break
 
       while (running.length > 0 && (running.length > 8 || random.chance(2))) {
@@ -252,7 +252,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
           : random.chance(7)
             ? object([['notices', notices], ['busy', random.pick(['true', 'false'])]], 30)
             : object([['output', random.chance(4) ? random.quote(text) : JSON.stringify(text)], ['is_error', random.pick(['false', 'false', 'true'])], ...(random.chance(4) ? [['notices', notices] as const] : [])], 90)
-        const reply = yield { name: 'server_finish', returns: 'result', values: [server, maybe(JSON.stringify(call)), maybe(ran)] }
+        const reply = (yield { name: 'server_finish', returns: 'result', values: [server, maybe(JSON.stringify(call)), maybe(ran)] }).shown
         const from = reply.indexOf('{')
         if (from >= 0 && random.chance(2)) {
           const wire = Buffer.from(reply.slice(from), 'latin1')
@@ -260,7 +260,7 @@ export function* calls(random: Random.Random): Generator<Module.Call, void, stri
         }
       }
       if (random.chance(long ? 900 : 60)) {
-        const ended = yield { name: 'server_disconnected', returns: 'result', values: [server] }
+        const ended = (yield { name: 'server_disconnected', returns: 'result', values: [server] }).shown
         if (!(yield* take(ended))) break
         if (random.chance(2)) running = []
         if (random.chance(2)) ops = []

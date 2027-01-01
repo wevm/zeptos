@@ -1,0 +1,284 @@
+// A model call's answer: the fetch, the reads of its stream, and the events that its reducer makes of them.
+namespace engine
+
+/// The readers of one attempt's stream. `on_read` takes them out of the engine while it reads, so the engine
+/// may change between two outputs of an event.
+struct Stream {
+    framer: core.sse.Framer
+    messages: core.protocol.messages.Reducer = core.protocol.messages.Reducer {}
+    responses: core.protocol.responses.Reducer = core.protocol.responses.Reducer {}
+    chat: core.protocol.chat.Reducer
+    interactions: core.protocol.interactions.Reducer = core.protocol.interactions.Reducer {}
+}
+
+/// The tool call whose input streams, for `tool.input.delta`.
+struct Delta { call_id: Vec<u8> = [], tool: Vec<u8> = [] }
+
+/// The largest SSE event. A Responses server sends a reply's text again in the item that ends it, and once
+/// more in the event that ends the reply.
+fn Limits.most_event(l: Limits) -> u64 {
+    std.num.min(l.event_bytes.to_u64() + 2 * l.reply_bytes.to_u64(), MAX_U32 - l.read_bytes.to_u64())
+}
+
+/// `limits` bounds an event and a reply, which the buffers grow up to.
+fn Stream.new(limits: Limits) -> Stream {
+    Stream {
+        framer: core.sse.Framer.new(limits.most_event()),
+        chat: core.protocol.chat.Reducer.new(limits.tool_calls.to_u64(), limits.reply_bytes.to_u64()),
+    }
+}
+
+fn Stream.reset(mut s: Stream) {
+    s.framer.reset()
+    s.messages.reset()
+    s.responses.reset()
+    s.chat.reset()
+    s.interactions.reset()
+}
+
+fn Engine.read(mut e: Engine) {
+    e.run.waiting = e.out.op(Op { kind: .Read, stream: e.run.stream, limit: e.limits.read_bytes }, b"")
+}
+
+fn Engine.close_stream(mut e: Engine) {
+    if e.run.stream == 0 { return }
+    let _ = e.out.op(Op { kind: .Close, stream: e.run.stream }, b"")
+    e.run.stream = 0
+    e.out.closed = true
+}
+
+/// The host answered the fetch. Status 0 and 1 are transport failures, with and without hope from a retry, and
+/// 2 a missed connect or head deadline, which the error reports as a timeout. After 3 the machine has no
+/// network, and the attempt does not count. Any other is the HTTP status.
+fn Engine.on_fetched(mut e: Engine, status: u32, bytes: [u8]) {
+    e.run.waiting = 0
+    if status == 3 {
+        e.transport_failed(.Offline, bytes)
+        return
+    }
+    if status <= 2 {
+        e.transport_failed(.Transport { retryable: status != 1, timeout: status == 2, unsent: false, opened: false }, bytes)
+        return
+    }
+    e.run.http_status = if status <= std.u16.MAX.to_u32() { status.to_u16() } else { 0 }
+    if e.run.http_status / 100 != 2 { e.run.error_head = bytes[..std.num.min(bytes.len(), 512)].to_vec() }
+    e.phase = .Streaming
+    e.read()
+}
+
+/// The host read a piece of the stream, or its end when the piece is empty.
+fn Engine.on_read(mut e: Engine, status: u32, bytes: [u8]) {
+    e.run.waiting = 0
+    if e.run.http_status / 100 != 2 {
+        if status == 0 && !bytes.is_empty() {
+            // Keep at most 4 KiB of an error body.
+            let room = 4_096 - std.num.min(e.run.error_body.len(), 4_096)
+            e.run.error_body.push_bytes(bytes[..std.num.min(room, bytes.len())])
+            e.read()
+        } else {
+            e.refused()
+        }
+        return
+    }
+    // The stream had opened, so a timeout here is a stall.
+    if status != 0 {
+        e.transport_failed(.Transport { retryable: true, timeout: status == 2, unsent: false, opened: true }, bytes)
+        return
+    }
+    let stream = std.mem.replace(mut e.stream, Stream.new(e.limits))
+    if bytes.is_empty() {
+        // Some servers of Chat Completions close the stream after the finish reason and send no `[DONE]`. The
+        // reply is whole by then.
+        if e.on(.Generic) && stream.chat.is_finished() { e.on_event(mut stream, b"[DONE]") } else { e.ended_early() }
+    } else {
+        e.read_events(mut stream, bytes)
+    }
+    // Another attempt starts its readers empty.
+    if e.phase != .Streaming { stream.reset() }
+    e.stream = move stream
+    if e.phase == .Streaming && e.run.waiting == 0 { e.read() }
+}
+
+fn Engine.ended_early(mut e: Engine) {
+    match e.set.harness {
+        // Codex CLI names an early end `UnexpectedEnd` for both transports.
+        .Codex => e.attempt_failed(.Incomplete, "Responses WebSocket closed without a close frame", b""),
+        .Grok => e.attempt_failed(.Incomplete, "Responses stream ended before response.completed", b""),
+        // A stream that ends before its finish reason ends the turn without a retry.
+        .Generic => e.attempt_failed(.Invalid, "Chat Completions stream ended before [DONE]", b""),
+        .Gemini => e.attempt_failed(.Incomplete, "Interactions stream ended before interaction.completed", b""),
+        .Claude | .Plain => e.attempt_failed(.Incomplete, "Messages stream ended before message_stop", b""),
+    }
+}
+
+fn Engine.read_events(mut e: Engine, mut stream: Stream, bytes: [u8]) {
+    if (try stream.framer.push(bytes)).is_err() {
+        e.fail("an SSE event exceeded ${e.limits.most_event()} bytes")
+        return
+    }
+    while e.phase == .Streaming {
+        match try stream.framer.next() {
+            .Ok(.Some(event)) => {
+                let data = event.data.to_vec()
+                e.on_event(mut stream, data)
+            },
+            .Ok(.None) => break,
+            .Err(_) => {
+                e.fail("an SSE event names a type longer than ${core.sse.MAX_NAME} bytes")
+                return
+            },
+        }
+    }
+}
+
+/// The data of one event. A reducer may return several outputs for it, as Chat Completions does for
+/// `[DONE]`, which ends every tool call and the reply.
+fn Engine.on_event(mut e: Engine, mut stream: Stream, data: [u8]) {
+    match e.set.harness.protocol() {
+        .Responses => {
+            if (try stream.responses.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
+            for output in stream.responses.outputs { e.on_responses_output(stream, output) }
+        },
+        .Chat => {
+            if (try stream.chat.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
+            for output in stream.chat.outputs {
+                if !e.on_output(stream, output, stream.chat.texts) { return }
+            }
+        },
+        .Interactions => {
+            if (try stream.interactions.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
+            for output in stream.interactions.outputs { if !e.on_output(stream, output, stream.interactions.texts) { return } }
+        },
+        .Messages => {
+            if (try stream.messages.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
+            for output in stream.messages.outputs { if !e.on_output(stream, output, stream.messages.texts) { return } }
+        },
+    }
+}
+
+/// `error` is how a reducer's error shows, whose last part is the name that Zig's has.
+fn Engine.bad_stream(mut e: Engine, error: str) {
+    let name = std.bytes.of_str(error)
+    let from = match std.bytes.rfind(name, b".") {
+        .Some(at) => at + 1,
+        .None => 0,
+    }
+    e.fail_with("invalid model stream: ", name[from..])
+}
+
+/// One output of a Messages, Chat Completions or Interactions reducer, whose texts lie in `texts`. Returns
+/// whether the stream goes on.
+fn Engine.on_output(mut e: Engine, stream: Stream, output: core.protocol.Output, texts: [u8]) -> bool {
+    if e.comp.running.is_some() {
+        e.on_summary_event(output, texts)
+        return e.streams_after(output)
+    }
+    if (try e.reply.accept(output, texts)) is .Err(bad) {
+        e.fail_reply(bad, "tool input outside a tool call")
+        return false
+    }
+    match output {
+        .Text(_) => if !e.reply.delta().is_empty() { e.emit_delta() },
+        .ToolStart { id, name } => if e.set.tool_input_deltas { e.start_input(id.of(texts), name.of(texts)) },
+        .ToolInput(text) => if e.set.tool_input_deltas { e.emit_input(text.of(texts)) },
+        .Finished { reason, raw, usage } => e.on_finished(stream, reason, raw.of(texts), usage),
+        .Failed { raw, message } => e.stream_failed(raw.of(texts), message.of(texts)),
+        _ => {},
+    }
+    e.streams_after(output)
+}
+
+fn Engine.streams_after(e: Engine, output: core.protocol.Output) -> bool {
+    e.phase == .Streaming && !(output is .Finished { .. }) && !(output is .Failed { .. })
+}
+
+/// An error that the stream reported in place of a reply.
+fn Engine.stream_failed(mut e: Engine, raw: [u8], message: [u8]) {
+    let text: Vec<u8> = raw.to_vec()
+    text.push_bytes(": ")
+    text.push_bytes(message)
+    match e.set.harness {
+        // An `error` chunk of Chat Completions ends the turn, and is not retried.
+        .Generic => e.attempt_failed(.Invalid, "Chat Completions stream error ", text),
+        .Gemini => e.attempt_failed(.InteractionsError { code: raw }, "Interactions stream error ", text),
+        .Claude | .Plain | .Codex | .Grok => e.attempt_failed(.StreamError { kind: raw, message }, "Messages stream error ", text),
+    }
+}
+
+/// The one output of a Responses event.
+fn Engine.on_responses_output(mut e: Engine, stream: Stream, output: core.protocol.responses.Output) {
+    let texts = stream.responses.texts[..]
+    if e.comp.running.is_some() {
+        e.on_codex_summary_event(output, texts)
+        return
+    }
+    if (try e.reply.accept_responses(output, stream.responses)) is .Err(bad) {
+        e.fail_reply(bad, "output outside its item")
+        return
+    }
+    if !e.reply.delta().is_empty() { e.emit_delta() }
+    match output {
+        .ItemStart { kind, call_id, name: tool, .. } => if e.set.tool_input_deltas && kind != .Message { e.start_input(call_id.of(texts), tool.of(texts)) },
+        .Arguments(text) => if e.set.tool_input_deltas { e.emit_input(text.of(texts)) },
+        .Finished { reason, raw, usage } => e.on_finished(stream, reason, raw.of(texts), usage),
+        // Codex CLI reads this code as `ContextWindowExceeded` (codex-rs/codex-api/src/error.rs:95-142).
+        .Failed { code, event } => if code.of(texts) == b"context_length_exceeded" {
+            e.overflow("Responses API returned an error event: ", event.of(texts))
+        } else {
+            e.responses_failed(event.of(texts))
+        },
+        _ => {},
+    }
+}
+
+fn Engine.responses_failed(mut e: Engine, event: [u8]) {
+    e.attempt_failed(.ResponsesEvent { event }, "Responses API returned an error event: ", event)
+}
+
+/// The reply refused an event of its stream.
+fn Engine.fail_reply(mut e: Engine, bad: reply.Error, misplaced: str) {
+    match bad {
+        .TooManyCalls => e.fail("the reply made more than ${e.limits.tool_calls} tool calls"),
+        .TooLarge => e.fail_reply_size(),
+        .InvalidStream => e.fail_with("invalid model stream: ", misplaced),
+    }
+}
+
+fn Engine.fail_reply_size(mut e: Engine) { e.fail("the reply exceeded ${e.limits.reply_bytes} bytes") }
+
+/// The model call replied.
+fn Engine.on_finished(mut e: Engine, stream: Stream, reason: core.protocol.StopReason, raw: [u8], usage: core.protocol.Usage) {
+    if (try e.reply.close()).is_err() {
+        e.fail_reply_size()
+        return
+    }
+    // `Reply.close` wrote `{}` for an input that is no JSON object. A reply cut off in a call may hold one, and
+    // a whole reply may not.
+    if reason == .ToolCalls && e.reply.calls.any(|c| c.malformed) {
+        e.fail(b"invalid model stream: a tool input is not a JSON object")
+        return
+    }
+    // A provider refuses history in which two calls share an id. `limits.tool_calls` bounds both loops.
+    for i in 0..e.reply.calls.len() {
+        for j in 0..i {
+            if e.reply.text(e.reply.calls[i].id) != e.reply.text(e.reply.calls[j].id) { continue }
+            e.fail(b"invalid model stream: two tool calls share an id")
+            return
+        }
+    }
+    // A provider's fields that go back with the reply stay in the reducer until the reply is whole.
+    if e.on(.Generic) && stream.chat.has_echo() {
+        if (try e.reply.set_echo(stream.chat, e.chat_tag())).is_err() {
+            e.fail_reply_size()
+            return
+        }
+    }
+    if e.set.journal {
+        // The reply is the model step's result, which rides with the next record.
+        let frame = new_record()
+        push_reply(mut frame, e.reply, reason, raw, usage)
+        // A model call is its batch's only step.
+        e.store_result(e.log.state.batch, move frame)
+    }
+    e.took_reply(reason, raw, usage)
+}
