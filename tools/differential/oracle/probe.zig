@@ -7,11 +7,12 @@ pub const gpa = @import("wasm_heap").allocator(512 << 10);
 
 const Result = struct { text: []u8 };
 
-/// Exports `handle(arena, kind, input)` once for each name of `Kind`. An answer of null is a null result.
+/// Exports `handle(arena, kind, input) !?[]const u8` once for each name of `Kind`. An answer of null is a null
+/// result.
 pub fn exportAll(
     comptime Kind: type,
     comptime Input: type,
-    comptime handle: fn (std.mem.Allocator, Kind, Input) anyerror!?[]const u8,
+    comptime handle: anytype,
 ) void {
     for (std.enums.values(Kind)) |kind| {
         const one = struct {
