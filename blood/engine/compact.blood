@@ -146,12 +146,14 @@ fn Engine.begin_manual(mut e: Engine) {
 @derive(Copy)
 struct Start { cut: u32, mode: core.compaction.Mode, asking: core.compaction.Asking }
 
+const UNREADABLE_HISTORY: str = "history holds a message the summary cannot read"
+
 /// Starts the summary call of a compaction the core planned.
 fn Engine.start_summary(mut e: Engine, start: Start) {
     assert start.cut >= 1
     assert start.cut.to_u64() <= e.history.len()
     assert e.comp.state.len.to_u64() == e.history.len()
-    e.comp.running = .Some(Summarizing {
+    let asked = Summarizing {
         // C3: the core decides the cut, at the start of the current round.
         cut: start.cut,
         mode: start.mode,
@@ -161,7 +163,13 @@ fn Engine.start_summary(mut e: Engine, start: Start) {
         // C16, C17: the core decides whether the provider writes the summary.
         server: start.asking == .Provider,
         after: e.run.call_index,
-    })
+    }
+    e.comp.running = .Some(asked)
+    // A history that no request can name fails the compaction before it starts.
+    if e.on(.Generic) && (try e.write_ask(asked)).is_err() {
+        e.fail(UNREADABLE_HISTORY)
+        return
+    }
     e.out.event(e.run.id, .CompactionStarted {
         call_index: e.run.call_index,
         context_tokens: e.comp.state.estimate,
@@ -172,6 +180,7 @@ fn Engine.start_summary(mut e: Engine, start: Start) {
         return
     }
     // The summary call is a step of kind `compact`, which acts once its records are stored.
+    e.close_stream()
     e.fresh_attempt()
     e.phase = .Journaling
     e.restore_context()
@@ -182,6 +191,7 @@ fn Engine.start_summary(mut e: Engine, start: Start) {
 
 /// Sends the summary call under a fresh `core.retry` state.
 fn Engine.summary_attempt(mut e: Engine) {
+    e.close_stream()
     e.fresh_attempt()
     e.first_attempt()
 }
@@ -389,7 +399,7 @@ fn Engine.commit_summary(mut e: Engine) {
     let s = e.comp.summary()
     let message: Vec<u8> = []
     if (try e.push_summary_message(mut message, s)).is_err() {
-        e.fail(b"history holds a message the summary cannot read")
+        e.fail(UNREADABLE_HISTORY)
         return
     }
     if e.set.journal {

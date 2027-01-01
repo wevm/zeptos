@@ -137,34 +137,38 @@ fn Engine.on_event(mut e: Engine, mut stream: Stream, data: [u8]) {
     match e.set.harness.protocol() {
         .Responses => {
             if (try stream.responses.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
-            for output in stream.responses.outputs { e.on_responses_output(output, stream.responses) }
+            for output in stream.responses.outputs { e.on_responses_output(stream, output) }
         },
         .Chat => {
             if (try stream.chat.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
             for output in stream.chat.outputs {
-                // A provider's fields that go back with the reply stay in the reducer until the reply is whole.
-                if output is .Finished { .. } && e.comp.running.is_none() && stream.chat.has_echo() {
-                    if (try e.reply.set_echo(stream.chat, e.chat_tag())).is_err() { return e.fail_reply_size() }
-                }
-                if !e.on_output(output, stream.chat.texts) { return }
+                if !e.on_output(stream, output, stream.chat.texts) { return }
             }
         },
         .Interactions => {
             if (try stream.interactions.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
-            for output in stream.interactions.outputs { if !e.on_output(output, stream.interactions.texts) { return } }
+            for output in stream.interactions.outputs { if !e.on_output(stream, output, stream.interactions.texts) { return } }
         },
         .Messages => {
             if (try stream.messages.accept(data)) is .Err(bad) { return e.bad_stream("$bad") }
-            for output in stream.messages.outputs { if !e.on_output(output, stream.messages.texts) { return } }
+            for output in stream.messages.outputs { if !e.on_output(stream, output, stream.messages.texts) { return } }
         },
     }
 }
 
-fn Engine.bad_stream(mut e: Engine, error: str) { e.fail_with("invalid model stream: ", error) }
+/// `error` is how a reducer's error shows, whose last part is the name that Zig's has.
+fn Engine.bad_stream(mut e: Engine, error: str) {
+    let name = std.bytes.of_str(error)
+    let from = match std.bytes.rfind(name, b".") {
+        .Some(at) => at + 1,
+        .None => 0,
+    }
+    e.fail_with("invalid model stream: ", name[from..])
+}
 
 /// One output of a Messages, Chat Completions or Interactions reducer, whose texts lie in `texts`. Returns
 /// whether the stream goes on.
-fn Engine.on_output(mut e: Engine, output: core.protocol.Output, texts: [u8]) -> bool {
+fn Engine.on_output(mut e: Engine, stream: Stream, output: core.protocol.Output, texts: [u8]) -> bool {
     if e.comp.running.is_some() {
         e.on_summary_event(output, texts)
         return e.streams_after(output)
@@ -177,7 +181,7 @@ fn Engine.on_output(mut e: Engine, output: core.protocol.Output, texts: [u8]) ->
         .Text(_) => e.emit_delta(),
         .ToolStart { id, name } => if e.set.tool_input_deltas { e.start_input(id.of(texts), name.of(texts)) },
         .ToolInput(text) => if e.set.tool_input_deltas { e.emit_input(text.of(texts)) },
-        .Finished { reason, raw, usage } => e.on_finished(reason, raw.of(texts), usage),
+        .Finished { reason, raw, usage } => e.on_finished(stream, reason, raw.of(texts), usage),
         .Failed { raw, message } => e.stream_failed(raw.of(texts), message.of(texts)),
         _ => {},
     }
@@ -202,13 +206,13 @@ fn Engine.stream_failed(mut e: Engine, raw: [u8], message: [u8]) {
 }
 
 /// The one output of a Responses event.
-fn Engine.on_responses_output(mut e: Engine, output: core.protocol.responses.Output, reducer: core.protocol.responses.Reducer) {
-    let texts = reducer.texts[..]
+fn Engine.on_responses_output(mut e: Engine, stream: Stream, output: core.protocol.responses.Output) {
+    let texts = stream.responses.texts[..]
     if e.comp.running.is_some() {
         e.on_codex_summary_event(output, texts)
         return
     }
-    if (try e.reply.accept_responses(output, reducer)) is .Err(bad) {
+    if (try e.reply.accept_responses(output, stream.responses)) is .Err(bad) {
         e.fail_reply(bad, "output outside its item")
         return
     }
@@ -216,7 +220,7 @@ fn Engine.on_responses_output(mut e: Engine, output: core.protocol.responses.Out
     match output {
         .ItemStart { kind, call_id, name: tool, .. } => if e.set.tool_input_deltas && kind != .Message { e.start_input(call_id.of(texts), tool.of(texts)) },
         .Arguments(text) => if e.set.tool_input_deltas { e.emit_input(text.of(texts)) },
-        .Finished { reason, raw, usage } => e.on_finished(reason, raw.of(texts), usage),
+        .Finished { reason, raw, usage } => e.on_finished(stream, reason, raw.of(texts), usage),
         // Codex CLI reads this code as `ContextWindowExceeded` (codex-rs/codex-api/src/error.rs:95-142).
         .Failed { code, event } => if code.of(texts) == b"context_length_exceeded" {
             e.overflow("Responses API returned an error event: ", event.of(texts))
@@ -243,7 +247,7 @@ fn Engine.fail_reply(mut e: Engine, bad: reply.Error, misplaced: str) {
 fn Engine.fail_reply_size(mut e: Engine) { e.fail("the reply exceeded ${e.limits.reply_bytes} bytes") }
 
 /// The model call replied.
-fn Engine.on_finished(mut e: Engine, reason: core.protocol.StopReason, raw: [u8], usage: core.protocol.Usage) {
+fn Engine.on_finished(mut e: Engine, stream: Stream, reason: core.protocol.StopReason, raw: [u8], usage: core.protocol.Usage) {
     if (try e.reply.close()).is_err() {
         e.fail_reply_size()
         return
@@ -259,6 +263,13 @@ fn Engine.on_finished(mut e: Engine, reason: core.protocol.StopReason, raw: [u8]
         for j in 0..i {
             if e.reply.text(e.reply.calls[i].id) != e.reply.text(e.reply.calls[j].id) { continue }
             e.fail(b"invalid model stream: two tool calls share an id")
+            return
+        }
+    }
+    // A provider's fields that go back with the reply stay in the reducer until the reply is whole.
+    if e.on(.Generic) && stream.chat.has_echo() {
+        if (try e.reply.set_echo(stream.chat, e.chat_tag())).is_err() {
+            e.fail_reply_size()
             return
         }
     }

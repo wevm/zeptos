@@ -18,7 +18,6 @@ fn Engine.start_call(mut e: Engine) {
 }
 
 fn Engine.fresh_attempt(mut e: Engine) {
-    e.close_stream()
     // The plain harness sends no tools but the agent tools.
     let tools_off = e.on(.Plain) && !e.set.agents
     e.run.attempt = core.retry.State { tools_off, index: e.run.call_index, seed: e.set.retry_seed }
@@ -81,7 +80,7 @@ fn Engine.write_request(mut e: Engine) -> bool {
     let to = e.history.len()
     if e.comp.running is .Some(s) {
         if (try e.write_ask(s)).is_err() {
-            e.fail(b"history holds a message the summary cannot read")
+            e.fail(UNREADABLE_HISTORY)
             return false
         }
         from = s.from.to_u64()

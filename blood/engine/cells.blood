@@ -82,7 +82,7 @@ fn Engine.carry_acts(mut e: Engine, move acts: Vec<cells.Act>) {
         match act {
             .Cell { op, payload } => e.out.send(op, Op { kind: .Cell }, payload),
             .Timer { op, ms } => e.send_wait(op, ms),
-            .Cancel { op } => e.cancel_cell_op(op),
+            .Cancel { op, id } => e.cancel_cell_op(op, id),
             .Tool { op, slot, payload, output } => e.on_nested_call(op, slot, payload, output),
             .Started { slot, call } => if e.reply.calls[call.to_u64()].step is .Some(step) { e.cells.steps[slot.to_u64()] = step },
             .Writes { entries } => e.store_values(entries),
@@ -99,10 +99,10 @@ fn Engine.send_wait(mut e: Engine, op: u64, ms: u64) {
 }
 
 /// The cells stop operation `op`: a cell's, a timer, or a nested call. The host hears of it only if it got the operation.
-fn Engine.cancel_cell_op(mut e: Engine, op: u64) {
+fn Engine.cancel_cell_op(mut e: Engine, op: u64, id: u64) {
     if e.cancel_nest_hook(op) { return }
     if e.journaling() && e.cancel_nest(op) { return }
-    e.out.cancel(op)
+    e.out.send(id, Op { kind: .Cancel, stream: op }, b"")
 }
 
 /// A cell can finish between observers, so its writes go into the journal when they settle, before any result or action that

@@ -301,8 +301,8 @@ fn Engine.push_first_prompt(e: Engine, mut out: Vec<u8>, text: [u8]) {
 fn Engine.push_user(e: Engine, mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
     match e.set.harness {
         .Grok => core.harness.grok.push_user(mut out, text, files),
-        .Generic => core.harness.wire.push_chat_user(mut out, text, files),
-        .Gemini => core.harness.wire.push_input_step(mut out, text, files),
+        .Generic => core.harness.generic.push_prompt(mut out, core.harness.generic.Around {}, text, files),
+        .Gemini => core.harness.gemini.push_prompt(mut out, core.harness.generic.Around {}, text, files),
         .Claude | .Plain | .Codex => core.protocol.messages.push_user(mut out, text, files),
     }
 }

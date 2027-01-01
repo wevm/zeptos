@@ -680,8 +680,8 @@ fn Engine.is_unoffered(e: Engine, index: u64) -> bool {
 /// Answers a call that no host gets: malformed arguments, a tool the session never offered, or a `StructuredOutput` call.
 fn Engine.answer_local(mut e: Engine, index: u64) {
     e.reply.calls[index].local = false
-    e.reply.calls[index].op = 0
     if e.reply.calls[index].malformed {
+        e.reply.calls[index].op = 0
         e.on_tool_answer(index, 1, b"The tool call was not valid JSON.")
     } else if e.is_unoffered(index) {
         let text = e.unoffered_text(index)
