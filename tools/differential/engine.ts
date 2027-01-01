@@ -1,5 +1,6 @@
 /**
- * Compares two engines over random sessions: `node tools/differential/engine.ts ORACLE PORT SESSIONS [SEED]`.
+ * Compares two engines over random sessions: `node tools/differential/engine.ts ORACLE PORT SESSIONS [SEED] [HARNESS,...]`.
+ * Engines that link one protocol family take its harnesses, such as `claude,plain`.
  * Both take the same commands and answers, and each must return the same statuses and leave the same operations and
  * events, byte for byte. A reply is a recorded one of `tests/fixtures` in pieces of any size, whole, cut or damaged.
  * Tools, permits, hooks, cells, timers and stores answer in any order that the engine's contract allows, and a
@@ -204,7 +205,7 @@ function settings(r: Random.Random, harness: Harness) {
 /** One session on both engines. Returns the first difference, or none. */
 function session(seed: number, oracle: Machine, port: Machine): string | undefined {
   const r = Random.create(seed)
-  const harness = r.pick(['claude', 'claude', 'codex', 'codex', 'generic', 'gemini', 'grok', 'plain'])
+  const harness = r.pick(named)
   const pool = harnesses[harness].pool
   const open: Op[] = []
   const streams = new Map<bigint, { at: number; body: Uint8Array }>()
@@ -426,10 +427,11 @@ function around(want = '(nothing)', got = '(nothing)') {
   return [`- ${want.slice(0, 40)} … ${want.slice(from, at + 300)}`, `+ ${got.slice(0, 40)} … ${got.slice(from, at + 300)}`]
 }
 
-const [oracleFile, portFile, count = '100', first = '1'] = process.argv.slice(2)
-if (!oracleFile || !portFile) throw new Error('usage: node tools/differential/engine.ts ORACLE PORT SESSIONS [SEED]')
+const [oracleFile, portFile, count = '100', first = '1', only = 'claude,claude,codex,codex,generic,gemini,grok,plain'] = process.argv.slice(2)
+if (!oracleFile || !portFile) throw new Error('usage: node tools/differential/engine.ts ORACLE PORT SESSIONS [SEED] [HARNESS,...]')
 let machines = [load(oracleFile), load(portFile)] as const
 let failed = 0
+const named = only.split(',') as Harness[]
 for (let seed = Number(first); seed < Number(first) + Number(count); seed++) {
   const difference = session(seed, ...machines)
   if (!difference) continue

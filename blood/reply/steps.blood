@@ -8,6 +8,7 @@ namespace reply
 
 /// Takes one output of an Interactions reply, whose texts are ranges of `texts`.
 fn Reply.accept_step(mut r: Reply, output: core.protocol.Output, texts: [u8]) fails { Error } {
+    assert core.families.GEMINI
     match output {
         .Thinking(t) => {
             if r.block == .None {
@@ -106,6 +107,7 @@ fn Reply.close_step(mut r: Reply) fails { Error } {
 
 /// Appends the reply's steps for history.
 pub fn Reply.push_steps(r: Reply, mut out: Vec<u8>) {
+    assert core.families.GEMINI
     assert !r.is_empty()
     out.push(core.protocol.chat.ECHO_MARK)
     out.push_bytes(r.content)
@@ -113,6 +115,7 @@ pub fn Reply.push_steps(r: Reply, mut out: Vec<u8>) {
 
 /// Appends the `function_result` step of each call, joined with commas.
 pub fn Reply.push_step_results(r: Reply, mut out: Vec<u8>) {
+    assert core.families.GEMINI
     assert !r.calls.is_empty()
     for i in 0..r.calls.len() {
         let call = r.calls[i]

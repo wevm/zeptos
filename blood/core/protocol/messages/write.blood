@@ -23,6 +23,7 @@ fn push_request_head(mut out: Vec<u8>, model: [u8], max_tokens: u32, system: [u8
 /// Appends the request of a session without a harness, up to but without its closing `}`: the segments of
 /// `history` and then `last`, the message that only this request has, unless that is empty.
 pub fn push_request(mut out: Vec<u8>, model: [u8], max_tokens: u32, system: [u8], history: [Vec<u8>], last: [u8]) {
+    assert core.families.ANTHROPIC
     push_request_head(mut out, model, max_tokens, system)
     for i in 0..history.len() {
         if i > 0 { out.push(',') }
@@ -37,6 +38,7 @@ pub fn push_request(mut out: Vec<u8>, model: [u8], max_tokens: u32, system: [u8]
 
 /// Appends a prompt as a user message: its files, and then its text.
 pub fn push_user(mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
+    assert core.families.CELLS
     push_message_head(mut out, .User)
     core.attachments.push_messages(mut out, files)
     push_message_tail(mut out, text)

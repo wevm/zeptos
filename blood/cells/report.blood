@@ -4,6 +4,7 @@ namespace cells
 
 /// Takes the answer of operation `id`. False when no live cell sent it.
 pub fn Cells.answer(mut c: Cells, mut acts: Vec<Act>, mut next: u64, id: u64, status: u32, bytes: [u8]) -> bool {
+    assert core.families.CELLS
     for at in 0..c.cells.len() {
         let slot = c.state.slots[at]
         if slot.id == 0 { continue }

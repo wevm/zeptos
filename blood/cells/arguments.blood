@@ -129,6 +129,7 @@ fn parse_exec(input: [u8]) -> Source fails { Refused } {
 
 /// The arguments of a `wait` call.
 pub fn parse_wait(input: [u8]) -> Wait fails { Refused } {
+    assert core.families.CELLS
     if starts_other(input) { fail refused(["failed to parse wait arguments: invalid type: expected struct WaitArguments"]) }
     let .Ok(d) = try core.json.parse(input) else { fail refused(["failed to parse wait arguments: ", fault(input)]) }
     let id: Option<u32> = .None
@@ -171,7 +172,10 @@ pub fn parse_wait(input: [u8]) -> Wait fails { Refused } {
 }
 
 /// The host's clock in the answer of a `wait`, or 0.
-pub fn clock(text: [u8]) -> u64 { (try core.text.parse_uint(text, std.u64.MAX)).ok() ?? 0 }
+pub fn clock(text: [u8]) -> u64 {
+    assert core.families.CELLS
+    (try core.text.parse_uint(text, std.u64.MAX)).ok() ?? 0
+}
 
 /// The value at `at` as a non-negative safe integer: a number whose fraction is zero, or a string of
 /// digits.

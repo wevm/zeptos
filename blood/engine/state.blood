@@ -185,7 +185,7 @@ pub fn Harness.name(h: Harness) -> str {
 fn Harness.responses(h: Harness) -> bool { h == .Codex || h == .Grok }
 
 /// Whether the harness takes hooks, cells and MCP tools in Claude Code's or Codex CLI's shape.
-fn Harness.runs_cells(h: Harness) -> bool { h == .Claude || h == .Codex }
+fn Harness.runs_cells(h: Harness) -> bool { core.families.CELLS && (h == .Claude || h == .Codex) }
 
 /// What `settings` set. A text is empty until a host names it.
 struct Settings {

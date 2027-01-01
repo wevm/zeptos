@@ -1,32 +1,28 @@
-// The protocol families this build links. `tools/wasm/build.sh` changes these constants for a module that
-// serves one family, so what the others need folds away.
+// Which harnesses this build links, as `core.families` names them.
 namespace engine
-
-const ANTHROPIC: bool = true
-const OPENAI: bool = true
-const CHAT: bool = true
-const GEMINI: bool = true
 
 /// Whether this build links `h`.
 @inline
 fn Harness.linked(h: Harness) -> bool {
     match h {
-        .Claude | .Plain => ANTHROPIC,
-        .Codex => OPENAI,
-        // It speaks Responses, and its tools are the workspace's Bash, Read and Edit, which only a build
-        // of the anthropic family links.
-        .Grok => OPENAI && ANTHROPIC,
-        .Generic => CHAT,
-        .Gemini => GEMINI,
+        .Claude | .Plain => core.families.ANTHROPIC,
+        .Codex => core.families.OPENAI,
+        .Grok => core.families.GROK,
+        .Generic => core.families.CHAT,
+        .Gemini => core.families.GEMINI,
     }
 }
 
 /// The harness of a session whose host names none.
-const FIRST_HARNESS: Harness = if ANTHROPIC { .Claude } else if OPENAI { .Codex } else if CHAT { .Generic } else { .Gemini }
-
-/// Whether this build links a harness that runs Code Mode cells and calls MCP tools: Claude Code's or
-/// Codex CLI's.
-const SERVES_CELLS: bool = ANTHROPIC || OPENAI
+const FIRST_HARNESS: Harness = if core.families.ANTHROPIC {
+    .Claude
+} else if core.families.OPENAI {
+    .Codex
+} else if core.families.CHAT {
+    .Generic
+} else {
+    .Gemini
+}
 
 /// The session's harness. The assertion tells the compiler of a build with one family which arms of a match
 /// never run. The full build links every harness, so it checks nothing there.

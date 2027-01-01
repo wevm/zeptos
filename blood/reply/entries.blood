@@ -115,6 +115,7 @@ fn Entries.read(mut e: Entries, protocol: core.protocol.Protocol, src: [u8]) fai
 }
 
 fn read_message(mut e: Entries, mut body: Vec<u8>, message: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    assert core.families.ANTHROPIC
     let role = message.text(.Role, texts)
     if role.eq("system") { return }
     let label: str = if role.eq("user") { "User" } else { "Assistant" }
@@ -148,6 +149,7 @@ fn read_message(mut e: Entries, mut body: Vec<u8>, message: Node, texts: [u8], s
 }
 
 fn read_item(mut e: Entries, mut body: Vec<u8>, item: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    assert core.families.OPENAI
     let kind = item.text(.Type, texts)
     if item.texts[0].is_none() || kind.eq("message") {
         let role = item.text(.Role, texts)
@@ -175,6 +177,7 @@ const OWN_HEADS: [str; 5] = [
 ]
 
 fn read_step(mut e: Entries, mut body: Vec<u8>, step: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    assert core.families.GEMINI
     let kind = step.text(.Type, texts)
     if kind.eq("user_input") {
         push_content(mut body, src, step.value(.Content))?
@@ -192,6 +195,7 @@ fn read_step(mut e: Entries, mut body: Vec<u8>, step: Node, texts: [u8], src: [u
 }
 
 fn read_chat(mut e: Entries, mut body: Vec<u8>, message: Node, texts: [u8], src: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    assert core.families.CHAT
     let role = message.text(.Role, texts)
     if role.eq("system") { return }
     push_content(mut body, src, message.value(.Content))?

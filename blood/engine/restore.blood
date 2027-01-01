@@ -208,7 +208,7 @@ fn harness_of(code: u8) -> Option<Harness> {
 
 /// Takes the values that cells stored: blobs of a hand, a key and a JSON value.
 fn Engine.restore_values(mut e: Engine, bytes: [u8]) fails { Error } {
-    if !SERVES_CELLS { fail Error.Unsupported }
+    if !core.families.CELLS { fail Error.Unsupported }
     if bytes.is_empty() { fail Error.Corrupt }
     let r = Reader {}
     while !r.at_end(bytes) {
@@ -256,7 +256,7 @@ fn Engine.restore_turns(mut e: Engine, move rows: Vec<Row>) fails { Error } {
     e.comp.state.len = e.history.len().to_u32()
     e.comp.state.anchor = e.comp.state.len
     // An id never names two cells that the model reads of, so ids go on from history's highest.
-    if SERVES_CELLS && e.set.code_mode {
+    if core.families.CELLS && e.set.code_mode {
         for segment in e.history { e.cells.number_after(top_cell(segment)) }
     }
     e.trace_resume()
@@ -322,7 +322,7 @@ fn Engine.check_payload(mut e: Engine, record: core.journal.Record, bytes: [u8])
     }
     if record.tag == .Intent && record.kind == .Nested {
         // A nested call's intent holds its cell's id, its tool operation, and what its cell resumes from.
-        if !SERVES_CELLS || (nest_cell(bytes) ?? 0) == 0 { fail Error.Corrupt }
+        if !core.families.CELLS || (nest_cell(bytes) ?? 0) == 0 { fail Error.Corrupt }
         let r = Reader {}
         let _ = r.blob(bytes)?
         let _ = r.blob(bytes)?

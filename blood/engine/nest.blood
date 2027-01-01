@@ -163,6 +163,7 @@ fn Engine.take_resume(mut e: Engine, slot: u8, output: Option<[u8]>) -> Option<R
 /// Begins the held nested calls that may begin now, oldest first. Each stores its intent: the cell's id in decimal, the call's operation, and
 /// what its cell resumes from.
 fn Engine.begin_nests(mut e: Engine) {
+    assert core.families.CELLS
     while !e.cells.held.is_empty() {
         let .Some(slot) = e.log.state.may_nest(e.cells.held[0].step) else { return }
         let .Ok(held) = try e.cells.held.remove(0) else { return }

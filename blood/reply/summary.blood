@@ -46,11 +46,17 @@ struct Turns {
 /// Appends the user message that asks for notes on the turns of `history`, which are its segments before the
 /// cut. A history fails that holds no user message, too many turns or calls, or a segment that is no list
 /// of Chat messages.
-pub fn push_summary_request(mut out: Vec<u8>, history: [Vec<u8>]) fails { Corrupt } { turns_of(history)?.push_request(mut out) }
+pub fn push_summary_request(mut out: Vec<u8>, history: [Vec<u8>]) fails { Corrupt } {
+    assert core.families.CHAT
+    turns_of(history)?.push_request(mut out)
+}
 
 /// Appends the message that takes the place of the segments `before`: the messages of each turn word for
 /// word, and the model's `notes` after them.
-pub fn push_summary_message(mut out: Vec<u8>, before: [Vec<u8>], notes: [u8]) fails { Corrupt } { turns_of(before)?.push_message(mut out, notes) }
+pub fn push_summary_message(mut out: Vec<u8>, before: [Vec<u8>], notes: [u8]) fails { Corrupt } {
+    assert core.families.CHAT
+    turns_of(before)?.push_message(mut out, notes)
+}
 
 fn turns_of(history: [Vec<u8>]) -> Turns fails { Corrupt } {
     let t = Turns {}

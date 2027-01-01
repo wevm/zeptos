@@ -43,6 +43,7 @@ pub fn effect(name: [u8]) -> Option<core.harness.Effect> {
 
 /// Appends the request line and the headers, up to the blank line.
 pub fn push_head(mut out: Vec<u8>) {
+    assert core.families.CHAT
     out.push_bytes("POST /chat/completions\ncontent-type: application/json\naccept: text/event-stream\n\n")
 }
 
@@ -53,6 +54,7 @@ const FIXED_BYTES: u64 = 48 * 1024
 /// segment, such as the request for a summary, or empty. The history is copied once, into room that is
 /// reserved for the whole body.
 pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    assert core.families.CHAT
     let texts = o.system.len() + o.instructions.len() + o.skills.len()
     out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + o.host_tools.len() + FIXED_BYTES)
     core.protocol.chat.push_head(mut out, o.model)
@@ -120,6 +122,7 @@ pub struct Around {
 
 /// Appends the messages of one user prompt, comma-joined, as one segment of the history.
 pub fn push_prompt(mut out: Vec<u8>, around: Around, text: [u8], files: [core.attachments.Attachment]) {
+    assert core.families.CHAT
     if around.interrupted {
         core.protocol.chat.push_text_message(mut out, .User, core.harness.hooks.INTERRUPTED)
         out.push(',')

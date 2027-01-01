@@ -311,7 +311,7 @@ fn Engine.end_run(mut e: Engine, move end: End) {
     // that hand and refuse later turns on this engine.
     if e.phase == .Selecting && !e.log.records.is_empty() { e.broken = .Some(b"the interrupted turn needs its original hand") }
     e.leave_log()
-    if SERVES_CELLS { e.end_cells() }
+    if core.families.CELLS { e.end_cells() }
     let failure: Option<Vec<u8>> = match end {
         .Failed { message, .. } => .Some(message.clone()),
         .Cancelled => .Some(b"cancelled"),

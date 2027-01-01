@@ -156,7 +156,7 @@ fn HostTools.set_tools(mut h: HostTools, offers: Vec<Offer>) fails { Error } {
         let mcp = !o.server.is_empty()
         if mcp {
             // An MCP tool is named as Claude Code names it, after a server that `servers` declares.
-            if !SERVES_CELLS || !h.servers.any(|m| m.name == o.server) { fail Error.InvalidCommand }
+            if !core.families.CELLS || !h.servers.any(|m| m.name == o.server) { fail Error.InvalidCommand }
             let .Some(own) = mcp_tool_name(o.name, o.server) else { fail Error.InvalidCommand }
             if own.is_empty() { fail Error.InvalidCommand }
         }
@@ -191,7 +191,7 @@ fn HostTools.set_tools(mut h: HostTools, offers: Vec<Offer>) fails { Error } {
             // `FunctionT` of `@google/genai` 3.12.0.
             push_tool(mut next.interactions, FUNCTION, o.name, o.description, ",\"parameters\":", o.schema)
         }
-        if SERVES_CELLS {
+        if core.families.CELLS {
             let entry: Vec<u8> = b"\n\n"
             if (try core.declaration.push_entry(mut entry, o.name, o.description, o.schema, !mcp)).is_err() { fail Error.InvalidCommand }
             if mcp { core.json.push_escaped(mut mcp_nested, entry) } else { core.json.push_escaped(mut next.nested, entry) }
@@ -427,7 +427,7 @@ fn Engine.join_nested(mut e: Engine) {
 /// another host tool has is refused. Codex CLI keeps the first tool of a name and drops the rest with a
 /// warning. Zeptos refuses, since the host owns its tool names.
 fn Engine.check_nested(e: Engine) fails { Error } {
-    if !SERVES_CELLS { return }
+    if !core.families.CELLS { return }
     for i in 0..e.host.tools.len() {
         let global: Vec<u8> = []
         core.declaration.push_global_name(mut global, e.host.tools[i].name)

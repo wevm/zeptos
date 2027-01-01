@@ -51,13 +51,20 @@ const APPROVAL_ASK: str = r"\n# Approval\n\n- The user approves each command bef
 fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }
 
 /// Whether `model` is one of Google's, which the native API serves.
-pub fn known_model(model: [u8]) -> bool { model.starts_with(b"gemini-") }
+pub fn known_model(model: [u8]) -> bool {
+    assert core.families.GEMINI
+    model.starts_with(b"gemini-")
+}
 
 /// The effect of the harness's tool `name`, or none for another name.
-pub fn effect(name: [u8]) -> Option<core.harness.Effect> { core.harness.generic.effect(name) }
+pub fn effect(name: [u8]) -> Option<core.harness.Effect> {
+    assert core.families.GEMINI
+    core.harness.generic.effect(name)
+}
 
 /// Appends the request line and the headers, up to the blank line. The host's base URL names the version.
 pub fn push_head(mut out: Vec<u8>) {
+    assert core.families.GEMINI
     out.push_bytes("POST /interactions\ncontent-type: application/json\naccept: text/event-stream\n\n")
 }
 
@@ -68,6 +75,7 @@ const FIXED_BYTES: u64 = 32 * 1024
 /// such as the request for a summary, or empty. The history is copied once, into room that is reserved for
 /// the whole body.
 pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    assert core.families.GEMINI
     let texts = o.system.len() + o.instructions.len() + o.skills.len()
     out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + o.host_tools.len() + FIXED_BYTES)
     out.push_bytes("{\"model\":")
@@ -143,6 +151,7 @@ fn push_config(mut out: Vec<u8>, o: Options) {
 
 /// Appends the steps of one user prompt, comma-joined, as one segment of the history.
 pub fn push_prompt(mut out: Vec<u8>, around: core.harness.generic.Around, text: [u8], files: [core.attachments.Attachment]) {
+    assert core.families.GEMINI
     if around.interrupted {
         core.protocol.interactions.push_user_input(mut out, core.harness.hooks.INTERRUPTED)
         out.push(',')
@@ -162,6 +171,7 @@ pub fn push_prompt(mut out: Vec<u8>, around: core.harness.generic.Around, text: 
 
 /// Appends the last step of a summary call.
 pub fn push_summary_request(mut out: Vec<u8>) {
+    assert core.families.GEMINI
     out.push_bytes(TEXT_OPEN)
     push(mut out, COMPACT)
     out.push_bytes(TEXT_CLOSE)
@@ -169,6 +179,7 @@ pub fn push_summary_request(mut out: Vec<u8>) {
 
 /// Appends a notice of the host as user input, with Claude Code's preamble in its `<system-reminder>`.
 pub fn push_notice(mut out: Vec<u8>, notice: [u8]) {
+    assert core.families.GEMINI
     out.push_bytes(TEXT_OPEN)
     out.push_bytes(r"<system-reminder>\n")
     out.push_bytes(core.harness.claude.NOTICE_PREAMBLE)
@@ -180,6 +191,7 @@ pub fn push_notice(mut out: Vec<u8>, notice: [u8]) {
 /// Whether `step` is a prompt that a summary keeps: user input that is neither a notice nor an earlier
 /// summary.
 pub fn is_kept(step: [u8]) -> bool {
+    assert core.families.GEMINI
     if !step.starts_with(core.protocol.interactions.USER_HEAD) { return false }
     if !step.starts_with(TEXT_OPEN) { return true }
     let text = step[TEXT_OPEN.len()..]
@@ -189,6 +201,7 @@ pub fn is_kept(step: [u8]) -> bool {
 /// Appends the steps that replace `before`, the history that a summary covers: the newest prompts within
 /// the budget of the codex harness's own summary, then the summary `text`.
 pub fn push_summary(mut out: Vec<u8>, before: [Vec<u8>], text: [u8]) {
+    assert core.families.GEMINI
     for step in core.harness.kept_items(before, 20_000, { item => is_kept(item) }) {
         out.push_bytes(step)
         out.push(',')

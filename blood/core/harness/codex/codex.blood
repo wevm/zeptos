@@ -93,6 +93,7 @@ pub enum Catalog {
 
 /// The effect of the tool `name` in `catalog`, or none for another name.
 pub fn effect(name: [u8], catalog: Catalog) -> Option<core.harness.Effect> {
+    assert core.families.OPENAI
     let offered = if catalog == .CodeMode {
         name == b"exec" || name == b"wait"
     } else {
@@ -111,6 +112,7 @@ pub struct Hand {
 
 /// Appends the note about the hands that a cell can run on, as plain text.
 pub fn push_hands(mut out: Vec<u8>, hands: [Hand]) {
+    assert core.families.OPENAI
     assert !hands.is_empty()
     out.push_bytes("Hands ready for this session: ")
     for i in 0..hands.len() {

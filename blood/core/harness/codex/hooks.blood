@@ -9,6 +9,7 @@ pub const STOP_MARKER: str = r#"<hook_prompt hook_run_id=\"stop\">"#
 
 /// Appends the reason of a Stop hook's block, escaped. Codex's XML writer leaves quotes as they are.
 pub fn push_stop(mut out: Vec<u8>, reason: [u8]) {
+    assert core.families.OPENAI
     out.push_bytes(STOP_MARKER)
     let from: u64 = 0
     for i in 0..reason.len() {
@@ -29,6 +30,7 @@ pub fn push_stop(mut out: Vec<u8>, reason: [u8]) {
 /// Appends the result of a call to `tool` that a PreToolUse hook denied, as text, without the reason's
 /// last full stops (`core/src/hook_runtime.rs`).
 pub fn push_denied(mut out: Vec<u8>, tool: [u8], reason: [u8]) {
+    assert core.families.OPENAI
     let to = reason.len()
     while to > 0 && reason[to - 1] == '.' { to -= 1 }
     if tool == b"exec_command" || tool == b"apply_patch" {
@@ -45,6 +47,7 @@ pub fn push_denied(mut out: Vec<u8>, tool: [u8], reason: [u8]) {
 /// Appends each hook text of `list` as a message, comma-joined: a user message for a stop's reason and a
 /// developer message for a context. The first is item `first` of the history segment `segment`.
 pub fn push_hook_messages(mut out: Vec<u8>, session_id: [u8], segment: u64, first: u64, stop: bool, list: [u8]) {
+    assert core.families.OPENAI
     let ids = Ids { segment, next: first }
     for part in core.harness.hooks.parts_of(list) {
         if ids.next > first { out.push(',') }
@@ -55,6 +58,7 @@ pub fn push_hook_messages(mut out: Vec<u8>, session_id: [u8], segment: u64, firs
 /// Appends the id of a call's output, a string: `prefix` is `fco_` for a function and `ctco_` for a custom
 /// tool.
 pub fn push_output_id(mut out: Vec<u8>, prefix: [u8], session_id: [u8], segment: u64, n: u64) {
+    assert core.families.OPENAI
     out.push('"')
     out.push_bytes(prefix)
     core.json.push_escaped(mut out, session_id)

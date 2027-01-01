@@ -5,6 +5,7 @@ namespace core.harness.codex
 /// (`build_responses_headers` and `with_default_stream_exclusions` in codex-rs/core/src/client.rs). Codex
 /// names its remote compaction on every request, and zeptos on those that use it.
 pub fn push_head(mut out: Vec<u8>, o: Options) {
+    assert core.families.OPENAI
     out.push_bytes("POST /responses\ncontent-type: application/json\naccept: text/event-stream\nx-codex-exclude: tools,usage.attribution\nx-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content\n")
     if is_lite(o) { out.push_bytes("x-openai-internal-codex-responses-lite: true\n") }
     let names: [str; 3] = ["session-id: ", "thread-id: ", "x-client-request-id: "]
@@ -29,6 +30,7 @@ const FIXED_BYTES: u64 = 64 * 1024
 /// such as the request for a summary, or empty. The history is copied once, into room that is reserved for
 /// the whole body.
 pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    assert core.families.OPENAI
     let texts = o.system.len() + o.system.len() / 8 + o.host_tools.len() + o.host_nested.len() + o.output_schema.len()
     out.reserve_u8(core.harness.history_len(history) + last.len() + texts + FIXED_BYTES)
     let model = known(o.model)
@@ -126,6 +128,7 @@ fn compaction_of(summary: Option<Summary>) -> Option<core.protocol.responses.Com
 /// Appends the last item of a summary call: the trigger of the API's summary, or Codex's prompt as a user
 /// message without an id.
 pub fn push_summary_request(mut out: Vec<u8>, remote: bool) {
+    assert core.families.OPENAI
     if remote {
         out.push_bytes("{\"type\":\"compaction_trigger\"}")
         return
@@ -138,6 +141,7 @@ pub fn push_summary_request(mut out: Vec<u8>, remote: bool) {
 /// Whether `item` is a prompt that a summary keeps: a user message of the harness that is neither the
 /// environment, the rules, a stop's reason, nor an earlier summary.
 pub fn is_kept(item: [u8]) -> bool {
+    assert core.families.OPENAI
     let head: str = "{\"type\":\"message\",\"id\":\"msg_"
     let user: str = "\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\""
     if !item.starts_with(head) { return false }
@@ -153,6 +157,7 @@ pub fn is_kept(item: [u8]) -> bool {
 /// them, then the summary. `text` is the model's summary, or for a remote one the encrypted content of the
 /// API's `compaction` item, whose id is `item_id`.
 pub fn push_summary(mut out: Vec<u8>, o: Options, segment: u64, before: [Vec<u8>], remote: bool, text: [u8], item_id: [u8]) {
+    assert core.families.OPENAI
     let kept = core.harness.kept_items(before, if remote { 64_000 } else { 20_000 }) { item => is_kept(item) }
     let ids = Ids { segment }
     for i in 0..kept.len() {

@@ -41,6 +41,7 @@ pub struct Compaction {
 /// Appends the request up to its first input item. The caller appends the items, joined with commas, then
 /// `],"tools":[` and its tools unless the shape is lite, and `push_tail`.
 pub fn push_head(mut out: Vec<u8>, model: [u8]) {
+    assert core.families.OPENAI
     out.push_bytes("{\"model\":")
     core.json.push_string(mut out, model)
     out.push_bytes(",\"input\":[")
@@ -49,6 +50,7 @@ pub fn push_head(mut out: Vec<u8>, model: [u8]) {
 /// Closes the last list, and appends the rest of the request. `store` is false, so each request carries
 /// the whole conversation and asks for encrypted reasoning to send back.
 pub fn push_tail(mut out: Vec<u8>, tail: Tail) {
+    assert core.families.OPENAI
     out.push_bytes("],\"tool_choice\":\"auto\",\"parallel_tool_calls\":")
     out.push_bytes(if tail.parallel_tool_calls { "true" } else { "false" })
     if !tail.effort.is_empty() {
