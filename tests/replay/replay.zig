@@ -8114,6 +8114,10 @@ const Refusal = struct {
 const hand_without_runtime = "printf '%s\\n' '{\"type\":\"catalog\",\"definitions\":[]," ++
     "\"name\":\"h\",\"resumable\":true}'; cat >/dev/null";
 
+/// A hand that attaches and answers nothing more.
+const hand_idle = "printf '%s\\n' '{\"type\":\"catalog\",\"definitions\":[]," ++
+    "\"name\":\"h\",\"resumable\":true,\"runtime_id\":\"r\"}'; cat >/dev/null";
+
 /// The texts are the ones `src/cli/main.zig` prints.
 const refusals = [_]Refusal{
     .{
@@ -8128,6 +8132,11 @@ const refusals = [_]Refusal{
     .{
         .argv = &.{ "exec", "--hand", hand_without_runtime, "hi" },
         .stderr = "zeptos: cannot attach the hand " ++ hand_without_runtime ++ ": BadFrame\n",
+    },
+    // A hand without `--model` attaches for the default model, and the next refusal prints.
+    .{
+        .argv = &.{ "exec", "--hand", hand_idle, "--mcp-config", "/nonexistent/mcp.json", "hi" },
+        .stderr = "zeptos: cannot read /nonexistent/mcp.json: FileNotFound\n",
     },
     .{
         .argv = &.{
