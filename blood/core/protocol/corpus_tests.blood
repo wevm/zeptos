@@ -1,0 +1,137 @@
+// The fuzz corpora of src/core/protocol at 1ae7751b, and the two laws of its fuzz tests that need an oracle inside the reducer: the
+// fast read of a text delta reads what the general one reads, and reasoning details go back whole.
+namespace core.protocol
+
+/// Text deltas at the edges of the fast read: a leading zero, a raw control byte, a bare quote, an escape, an index past 32 bits, and
+/// text that both reads take.
+const DELTAS: [str; 7] = [
+    "{\"type\":\"content_block_delta\",\"index\":01,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\x01b\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"b\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\\nb\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"café\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":4294967296,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"\"}}",
+]
+
+/// A surrogate and a lone lead byte, which are no UTF-8.
+const BROKEN: [[u8; 3]; 2] = [[0xED, 0xA0, 0x80], [0xC3, 'a', 'b']]
+
+/// What a Messages reducer that started a reply makes of `data`, or its error.
+fn messages_of(data: [u8]) -> Vec<u8> {
+    let r = core.protocol.messages.Reducer {}
+    let _ = try r.accept(b"{\"type\":\"message_start\",\"message\":{}}")
+    let out: Vec<u8> = []
+    r.accept(data) catch { e => { return std.bytes.of_str("${e}") } }
+    for output in r.outputs {
+        if output is .Text(t) {
+            out.push_bytes(b"text ")
+            out.push_bytes(t.of(r.texts))
+        } else { out.push_bytes(b"other") }
+    }
+    out
+}
+
+test "fuzz: a text delta reads the same after a space, which the fast read does not take" (seed: u64) {
+    verify.property(seed: seed, trials: 4000) { mut t =>
+        let data = std.bytes.of_str(DELTAS[t.pick(DELTAS.len())])
+        match t.pick(4) {
+            0 => {},
+            1 => {
+                // Broken UTF-8 in place of the text.
+                let at = data.len() - 4
+                data.truncate(at)
+                data.push_bytes(BROKEN[t.pick(2)])
+                data.push_bytes(b"\"}}")
+            },
+            _ => { data[t.pick(data.len())] = if t.pick(2) == 0 { t.draw<u8>() } else { b"{}[]\",:\\"[t.pick(8)] } },
+        }
+        let spaced = b" ".to_vec()
+        spaced.push_bytes(data)
+        messages_of(data) == messages_of(spaced)
+    }
+}
+
+const DETAIL_TEXTS: [str; 4] = ["text", "summary", "data", "signature"]
+
+/// One of `values`, where an empty one leaves the member out.
+fn push_detail(mut t: std.Tape, mut out: Vec<u8>, name: str, values: [str]) -> Vec<u8> {
+    let value = std.bytes.of_str(values[t.pick(values.len())])
+    if !value.is_empty() { core.json.push_text(mut out, std.bytes.of_str(name), value) }
+    value
+}
+
+test "fuzz: any fragments of reasoning details go back whole, each member once" (seed: u64) {
+    verify.property(seed: seed, trials: 3000) { mut t =>
+        let r = core.protocol.chat.Reducer.new(1, 16_384)
+        let sent: [Vec<u8>; 4] = [[], [], [], []]
+        for _ in 0..1 + t.pick(12) {
+            let data = b"{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"t\"".to_vec()
+            let index = t.pick(3)
+            if index > 0 { core.json.push_count(mut data, b"index", index - 1) }
+            let _ = push_detail(mut t, mut data, "id", ["", "a", "\x01b"])
+            let _ = push_detail(mut t, mut data, "format", ["", "f"])
+            sent[0].push_bytes(push_detail(mut t, mut data, "text", ["", "x", "\x01y"]))
+            sent[1].push_bytes(push_detail(mut t, mut data, "summary", ["", "x", "\x01y"]))
+            sent[2].push_bytes(push_detail(mut t, mut data, "data", ["", "d"]))
+            sent[3].push_bytes(push_detail(mut t, mut data, "signature", ["", "s"]))
+            data.push_bytes(b"}]}}]}")
+            if (try r.accept(data)).is_err() { return false }
+        }
+        if (try r.accept(b"{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}")).is_err() { return false }
+        if (try r.accept(b"[DONE]")).is_err() { return false }
+        let out: Vec<u8> = []
+        r.push_echo(mut out, core.protocol.chat.tag_of(b"p", b"m"))
+        let .Some(echo) = core.protocol.chat.read_echo(out) else { return false }
+        let message = b"{\"role\":0".to_vec()
+        message.push_bytes(echo.message)
+        message.push('}')
+        let .Ok(d) = try core.json.parse(message) else { return false }
+        if d.names_twice(core.json.ROOT) { return false }
+        let .Some(list) = d.get(core.json.ROOT, b"reasoning_details") else { return false }
+        let back: [Vec<u8>; 4] = [[], [], [], []]
+        let next = d.first(list)
+        while next is .Some(at) {
+            if d.names_twice(at) { return false }
+            for i in 0..4 { if d.get_text(at, std.bytes.of_str(DETAIL_TEXTS[i])) is .Some(text) { back[i].push_bytes(text) } }
+            next = d.next(list, at)
+        }
+        back == sent
+    }
+}
+
+/// Reduces `events`, and returns how many of them were taken.
+fn taken(protocol: Protocol, events: [str]) -> u64 {
+    let m = core.protocol.messages.Reducer {}
+    let r = core.protocol.responses.Reducer {}
+    let c = core.protocol.chat.Reducer.new(4, 4096)
+    let i = core.protocol.interactions.Reducer {}
+    let count: u64 = 0
+    for event in events {
+        let data = std.bytes.of_str(event)
+        let ok = match protocol {
+            .Messages => (try m.accept(data)).is_ok(),
+            .Responses => (try r.accept(data)).is_ok(),
+            .Chat => (try c.accept(data)).is_ok(),
+            .Interactions => (try i.accept(data)).is_ok(),
+        }
+        if ok { count += 1 }
+    }
+    count
+}
+
+test "each stream of the corpora ends at its last event but one" {
+    assert taken(.Messages, ["{\"type\":\"message_start\",\"message\":{}}", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", "{\"type\":\"message_stop\"}", "{\"type\":\"ping\"}"]) == 3
+    assert taken(.Messages, ["{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"x\"}}", "{\"type\":\"ping\"}"]) == 1
+    assert taken(.Interactions, [
+        "{\"index\":0,\"step\":{\"type\":\"thought\"},\"event_type\":\"step.start\"}",
+        "{\"index\":0,\"delta\":{\"signature\":\"c2ln\",\"type\":\"thought_signature\"},\"event_type\":\"step.delta\"}",
+        "{\"index\":0,\"event_type\":\"step.stop\"}",
+        "{\"index\":1,\"step\":{\"id\":\"c1\",\"type\":\"function_call\",\"name\":\"f\",\"arguments\":{}},\"event_type\":\"step.start\"}",
+        "{\"index\":1,\"delta\":{\"arguments\":\"{\\\"a\\\":1}\",\"type\":\"arguments_delta\"},\"event_type\":\"step.delta\"}",
+        "{\"index\":1,\"event_type\":\"step.stop\"}",
+        "{\"interaction\":{\"status\":\"requires_action\",\"usage\":{\"total_input_tokens\":3}},\"event_type\":\"interaction.completed\"}",
+        "[DONE]",
+    ]) == 7
+    assert taken(.Interactions, ["{\"error\":{\"code\":\"api_error\"},\"event_type\":\"error\"}", "{}"]) == 1
+}

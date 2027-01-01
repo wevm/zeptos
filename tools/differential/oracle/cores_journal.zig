@@ -2,7 +2,7 @@
 //! end of the log, may damage one record, and folds the rest into a new process.
 const std = @import("std");
 const journal = @import("core").journal;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_journal(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

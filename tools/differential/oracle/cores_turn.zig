@@ -1,7 +1,7 @@
 //! The turn loop of `src/core/turn.zig` under a script of events.
 const std = @import("std");
 const turn = @import("core").turn;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_turn(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

@@ -1,7 +1,7 @@
 //! The digests of `src/core/digest.zig`.
 const std = @import("std");
 const digest = @import("core").digest;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_digest(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

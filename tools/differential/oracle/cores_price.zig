@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const price = core.price;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_price(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

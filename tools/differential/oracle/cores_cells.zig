@@ -1,7 +1,7 @@
 //! The Code Mode cells of a turn in `src/core/cells.zig` under a script of events.
 const std = @import("std");
 const cells = @import("core").cells;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_cells(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

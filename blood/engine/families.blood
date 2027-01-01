@@ -1,4 +1,4 @@
-// The protocol families this build links. `tools/wasm/build.sh` swaps this file for a module that
+// The protocol families this build links. `tools/wasm/build.sh` changes these constants for a module that
 // serves one family, so what the others need folds away.
 namespace engine
 
