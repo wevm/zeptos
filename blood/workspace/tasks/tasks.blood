@@ -10,8 +10,6 @@ pub const MAX_BACKGROUND_MS: u64 = 7_200_000
 pub const MOVED_LIMIT_MS: u64 = 600_000
 /// A task file stops growing here, and its command is stopped.
 pub const OUTPUT_CAP: u64 = 5 << 30
-/// Written in place of the chunk that passes the cap.
-pub const OUTPUT_CAP_MARKER: str = " [output truncated: exceeded 5GB disk cap] "
 /// The end of a task file that a notice reads.
 pub const TAIL_BYTES: u64 = 1024
 /// The tasks that one workspace tracks at once.

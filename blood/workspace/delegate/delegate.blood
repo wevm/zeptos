@@ -2,9 +2,6 @@
 // over a copy of the sandbox's files. `prepare` writes the sandbox's edits into a scratch tree and returns
 // the script that the host runs, and `finish` reads the tree back. Ported from src/workspace/delegate.zig
 // at 1ae7751b, whose comment gives the wire format and what the command sees.
-//
-// A string may not come as an array of numbers here, nor a mode as text or a fraction. Zig's typed parser
-// takes those, and no brain sends them.
 namespace workspace.delegate
 
 /// The most paths that the scratch tree may hold when the command ends.

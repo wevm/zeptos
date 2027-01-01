@@ -22,9 +22,32 @@ fn members(d: core.json.Doc, n: u32, names: [str]) -> Vec<Option<u32>> fails { U
     out
 }
 
+/// A string, or the numbers of its bytes, as `push_text` writes one that is not UTF-8.
 fn text(d: core.json.Doc, n: u32) -> Vec<u8> fails { Unfit } {
-    if d.kind(n) != .String { fail Unfit {} }
-    d.text(n).to_vec()
+    if d.kind(n) == .String { return d.text(n).to_vec() }
+    if d.kind(n) != .Array { fail Unfit {} }
+    let out: Vec<u8> = []
+    let next = d.first(n)
+    while next is .Some(at) {
+        out.push(whole(d, at, 255)?.to_u8())
+        next = d.next(n, at)
+    }
+    out
+}
+
+/// A whole number up to `most`. As in Zig's typed parser, a string may hold it, and it may be written as
+/// a float. Underscores and hexadecimal digits in such a string, which Zig takes, are not read.
+fn whole(d: core.json.Doc, n: u32, most: u64) -> u64 fails { Unfit } {
+    if d.kind(n) != .Number && d.kind(n) != .String { fail Unfit {} }
+    let t = d.text(n)
+    if workspace.is_float(t) {
+        if t != b"-0" && std.bytes.find_byte3(t, 0, t.len(), '.', 'e', 'E') == t.len() {
+            if core.json.plain_uint(if t[0] == '+' { t[1..] } else { t }, most) is .Some(v) { return v }
+        } else if (try std.num.parse_f64_bytes(t)) is .Ok(f) {
+            if f >= 0.0 && f <= most.to_f64() && f.floor() == f { return f.to_u64() }
+        }
+    }
+    fail Unfit {}
 }
 
 fn required(d: core.json.Doc, n: Option<u32>) -> Vec<u8> fails { Unfit } {
@@ -52,9 +75,7 @@ fn texts(d: core.json.Doc, n: Option<u32>) -> Vec<Vec<u8>> fails { Unfit } {
 }
 
 fn mode_of(d: core.json.Doc, n: u32) -> u32 fails { Unfit } {
-    if d.kind(n) != .Number { fail Unfit {} }
-    let .Some(mode) = core.json.plain_uint(d.text(n), std.u32.MAX.to_u64()) else { fail Unfit {} }
-    mode.to_u32()
+    whole(d, n, std.u32.MAX.to_u64())?.to_u32()
 }
 
 fn read_input(d: core.json.Doc) -> Input fails { Unfit } {

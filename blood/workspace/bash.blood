@@ -84,6 +84,9 @@ pub fn Workspace.prepare_bash(mut w: Workspace, input: [u8], f: Facts) -> Prepar
     .Run(plan)
 }
 
+/// Forgets the task of a plan that ended, unless it runs in the background.
+pub fn Workspace.release(mut w: Workspace, p: Plan) { w.tasks.drop_foreground(p.id) }
+
 fn Workspace.plan(mut w: Workspace, p: Input, id: [u8; 9], marker: [u8], serves: bool, nested: bool) -> Plan needs { fs.Files } fails { Failed } {
     if !p.is_object() { fail failed(["Bash input must be an object"]) }
     if p.flag("dangerouslyDisableSandbox") { fail failed(["this host does not authorize disabling the sandbox"]) }

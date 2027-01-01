@@ -128,7 +128,7 @@ fn numeric(text: [u8]) -> Option<Value> {
 }
 
 /// Whether `t` is a sign, digits with a dot anywhere, and an exponent, as Zig's `parseFloat` reads it.
-fn is_float(t: [u8]) -> bool {
+pub fn is_float(t: [u8]) -> bool {
     let i: u64 = if !t.is_empty() && (t[0] == '-' || t[0] == '+') { 1 } else { 0 }
     let digits: u64 = 0
     let dots: u64 = 0

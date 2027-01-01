@@ -178,8 +178,9 @@ fn select(path: [u8], start: u64, end: Option<u64>, most: u64, room: Room) -> (L
             }
             let newline = std.bytes.find_byte(buffer, at, n, '\n')
             let took = newline - at
-            // Room for the rest of `most`, the separator, a carriage return and a mark of the byte order.
-            if len + took >= most.saturating_sub(before) + 5 { fail too_long(most, room.hint(before + len, 0)) }
+            // Room for the rest of `most`, the separator, a carriage return and a mark of the byte order. It wraps
+            // for a room of more than 2^60 tokens, as Zig does in its fast modes.
+            if len + took >= most.saturating_sub(before).wrapping_add(5) { fail too_long(most, room.hint(before + len, 0)) }
             l.content.push_bytes(buffer[at..newline])
             len += took
             at = newline
