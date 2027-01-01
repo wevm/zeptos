@@ -3,21 +3,21 @@
     .version = "0.0.0",
     .fingerprint = 0x590740c7d64ba548,
     .minimum_zig_version = "0.17.1",
+    // A release alone also pins its C libraries here with tools/zigpins.zig, each lazy, so a consumer's
+    // build fetches those of its target.
     .dependencies = .{
         .zembed = .{
             .url = "https://github.com/wevm/zembed/archive/3529baf48424267a016f8280130db52fa909d91d.tar.gz",
             .hash = "zembed-0.0.0-85koY7MsBAC5JlUXj1ixcV6nv9nvYSxBR4wKItr4G5us",
         },
     },
-    // A consumer's build runs build.zig, which reads each chapter's tables in specs while
-    // it configures, so the package needs specs as well as src. A consumer's tests build zeptos-mock
-    // from tools/mock, and replay the recorded Claude Code sessions with it.
+    // What a consumer downloads: the Zig binding, which links the C libraries above, and zeptos-mock, which
+    // also replays the recorded Claude Code sessions in a consumer's tests. build.zig leaves every other
+    // step out where tools/built.sh is missing. `node tests/package/package.ts` builds such a consumer.
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "bindings/zig",
-        "src",
-        "specs",
         "tests/fixtures/claude-code",
         "tools/mock",
         "LICENSE-MIT",
