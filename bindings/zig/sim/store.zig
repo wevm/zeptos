@@ -453,6 +453,8 @@ const World = struct {
 
     /// Counts `bytes`, a damaged file that a salvage cut, as kept.
     fn kept(w: *World, bytes: []const u8) !void {
+        // A file damaged as an earlier one was needs no second copy.
+        for (w.copies.items) |copy| if (std.mem.eql(u8, copy, bytes)) return w.checkCopies();
         if (w.copies.items.len == copy_names.len) return;
         try w.copies.append(w.gpa, try w.gpa.dupe(u8, bytes));
         return w.checkCopies();
