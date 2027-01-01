@@ -5,7 +5,9 @@
  * @module
  */
 import * as Classify from './internal/cores/Classify.ts'
+import * as Journal from './internal/cores/Journal.ts'
 import * as Queue from './internal/cores/Queue.ts'
+import * as Record from './internal/cores/Record.ts'
 import * as Retry from './internal/cores/Retry.ts'
 import * as Tools from './internal/cores/Tools.ts'
 import * as Turn from './internal/cores/Turn.ts'
@@ -19,7 +21,9 @@ export const words = /\b(?:Plan|Refusal|Answer|Timer|Kind|Reason)\.[A-Za-z]+/g
 
 const scripts = {
   classify: Classify.script,
+  journal: Journal.script,
   queue: Queue.script,
+  record: Record.script,
   retry: Retry.script,
   tools: Tools.script,
   turn: Turn.script,
