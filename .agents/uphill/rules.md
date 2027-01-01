@@ -21,7 +21,7 @@ Memory one turn holds, what an install puts on disk, the wasm a page downloads, 
 
 - Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at. At most 16 MB.
 - Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses. At most 10 MB.
-- Keep the wasm a page loads small. Export only what `src/abi.zig` declares, and build with `wasm-opt -Oz`. At most 350 kB.
+- Keep the wasm a page loads small. Export only what `src/capi/engine.c` declares, and build with `wasm-opt -Oz`. At most 350 kB.
 
 ## Durability
 

@@ -4558,3 +4558,7 @@ test "a switch to another harness keeps what only the old one offers, and refuse
         engine.command("{\"type\":\"switch\",\"harness\":\"other\",\"model\":\"m\"}"),
     );
 }
+
+test {
+    _ = @import("abi.zig");
+}

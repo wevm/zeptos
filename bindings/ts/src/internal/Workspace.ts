@@ -468,6 +468,13 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
       await task.job.closed
       queued = queued.filter((entry) => entry.task !== task)
       record(task)
+      if (closing) release()
+    }
+
+    // A reaped task ends after `close` returns, and its last line still needs the module's handle.
+    let closing = false
+    const release = () => {
+      if (![...tasks.values()].some((task) => task.stopping)) module.zw_close(handle)
     }
 
     /**
@@ -751,7 +758,8 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
         return [...tasks.values()].some((task) => task.sessionId === sessionId && !task.stopping)
       },
       close() {
-        module.zw_close(handle)
+        closing = true
+        release()
       },
       idle(options) {
         return new Promise((resolve) => {

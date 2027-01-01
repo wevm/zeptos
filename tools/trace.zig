@@ -25,7 +25,7 @@
 //! in `tests/replay/cases.json`, or `sim:NAME` in `bindings/zig/sim`. Each mutation names the test in
 //! its `check`, so `zig build mutants` can run it against the planted bug. A law whose bug
 //! no host can reach names `lab:NAME`, and its mutation states why in `unreachable`. A packet
-//! that has not moved off unit tests yet names `zig:path#test name`.
+//! that has not moved off unit tests yet names `zig:path#test name` or `blood:path#test name`.
 const std = @import("std");
 
 pub fn main(init: std.process.Init) !void {
@@ -214,8 +214,8 @@ fn checkTest(arena: std.mem.Allocator, io: std.Io, citation: Citation) error{Out
         );
         return problems;
     }
-    // A packet that has not moved to integration tests yet still names a unit test.
-    if (std.mem.eql(u8, kind, "zig")) {
+    // A test in a file, `zig:` for one of the Zig host and `blood:` for one of a core.
+    if (std.mem.eql(u8, kind, "zig") or std.mem.eql(u8, kind, "blood")) {
         const hash = std.mem.indexOfScalar(u8, name, '#') orelse {
             problems += say(law, "test {s} has no #name", name);
             return problems;
