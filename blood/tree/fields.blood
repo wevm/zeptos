@@ -1,0 +1,40 @@
+// The members that the tree reads from a row or a tool call. A member of another kind counts as missing.
+namespace tree
+
+fn uint_of(d: core.json.Doc, n: u32) -> Option<u32> {
+    if d.kind(n) != .Number { return .None }
+    .Some(core.json.plain_uint(d.text(n), std.u32.MAX.to_u64())?.to_u32())
+}
+
+fn uint_field(d: core.json.Doc, n: u32, name: [u8]) -> Option<u32> { uint_of(d, d.get(n, name)?) }
+
+/// A count of tokens or messages, 0 when missing.
+fn count_field(d: core.json.Doc, n: u32, name: [u8]) -> u64 {
+    let .Some(at) = d.get(n, name) else { return 0 }
+    if d.kind(at) != .Number { return 0 }
+    core.json.plain_uint(d.text(at), std.u64.MAX) ?? 0
+}
+
+fn flag_field(d: core.json.Doc, n: u32, name: [u8]) -> bool {
+    let .Some(at) = d.get(n, name) else { return false }
+    d.kind(at) == .True
+}
+
+fn text_field(d: core.json.Doc, n: u32, name: [u8]) -> Vec<u8> { (d.get_text(n, name) ?? []).to_vec() }
+
+fn copy_of(text: Option<[u8]>) -> Option<Vec<u8>> {
+    match text {
+        .Some(t) => .Some(t.to_vec()),
+        .None => .None,
+    }
+}
+
+/// A flag of a row, false when missing, which holds no other kind of value.
+fn mark_field(d: core.json.Doc, name: [u8]) -> bool fails { Corrupt } {
+    let .Some(at) = d.get(core.json.ROOT, name) else { return false }
+    match d.kind(at) {
+        .True => true,
+        .False => false,
+        .Null | .Number | .String | .Array | .Object => fail Corrupt {},
+    }
+}

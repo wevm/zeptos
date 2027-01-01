@@ -272,6 +272,16 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
       let body = reply.body
       if (r.chance(15)) body = body.slice(0, r.below(body.length + 1))
       else if (r.chance(25)) body = Uint8Array.from(r.damage(body))
+      else if (r.chance(6)) {
+        // The stream stays JSON with other values: no text, an object as text, or a long one.
+        const value = r.pick(['', '{}', 'null', 'x'.repeat(3000), '\\u00e9\\n'])
+        const rare = 1 + r.below(4)
+        body = encoder.encode(
+          decoder.decode(body).replace(/"(text|delta|arguments|partial_json|input|name|id|content|code|phase|stop_reason)": ?"[^"\\]*"/g, (member, key: string) =>
+            r.chance(rare) ? `"${key}":"${value}"` : member,
+          ),
+        )
+      }
       streams.set(op.id, { at: 0, body })
       return answer(op, reply.status, reply.status === 200 ? '' : r.pick(['', 'retry-after: 2\n', 'retry-after-ms: 50\n', 'x-should-retry: false\n', 'x-should-retry: true\nretry-after: 1\n']))
     }
@@ -373,7 +383,7 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
           if (command(r.chance(10) ? settings(r, harness) : given) !== 0) return
           if (durable.length > 0) {
             const entries = durable.map((row) => Buffer.from(row).toString('base64'))
-            command({ type: 'resume', crashes: r.below(4), entries: r.chance(30) ? entries.slice(0, -1) : entries, restore_queue: !r.chance(5), seq })
+            command({ type: 'resume', crashes: r.below(9), entries: r.chance(30) ? entries.slice(0, -1) : entries, restore_queue: !r.chance(5), seq })
           }
           records = durable
         } else command({ type: kind, request_id: pickId() })

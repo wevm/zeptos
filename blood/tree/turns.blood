@@ -1,0 +1,283 @@
+// What a node's engine reports: the start and the end of its turns, the steers a turn read, and the text
+// that a request's recipients wait for. An end finishes the node's revision, whose completion goes to its
+// parent as mail (E3).
+namespace tree
+
+/// How much of an event holds its type and its request id, which come before the payload.
+const HEAD: u64 = 512
+const TURN_HEAD: u64 = 256
+
+fn contains(text: [u8], needle: [u8]) -> bool { std.bytes.find(text, 0, text.len(), needle) != text.len() }
+
+fn head_of(event: [u8], most: u64) -> [u8] { if event.len() > most { event[..most] } else { event } }
+
+/// Reads a run event of child `id`'s engine, or a final assistant message. Any other event changes
+/// nothing.
+pub fn Table.on_run(mut t: Table, id: u32, event: [u8]) needs { Hooks } {
+    t.on_turn(id, event)
+    t.on_report(id, event)
+    let head = head_of(event, HEAD)
+    let started = contains(head, "\"type\":\"run.started\"")
+    let failed = contains(head, "\"type\":\"run.failed\"")
+    if !started && !failed && !contains(head, "\"type\":\"run.completed\"") { return }
+    // A conversation's turn carries its request id from start to end (D-9).
+    let chat = contains(head, "\"request_id\":\"host-message-")
+        || (t.agents[id.to_u64()].conversation && contains(head, "\"request_id\":\"agent-task\""))
+    if started { t.begin(id, chat) } else { t.end(id, chat, failed, event) }
+    t.resume_reports()
+}
+
+fn Table.begin(mut t: Table, id: u32, chat: bool) needs { Hooks } {
+    let at = id.to_u64()
+    t.agents[at].virgin = false
+    if !t.is_done(id) { return }
+    if chat {
+        t.agents[at].chat = true
+        return
+    }
+    // The core does not count a completion, which reaches the node as its host's mail, so the turn reads
+    // a message of the host.
+    if t.state.node(id).unread == 0 { t.state.step(.Message { source: core.tree.HOST, target: id }) }
+    t.state.step(.Read { node: id, pending: [0] })
+    t.save(id)
+}
+
+fn Table.end(mut t: Table, id: u32, chat: bool, failed: bool, event: [u8]) needs { Hooks } {
+    let at = id.to_u64()
+    if t.agents[at].close { return }
+    let run = (try read_end(event)).ok() ?? End {}
+    let cancelled = failed && run.cancelled
+    // The end of a turn whose row was already saved comes again from the journal after a crash.
+    if !chat && (t.is_done(id) || (cancelled && !t.agents[at].interrupt)) { return }
+    if !cancelled {
+        let usage = t.agents[at].usage
+        usage.turns = usage.turns.wrapping_add(1)
+        usage.input = usage.input.wrapping_add(run.input)
+        usage.output = usage.output.wrapping_add(run.output)
+        t.agents[at].usage = usage
+    }
+    if chat {
+        t.agents[at].chat = false
+        t.park(id)
+        t.agents[at].output = .None
+        t.agents[at].failure = .None
+        t.save(id)
+        return
+    }
+    if failed && !cancelled && t.agents[at].failure.is_none() { t.agents[at].failure = .Some(run.message ?? b"failed") }
+    t.finish(id)
+}
+
+/// The members of a run's end that the tree reads.
+struct End {
+    cancelled: bool = false
+    input: u64 = 0
+    output: u64 = 0
+    message: Option<Vec<u8>> = .None
+}
+
+fn read_end(event: [u8]) -> End fails { core.json.Malformed } {
+    let d = core.json.parse(event)?
+    let payload = member(d, core.json.ROOT, "payload", .Object)? ?? fail core.json.Malformed {}
+    let run = End {}
+    if member(d, payload, "status", .String)? is .Some(status) { run.cancelled = d.text(status) == b"cancelled" }
+    if member(d, payload, "usage", .Object)? is .Some(usage) {
+        run.input = tokens(d, usage, "input_tokens")?
+        run.output = tokens(d, usage, "output_tokens")?
+    }
+    if member(d, payload, "error", .Object)? is .Some(error) {
+        let message = member(d, error, "message", .String)? ?? fail core.json.Malformed {}
+        run.message = .Some(d.text(message).to_vec())
+    }
+    run
+}
+
+/// The member `key` of the object `n`, or none when it is missing or null. It fails on a repeated member
+/// and on another kind of value.
+fn member(d: core.json.Doc, n: u32, key: [u8], kind: core.json.Kind) -> Option<u32> fails { core.json.Malformed } {
+    if d.kind(n) != .Object { fail core.json.Malformed {} }
+    let found: Option<u32> = .None
+    let next = d.first(n)
+    while next is .Some(at) {
+        next = d.next(n, at)
+        if d.key(at) != key { continue }
+        if found.is_some() { fail core.json.Malformed {} }
+        found = .Some(at)
+    }
+    let at = found?
+    if d.kind(at) == .Null { return .None }
+    if d.kind(at) != kind { fail core.json.Malformed {} }
+    .Some(at)
+}
+
+fn tokens(d: core.json.Doc, usage: u32, key: [u8]) -> u64 fails { core.json.Malformed } {
+    let at = member(d, usage, key, .Number)? ?? fail core.json.Malformed {}
+    core.json.plain_uint(d.text(at), std.u64.MAX) ?? fail core.json.Malformed {}
+}
+
+/// The node's turn ended without a conversation: it finishes as completed, interrupted or failed.
+pub fn Table.finish(mut t: Table, id: u32) needs { Hooks } {
+    let at = id.to_u64()
+    let interrupted = t.agents[at].interrupt
+    // A follow-up that submits nothing keeps the result it followed.
+    let kept = t.agents[at].follow_up && t.agents[at].output.is_none()
+    let output = std.mem.replace(mut t.agents[at].output, .None)
+    let failure = std.mem.replace(mut t.agents[at].failure, .None)
+    let outcome: core.tree.Outcome = if interrupted {
+        t.agents[at].result = .None
+        .Interrupted
+    } else if output.is_some() || kept {
+        if !kept { t.agents[at].result = output }
+        .Completed
+    } else {
+        t.agents[at].result = .Some(failure ?? std.bytes.of_str(MISSING_RESULT))
+        .Failed
+    }
+    t.agents[at].follow_up = false
+    t.agents[at].interrupt = false
+    t.agents[at].cancel_sent = false
+    t.agents[at].outcome = outcome
+    if t.state.step(.Finish { node: id, outcome }) is .Route(revision) { t.route(id, revision) }
+    t.save(id)
+}
+
+/// Brings the completion of a finished revision to the parent, unless the host alone reads it.
+fn Table.route(mut t: Table, id: u32, revision: u32) needs { Hooks } {
+    let at = id.to_u64()
+    t.park(id)
+    if t.agents[at].host_only {
+        t.agents[at].waited = revision
+    } else {
+        if t.state.step(.Deliver { node: id, known: false }) != .Admit { return }
+        t.agents[at].waited = 0
+        t.post(t.state.node(id).parent, .Completion(id))
+    }
+    let _ = t.state.step(.Routed { node: id, revision })
+}
+
+/// The node's session failed with `text`: its turn finishes as failed, and it closes.
+pub fn Table.fail_node(mut t: Table, id: u32, text: [u8]) needs { Hooks } {
+    let at = id.to_u64()
+    if t.agents[at].failure.is_none() { t.agents[at].failure = .Some(text.to_vec()) }
+    if t.status(id) == .Running { t.finish(id) }
+    t.agents[at].close = true
+}
+
+/// A restored child whose journal is empty died before its journal took the task, so the task goes first
+/// in its mail again.
+pub fn Table.retask(mut t: Table, id: u32) {
+    let at = id.to_u64()
+    let fresh = t.agents[at].virgin && !t.agents[at].task.is_empty()
+    if t.status(id) != .Running && !fresh { return }
+    let command = t.task_command(id)
+    let _ = try t.agents[at].mail.insert(0, .Command(command))
+}
+
+/// A restored child resumed without a turn to go on with. One that runs and has no mail ended its turn
+/// before the host stopped, so it finishes on what the log saved.
+pub fn Table.on_resumed(mut t: Table, id: u32) needs { Hooks } {
+    if t.status(id) == .Running && t.agents[id.to_u64()].mail.is_empty() { t.finish(id) }
+}
+
+/// Reads a run event for the completions steered into the node's turn. A turn that fails or is canceled
+/// drops the steers it had not read, so those completions go back to the mail.
+pub fn Table.on_turn(mut t: Table, id: u32, event: [u8]) needs { Hooks } {
+    if id == core.tree.ROOT { t.resume_reports() }
+    let at = id.to_u64()
+    let head = head_of(event, TURN_HEAD)
+    if contains(head, "\"type\":\"run.started\"") {
+        let marker: str = "\"request_id\":\"$REPORT_PREFIX"
+        let start = std.bytes.find(head, 0, head.len(), marker)
+        if start != head.len() {
+            let key = head[start + marker.len() - REPORT_PREFIX.len()..]
+            let .Some(end) = std.bytes.find_byte_opt(key, '"') else { return }
+            t.acknowledge(id, key[..end])
+        }
+    }
+    if t.agents[at].steered.is_empty() { return }
+    if contains(head, "\"type\":\"run.steered\"") {
+        let .Ok(request) = try read_steered(event) else { return }
+        t.agents[at].steered.retain { key => !holds_completion(request, key.0, key.1) }
+        return
+    }
+    let failed = contains(head, "\"type\":\"run.failed\"")
+    if contains(head, "\"type\":\"run.completed\"") {
+        t.agents[at].steered.clear()
+        return
+    }
+    if !failed { return }
+    t.retries += 1
+    // A child that finished again since went to the mail then, with its latest result.
+    for (child, revision) in std.mem.replace(mut t.agents[at].steered, []) {
+        if t.state.node(child).revision == revision { t.post(id, .Completion(child)) }
+    }
+}
+
+/// The request id of the steer that a turn read.
+fn read_steered(event: [u8]) -> Vec<u8> fails { core.json.Malformed } {
+    let d = core.json.parse(event)?
+    let payload = member(d, core.json.ROOT, "payload", .Object)? ?? fail core.json.Malformed {}
+    let message = member(d, payload, "message_id", .String)? ?? fail core.json.Malformed {}
+    d.text(message).to_vec()
+}
+
+/// Whether `entry` holds the key `node.revision` in the request id of a completion prompt. A parent's
+/// journal that does began the turn that reads it, which is E3's `known`.
+fn holds_completion(entry: [u8], node: u32, revision: u32) -> bool {
+    let prefix: str = "agent-completion-"
+    let from = std.bytes.find(entry, 0, entry.len(), prefix)
+    while from != entry.len() {
+        let i = from + prefix.len()
+        // Each pass reads one key, and the bytes after the last one end the list.
+        while true {
+            let start = i
+            while i < entry.len() && (core.json.is_digit(entry[i]) || entry[i] == '.') { i += 1 }
+            if is_key(entry[start..i], node, revision) { return true }
+            if i == entry.len() || entry[i] != '+' { break }
+            i += 1
+        }
+        from = std.bytes.find(entry, i, entry.len(), prefix)
+    }
+    false
+}
+
+fn is_key(key: [u8], node: u32, revision: u32) -> bool {
+    let .Some(dot) = std.bytes.find_byte_opt(key, '.') else { return false }
+    let most = std.u32.MAX.to_u64()
+    core.json.plain_uint(key[..dot], most) == .Some(node.to_u64()) && core.json.plain_uint(key[dot + 1..], most) == .Some(revision.to_u64())
+}
+
+/// Reads an event of a child with reports: the turn's last assistant text, and its end, which sends the
+/// result to the recipients. A prompt of another request on the same child brings no result.
+fn Table.on_report(mut t: Table, id: u32, event: [u8]) needs { Hooks } {
+    let at = id.to_u64()
+    if t.agents[at].reports.is_empty() { return }
+    let .Ok(d) = try core.json.parse(event) else { return }
+    if d.repeats(core.json.ROOT) { return }
+    let .Some(key) = d.get_text(core.json.ROOT, "request_id") else { return }
+    let .Some(index) = t.report_index(id, key) else { return }
+    let .Some(kind) = d.get_text(core.json.ROOT, "type") else { return }
+    if kind == b"assistant.message" {
+        let .Some(payload) = d.get(core.json.ROOT, "payload") else { return }
+        let .Some(text) = d.get_text(payload, "text") else { return }
+        t.agents[at].reports[index].reply = .Some(text.to_vec())
+        return
+    }
+    let failed = kind == b"run.failed"
+    if !failed && kind != b"run.completed" { return }
+    // The first turn of a background child answers through `submit_result`.
+    let assigned = !t.agents[at].conversation && key == b"agent-task"
+    let reply = std.mem.replace(mut t.agents[at].reports[index].reply, .None)
+    let result: Option<Vec<u8>> = if assigned { t.agents[at].output.clone() } else { reply }
+    let text: Vec<u8> = []
+    if failed || (assigned && result.is_none()) {
+        text.push_bytes("Agent $id failed to complete its request.")
+    } else {
+        text.push_bytes("Agent $id completed with this result:\n")
+        text.push_bytes(result ?? [])
+    }
+    t.agents[at].reports[index].text = .Some(text)
+    // The host stores this row before it serves the recipients' mail.
+    t.save(id)
+    for to in t.agents[at].reports[index].targets.clone() { t.deliver_report(id, index, to) }
+}

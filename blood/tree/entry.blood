@@ -1,0 +1,101 @@
+// How a tool's answer describes an agent: its entry in a list, a stop or an interrupt, and the receipt
+// of a spawn.
+namespace tree
+
+/// Writes the entry for `id` as `caller` sees it. A `listed` one has the access and the relation of the
+/// caller, and an output that the caller holds already.
+fn Table.push_entry(t: Table, mut out: Vec<u8>, caller: u32, id: u32, listed: bool) {
+    let a = t.agents[id.to_u64()]
+    let n = t.state.node(id)
+    out.push('{')
+    core.json.push_count(mut out, "agent_id", id.to_u64())
+    core.json.push_text(mut out, "mode", t.mode(id))
+    if !a.label.is_empty() { core.json.push_text(mut out, "label", a.label) }
+    core.json.push_text(mut out, "prompt", a.task)
+    core.json.push_key(mut out, "parent_agent_id")
+    if id == core.tree.ROOT || n.parent == core.tree.ROOT { out.push_bytes("null") } else { core.json.push_uint(mut out, n.parent.to_u64()) }
+    core.json.push_key(mut out, "status")
+    out.push('{')
+    core.json.push_text(mut out, "state", status_name(n.status))
+    if a.result is .Some(result) {
+        if n.status == .Completed && (listed || a.received < n.revision) {
+            core.json.push_key(mut out, "output")
+            out.push_bytes(result)
+        }
+        if n.status == .Failed { core.json.push_text(mut out, "error", result) }
+    }
+    out.push('}')
+    if listed {
+        core.json.push_flag(mut out, "can_message", caller != id && n.status.is_started())
+        // One flag for every action, so any that the policy allows sets it.
+        let manages = false
+        for action in ACTIONS { if t.state.allows(action, caller, id) { manages = true } }
+        core.json.push_flag(mut out, "can_manage", n.status.is_open() && manages)
+    }
+    t.push_model(mut out, id)
+    if a.usage.turns > 0 {
+        core.json.push_key(mut out, "usage")
+        out.push('{')
+        core.json.push_count(mut out, "completed_turns", a.usage.turns.to_u64())
+        core.json.push_count(mut out, "input_tokens", a.usage.input)
+        core.json.push_count(mut out, "cached_input_tokens", 0)
+        core.json.push_count(mut out, "cache_write_input_tokens", 0)
+        core.json.push_count(mut out, "output_tokens", a.usage.output)
+        core.json.push_count(mut out, "reasoning_output_tokens", 0)
+        core.json.push_count(mut out, "unpriced_turns", a.usage.turns.to_u64())
+        out.push('}')
+    }
+    if listed {
+        let r = t.state.relation(caller, id)
+        core.json.push_count(mut out, "depth", n.depth.to_u64())
+        core.json.push_key(mut out, "relation")
+        out.push('{')
+        core.json.push_count(mut out, "up", r.up.to_u64())
+        core.json.push_count(mut out, "down", r.down.to_u64())
+        out.push('}')
+    }
+    out.push('}')
+}
+
+const ACTIONS: [core.tree.Action; 4] = [.Delegate, .Interrupt, .Close, .Budget]
+
+fn Table.push_model(t: Table, mut out: Vec<u8>, id: u32) {
+    let a = t.agents[id.to_u64()]
+    core.json.push_key(mut out, "model")
+    out.push('{')
+    core.json.push_text(mut out, "backend", t.harness(id).name())
+    core.json.push_text(mut out, "model", a.model)
+    out.push('}')
+    core.json.push_text(mut out, "thinking", a.thinking)
+    core.json.push_text(mut out, "reasoning_mode", "standard")
+}
+
+/// The receipt of the child that was just spawned.
+fn Table.start_receipt(t: Table, id: u32) -> Vec<u8> {
+    let a = t.agents[id.to_u64()]
+    let out: Vec<u8> = b"{"
+    core.json.push_count(mut out, "agent_id", id.to_u64())
+    core.json.push_text(mut out, "session_id", a.session)
+    core.json.push_text(mut out, "mode", t.mode(id))
+    core.json.push_key(mut out, "status")
+    out.push('{')
+    core.json.push_text(mut out, "state", if a.virgin && a.task.is_empty() { "waiting" } else { "running" })
+    out.push('}')
+    t.push_model(mut out, id)
+    out.push('}')
+    out
+}
+
+/// `{"agents":[entry]}` for the nodes `ids` as `caller` sees them.
+fn Table.entries(t: Table, caller: u32, ids: [u32], listed: bool) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"agents\":["
+    for i in 0..ids.len() {
+        if i > 0 { out.push(',') }
+        t.push_entry(mut out, caller, ids[i], listed)
+    }
+    out.push_bytes("]}")
+    out
+}
+
+/// The answer to an `interrupt_agent` of `caller` on `id` once it took effect.
+pub fn Table.report(t: Table, caller: u32, id: u32) -> Vec<u8> { t.entries(caller, [id], false) }

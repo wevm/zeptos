@@ -1,0 +1,111 @@
+// The files a prompt names in a session shared through a remote store (`specs/009-follow` F10). Ports
+// src/remote/files.zig at 1ae7751b.
+//
+// A file sits in the scope `file/<session>/<sha256>`, in the device's own store and in the remote one. Its
+// rows are its bytes as standard base64, cut every `PIECE_CHARS`, so each writer of one file writes the
+// same rows and an upload goes on from the scope's length. The digest is of the decoded bytes, in lowercase
+// hex. A `send` command names a file in place of its data:
+//
+//     {"media_type":"image/png","name":"","sha256":"HEX","bytes":68}
+//
+// The process that runs the session joins the rows and checks them against the digest before the engine
+// reads the prompt.
+namespace remote.files
+
+/// The characters of every row but a file's last, which decode without a rest. A request has 30 s, so a row
+/// arrives over any connection that sends 18 kB in a second.
+pub const PIECE_CHARS: u64 = 524_288
+
+/// The most decoded bytes the files of one prompt hold. In base64 they fill 29 MiB of the 32 MiB that
+/// Anthropic's Messages API accepts, which is the engine's `request_bytes` too.
+pub const MAX_BYTES: u64 = 23_068_672
+
+/// The most files one prompt carries, Anthropic's limit of images in one request.
+pub const MAX_COUNT: u64 = 20
+
+/// A file as a command names it.
+pub struct File {
+    /// 64 digits of lowercase hex.
+    pub sha256: Vec<u8>
+    pub bytes: u32
+}
+
+/// The rows the file fills.
+pub fn File.rows(f: File) -> u32 {
+    let chars = (f.bytes.to_u64() + 2) / 3 * 4
+    ((chars + PIECE_CHARS - 1) / PIECE_CHARS).to_u32()
+}
+
+/// Reads the digest and the size of `data`, or none when it is not padded standard base64.
+pub fn read(data: [u8]) -> Option<File> {
+    if data.is_empty() || data.len() % 4 != 0 { return .None }
+    let padding: u64 = 0
+    while padding < 2 && data[data.len() - 1 - padding] == '=' { padding += 1 }
+    let hash = core.digest.Sha256 {}
+    let bits: u32 = 0
+    for i in 0..data.len() - padding {
+        bits = bits << 6 | sextet(data[i])?
+        if i % 4 != 3 { continue }
+        hash.push((bits >> 16).to_u8())
+        hash.push((bits >> 8).to_u8())
+        hash.push(bits.to_u8())
+    }
+    // The last group of a padded text holds 2 or 3 characters, whose unused bits must be zero.
+    if padding == 1 {
+        if bits & 3 != 0 { return .None }
+        hash.push((bits >> 10).to_u8())
+        hash.push((bits >> 2).to_u8())
+    } else if padding == 2 {
+        if bits & 15 != 0 { return .None }
+        hash.push((bits >> 4).to_u8())
+    }
+    let sha256: Vec<u8> = Vec.with_capacity(64)
+    for b in hash.finish() { sha256.push_hex(b.to_u64(), 2, .Lower) }
+    .Some(File { sha256: move sha256, bytes: (data.len() / 4 * 3 - padding).to_u32() })
+}
+
+/// The value of a base64 character.
+@inline
+fn sextet(c: u8) -> Option<u32> {
+    let v: u8 = match c {
+        '+' => 62,
+        '/' => 63,
+        _ if c >= 'a' && c <= 'z' => c - 'a' + 26,
+        _ if c >= 'A' && c <= 'Z' => c - 'A',
+        _ if c >= '0' && c <= '9' => c - '0' + 52,
+        _ => { return .None },
+    }
+    .Some(v.to_u32())
+}
+
+/// The files that `command` names without their data. A file that does not read is left out, and the process
+/// that runs the session refuses the prompt.
+pub fn named(command: [u8]) -> Vec<File> { (try read_named(command)).ok() ?? [] }
+
+fn read_named(command: [u8]) -> Vec<File> fails { core.json.Malformed } {
+    let d = core.json.parse(command)?
+    if d.kind(core.json.ROOT) != .Object { fail core.json.Malformed {} }
+    let list: Vec<File> = []
+    let .Some(holder) = d.present(core.json.ROOT, "attachments")? else { return move list }
+    if d.kind(holder) != .Array { fail core.json.Malformed {} }
+    let item = d.first(holder)
+    while item is .Some(at) {
+        item = d.next(holder, at)
+        if d.kind(at) != .Object { fail core.json.Malformed {} }
+        let data = d.string(at, "data")?
+        let digest = d.string(at, "sha256")? ?? b""
+        let bytes: u64 = match d.member(at, "bytes")? {
+            .Some(n) => d.uint_at(n, std.u32.MAX.to_u64())?,
+            .None => 0,
+        }
+        if data is .Some(_) || list.len() == MAX_COUNT || !is_digest(digest) || bytes == 0 { continue }
+        list.push(File { sha256: digest.to_vec(), bytes: bytes.to_u32() })
+    }
+    list
+}
+
+/// Whether `text` is a digest in lowercase hex, which needs no escape in a scope.
+pub fn is_digest(text: [u8]) -> bool {
+    for c in text { if !core.json.is_digit(c) && !(c >= 'a' && c <= 'f') { return false } }
+    text.len() == 64
+}

@@ -1,47 +1,74 @@
 /**
  * Calls the exports of one Wasm module as a JavaScript host does: it copies each text in, reads the
- * result's text and fields, and frees both. A suite may keep a result under a name for later calls, and
- * serve the module's imports from files in memory.
+ * result's texts and fields, and frees both. A suite may keep a result for later calls, and serve the
+ * module's imports from files in memory.
  * @module
  */
 import * as Files from './Files.ts'
 import type * as Random from './Random.ts'
 
-/**
- * An argument: a text, passed as a pointer and a length, a number, a text of a known length, passed as a
- * pointer alone, or what an earlier call kept under a name, 0 when it kept nothing.
- */
-export type Value = Uint8Array | bigint | number | { bytes: Uint8Array } | { kept: string }
+/** An object that an earlier call returned, by the name its call gave it. */
+export type Handle = { handle: string }
+
+/** A text of a length that the export knows, passed as its pointer alone, or a null pointer. */
+export type Address = { bytes: Uint8Array | undefined }
+
+/** An argument: a text, passed as a pointer and a length, a number, or an object. */
+export type Value = Address | Handle | Uint8Array | bigint | number
 
 /** One call of an export, whose name lacks the module's prefix. */
 export type Call = {
   /** Changes the files before the call, as another program would. */
   act?: ((files: Files.Files) => void) | undefined
-  /** Keeps what the export returns under this name, and does not free it. */
+  /** What the host's imports return during this call, 1 by default. */
+  answer?: number | undefined
+  /** Keeps the result under this name for later calls, which free it. */
   keep?: string | undefined
   /** The export, such as `read` for `zm_read`. */
   name: string
-  /** What the export returns: a result to read and free, a handle, a number, or nothing. */
-  returns: 'handle' | 'none' | 'number' | 'result'
+  /** What the export returns: an object to keep, a number, a result to read and free, or nothing. */
+  returns: Handle | 'nothing' | 'number' | 'result'
   /** The arguments in order. */
   values: readonly Value[]
 }
 
+/** What a call returned. */
+export type Answer = {
+  /** The result's number fields by name. */
+  fields: Record<string, bigint | number>
+  /** The number the export returned, a result's address left out. */
+  number: bigint | number
+  /** All of it as one text, which two modules must agree on. */
+  shown: string
+  /** The result's first text, or none when the call gave no result. */
+  text: Uint8Array | undefined
+  /** The calls of the host's imports, in order. */
+  told: readonly Told[]
+}
+
+/** One call that the module made to an import of its host: the import, and the node or the text it passed. */
+export type Told = { name: string; value: number | Uint8Array }
+
 /** The calls of one module, and how to read its results. */
 export type Suite = {
-  /** Yields calls without an end. */
-  calls: (random: Random.Random) => Iterable<Call>
+  /** Yields calls without an end, and may read the oracle's answer to each. */
+  calls: (random: Random.Random) => Iterable<Call, void, Answer>
   /** The number fields of a result, such as `kind` for `zi_result_kind`. */
   fields: readonly string[]
-  /** Serves the module's imports from files in memory, and compares them after each call. */
-  files?: boolean
+  /** Serves the module's imports from files in memory, which an answer lists after a change. */
+  files?: boolean | undefined
+  /**
+   * The functions of the host that the module imports from `env`. Each takes an object and a node, or an
+   * object, a pointer and a length when it takes a text.
+   */
+  imports?: readonly { name: string; takes: 'node' | 'text' }[] | undefined
   /** The prefix of the module's exports, such as `zm`. */
   prefix: string
   /**
    * The texts of a result, such as `cwd` for `zw_result_cwd_ptr` and `zw_result_cwd_len`, or with a
    * length for one that has no `_len`. Without them a result has one, `_result_ptr` and `_result_len`.
    */
-  texts?: readonly (readonly [string, number?])[]
+  texts?: readonly (readonly [string, number?])[] | undefined
 }
 
 type Exports = Record<string, (...values: (bigint | number)[]) => number | bigint | undefined> & {
@@ -50,22 +77,33 @@ type Exports = Record<string, (...values: (bigint | number)[]) => number | bigin
 
 /** One loaded module. */
 export type Loaded = {
-  /** Makes `call`, and returns its result as one text. A trap is a result too. */
-  run: (call: Call) => string
+  /** Makes `call`, and reads its result. A trap is a result too. */
+  run: (call: Call) => Answer
 }
 
-const decoder = new TextDecoder('latin1')
+// `TextDecoder` reads `latin1` as Windows-1252, which changes the bytes from 0x80 to 0x9f.
+const decode = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1')
 
 /** Instantiates the module `bytes` holds. */
 export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
   const module = new WebAssembly.Module(bytes)
+  // The objects that live between calls. A trap ends them all.
+  let objects = new Map<string, number>()
+  let told: Told[] = []
+  let answer = 1
   const files = suite.files ? Files.create() : undefined
-  const kept = new Map<string, number>()
-  const start = () => {
-    kept.clear()
-    const imports = files?.imports(() => exports.memory) ?? {}
-    return new WebAssembly.Instance(module, imports).exports as unknown as Exports
-  }
+  const env: WebAssembly.ModuleImports = files?.imports(() => exports.memory) ?? Object.fromEntries(
+    (suite.imports ?? []).map((host) => [
+      host.name,
+      (object: number, first: number, len: number) => {
+        if (![...objects.values()].includes(object)) throw new Error(`${host.name} names no object`)
+        const value = host.takes === 'node' ? first : new Uint8Array(exports.memory.buffer).slice(first, first + len)
+        told.push({ name: host.name, value })
+        return answer
+      },
+    ]),
+  )
+  const start = () => new WebAssembly.Instance(module, { env }).exports as unknown as Exports
   let exports = start()
 
   const make = (name: string, ...values: (bigint | number)[]) => {
@@ -74,64 +112,82 @@ export function load(bytes: Uint8Array<ArrayBuffer>, suite: Suite): Loaded {
     return call(...values)
   }
 
-  /** Reads the texts and fields of a result. */
-  const read = (result: number) => {
-    const texts = (suite.texts ?? [['']]).map(([name, size]) => {
+  const answered = (shown: string, result: Partial<Answer> = {}): Answer => ({
+    fields: {},
+    number: 0,
+    shown: [
+      shown,
+      ...told.map((call) => `${call.name} ${typeof call.value === 'number' ? call.value : decode(call.value)}`),
+      ...(files ? [files.take()] : []),
+    ].join('\n'),
+    text: undefined,
+    told,
+    ...result,
+  })
+
+  /** Reads the texts of a result, with none for one of a fixed length that the result lacks. */
+  const textsOf = (result: number | bigint) =>
+    (suite.texts ?? [['']]).map(([name, size]) => {
       const part = name === '' ? 'result' : `result_${name}`
       const at = Number(make(`${part}_ptr`, result)) >>> 0
       const len = size ?? Number(make(`${part}_len`, result))
-      if (size !== undefined && at === 0) return 'none'
-      return len > 0 ? decoder.decode(new Uint8Array(exports.memory.buffer, at, len)) : ''
+      if (size !== undefined && at === 0) return undefined
+      return len > 0 ? new Uint8Array(exports.memory.buffer).slice(at, at + len) : new Uint8Array()
     })
-    const fields = suite.fields.map((field) => `${field}=${make(`result_${field}`, result)}`)
-    return [...fields, ...texts].join(' ')
-  }
-
-  const run = (call: Call): string => {
-    const held: [number, number][] = []
-    const copy = (value: Uint8Array) => {
-      const at = Number(make('allocate', value.length)) >>> 0
-      // Zig allocates nothing for an empty text, and its address lies outside the memory.
-      if (value.length > 0) new Uint8Array(exports.memory.buffer).set(value, at)
-      held.push([at, value.length])
-      return at
-    }
-    try {
-      const values = call.values.flatMap((value) => {
-        if (value instanceof Uint8Array) return [copy(value), value.length]
-        if (typeof value !== 'object') return [value]
-        return ['kept' in value ? (kept.get(value.kept) ?? 0) : copy(value.bytes)]
-      })
-      const returned = make(call.name, ...values)
-      for (const [at, len] of held) make('free', at, len)
-      if (call.returns === 'none') return 'done'
-      if (call.returns === 'number') return `${returned}`
-      if (call.keep !== undefined) kept.set(call.keep, Number(returned))
-      if (returned === 0 || returned === undefined) return 'none'
-      if (call.returns === 'handle') return 'handle'
-
-      const result = read(Number(returned))
-      if (call.keep === undefined) make('result_free', returned)
-      return result
-    } catch (error) {
-      if (!(error instanceof WebAssembly.RuntimeError)) throw error
-      exports = start()
-      return 'trap'
-    }
-  }
 
   return {
     run(call) {
       if (files) call.act?.(files)
-      const result = run(call)
-      return files ? `${result}\n${files.take()}` : result
+      const held: [number, number][] = []
+      const values = call.values.flatMap((value) => {
+        if (typeof value === 'object' && 'handle' in value) return [objects.get(value.handle) ?? 0]
+        if (typeof value !== 'object') return [value]
+        const bytes = value instanceof Uint8Array ? value : value.bytes
+        if (!bytes) return [0]
+        const at = Number(make('allocate', bytes.length)) >>> 0
+        // Zig allocates nothing for an empty text, and its address lies outside the memory.
+        if (bytes.length > 0) new Uint8Array(exports.memory.buffer).set(bytes, at)
+        held.push([at, bytes.length])
+        return bytes === value ? [at, bytes.length] : [at]
+      })
+      told = []
+      answer = call.answer ?? 1
+      try {
+        const returned = make(call.name, ...values)
+        for (const [at, len] of held) make('free', at, len)
+        if (typeof call.returns === 'object') {
+          objects.set(call.returns.handle, Number(returned))
+          return answered(returned ? 'an object' : 'none', { number: returned ? 1 : 0 })
+        }
+        if (call.returns === 'nothing') return answered('')
+        if (call.returns === 'number') return answered(`${returned}`, { number: returned ?? 0 })
+        if (returned === 0 || returned === undefined) {
+          if (call.keep !== undefined) objects.delete(call.keep)
+          return answered('none')
+        }
+
+        const texts = textsOf(returned)
+        const fields = Object.fromEntries(
+          suite.fields.map((field) => [field, make(`result_${field}`, returned) ?? 0]),
+        )
+        if (call.keep === undefined) make('result_free', returned)
+        else objects.set(call.keep, Number(returned))
+        const shown = suite.fields.map((field) => `${field}=${fields[field]}`)
+        return answered([...shown, ...texts.map((text) => (text ? decode(text) : 'none'))].join(' '), { fields, text: texts[0] })
+      } catch (error) {
+        if (!(error instanceof WebAssembly.RuntimeError)) throw error
+        exports = start()
+        objects = new Map()
+        told = []
+        return answered('trap')
+      }
     },
   }
 }
 
 /** Writes an argument for a report. */
 export function show(value: Value): string {
-  if (value instanceof Uint8Array) return JSON.stringify(decoder.decode(value))
-  if (typeof value !== 'object') return `${value}`
-  return 'kept' in value ? `kept ${value.kept}` : show(value.bytes)
+  if (typeof value === 'object' && 'handle' in value) return value.handle
+  if (typeof value === 'object' && 'bytes' in value) return value.bytes ? `at ${show(value.bytes)}` : 'null'
+  return value instanceof Uint8Array ? JSON.stringify(decode(value)) : `${value}`
 }

@@ -1,0 +1,306 @@
+// The mailboxes: what the host and the agents send a node, the reports that bring a request's result to
+// its recipients, and `serve`, which turns a node's mail into commands for its engine.
+namespace tree
+
+/// Who reads the result of a request.
+@derive(Copy)
+pub enum Target {
+    Host
+    Parent
+    Node { id: u32 }
+}
+
+/// The recipients that `n` names, one or a list of 1 to 16: `"host"`, `"parent"` or an id.
+pub fn targets_of(d: core.json.Doc, n: u32) -> Option<Vec<Target>> {
+    if d.kind(n) != .Array { return .Some([target_of(d, n)?]) }
+    let count = d.count(n).to_u64()
+    if count == 0 || count > MAX_TARGETS { return .None }
+    let targets: Vec<Target> = []
+    let next = d.first(n)
+    while next is .Some(at) {
+        targets.push(target_of(d, at)?)
+        next = d.next(n, at)
+    }
+    .Some(targets)
+}
+
+fn target_of(d: core.json.Doc, n: u32) -> Option<Target> {
+    match d.kind(n) {
+        .Number => .Some(.Node(uint_of(d, n)?)),
+        .String if d.text(n) == b"parent" => .Some(.Parent),
+        .String if d.text(n) == b"host" => .Some(.Host),
+        .Null | .False | .True | .String | .Array | .Object => .None,
+    }
+}
+
+/// The ids of `targets` in order, each once. The host is no node, so it has none.
+fn resolve(parent: u32, targets: [Target]) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for target in targets {
+        match target {
+            .Host => {},
+            .Parent => add_id(mut ids, parent),
+            .Node(id) => add_id(mut ids, id),
+        }
+    }
+    ids.sort()
+    ids
+}
+
+fn add_id(mut ids: Vec<u32>, id: u32) { if !ids.contains(id) { ids.push(id) } }
+
+/// Whether every one of `ids` is an open node.
+fn Table.reaches(t: Table, ids: [u32]) -> bool {
+    for id in ids { if !t.has(id) || !t.status(id).is_open() { return false } }
+    true
+}
+
+/// Appends `mail` to the node's mailbox and wakes its host for it. False when nothing can run the node,
+/// and the mail stays for the caller to drop.
+fn Table.post(mut t: Table, id: u32, move mail: Mail) -> bool needs { Hooks } {
+    t.agents[id.to_u64()].mail.push(move mail)
+    if !t.status(id).is_open() { return true }
+    t.state.nodes[id.to_u64()].parked = false
+    Hooks.post(id)
+}
+
+fn Table.unpost(mut t: Table, id: u32) {
+    let last = t.agents[id.to_u64()].mail.len() - 1
+    t.agents[id.to_u64()].mail.truncate(last)
+}
+
+const HOST_PREFIX: str = "host-message-id-"
+
+/// Sends the host's `prompt` to child `id`, or says why the tree refused it. An idle child starts a
+/// conversation on it. A running one reads it after its turn, or now with `steer`, which joins a turn
+/// that the parent assigned. `request` names the prompt, and only a named one has recipients.
+pub fn Table.submit(mut t: Table, id: u32, prompt: [u8], steer: bool, request: Option<[u8]>, completion: [Target]) -> Option<core.tree.Refusal> needs { Hooks } {
+    if id == core.tree.ROOT { return .Some(.Itself) }
+    if !t.has(id) { return .Some(.Unknown) }
+    let status = t.status(id)
+    if !status.is_open() { return .Some(.Closing) }
+    if status == .Pending { return .Some(.NotStarted) }
+    let route = resolve(t.state.node(id).parent, completion)
+    if !t.reaches(route) { return .Some(.Unknown) }
+    let at = id.to_u64()
+    let unread = t.state.limits.unread.to_u64()
+    if !route.is_empty() {
+        if steer || request.is_none() { return .Some(.Unknown) }
+        if route.contains(id) { return .Some(.Itself) }
+        if t.agents[at].reports.len() >= unread { return .Some(.UnreadFull) }
+    }
+    if t.wake_refusal(id) is .Some(r) { return .Some(r) }
+    let assigned = status == .Running
+    let now = steer && (assigned || t.agents[at].chat)
+    // The steer joins the turn through the core, as an urgent message of an agent does.
+    if assigned && steer {
+        if t.state.step(.Message { source: core.tree.HOST, target: id }) is .Refused(r) { return .Some(r) }
+        t.state.step(.Read { node: id, pending: [t.messages.wrapping_add(1)] })
+    }
+    if !now || request.is_some() {
+        // A prompt that waits is bounded as a node's unread messages are (E2).
+        let queued: u64 = 0
+        for m in t.agents[at].mail { if m is .Submission { .. } { queued += 1 } }
+        if queued >= unread { return .Some(.UnreadFull) }
+    }
+    let key: Vec<u8> = match request {
+        .Some(name) => {
+            let named = std.bytes.of_str(HOST_PREFIX)
+            named.push_bytes(name)
+            named
+        },
+        .None => {
+            t.messages = t.messages.wrapping_add(1)
+            t.save(id)
+            std.bytes.of_str("host-message-${t.messages}")
+        },
+    }
+    if !route.is_empty() { t.track(id, key, route) }
+    let text = prompt.to_vec()
+    push_context(mut text, t.agents[at].model, t.agents[at].thinking)
+    let command = send(key, text, .Some(now))
+    if !t.post(id, .Submission { id: key, command, steer: now }) {
+        t.unpost(id)
+        if !route.is_empty() { t.agents[at].reports.truncate(t.agents[at].reports.len() - 1) }
+        return .Some(.Full)
+    }
+    if !route.is_empty() { t.save(id) }
+    .None
+}
+
+/// Removes a named prompt that no engine has yet. Once served, only that engine can cancel it.
+pub fn Table.withdraw(mut t: Table, id: u32, request: [u8]) -> bool needs { Hooks } {
+    if id == core.tree.ROOT { return false }
+    let at = id.to_u64()
+    let key = std.bytes.of_str(HOST_PREFIX)
+    key.push_bytes(request)
+    let found = t.agents[at].mail.find_index { m => m is .Submission { id: name, .. } && name == key }
+    let .Some(index) = found else { return false }
+    if t.report_index(id, key) is .Some(report) {
+        t.agents[at].reports.try_remove(report)
+        t.save(id)
+    }
+    t.agents[at].mail.try_remove(index)
+    true
+}
+
+/// Follows the request `key` of node `id` until its result reaches `route`. The serial belongs to the
+/// tree, since a caller can use a request id again.
+fn Table.track(mut t: Table, id: u32, key: [u8], route: [u32]) {
+    assert !route.is_empty()
+    t.messages = t.messages.wrapping_add(1)
+    t.agents[id.to_u64()].reports.push(Report { serial: t.messages, key: key.to_vec(), targets: route.to_vec() })
+}
+
+/// The report that waits for the turn of request `key`.
+fn Table.report_index(t: Table, id: u32, key: [u8]) -> Option<u64> {
+    t.agents[id.to_u64()].reports.find_index { r => r.text.is_none() && r.key == key }
+}
+
+const REPORT_PREFIX: str = "host-message-notice-"
+
+/// The request id under which a recipient reads a report, which its journal keeps.
+fn receipt(id: u32, serial: u64) -> Vec<u8> { std.bytes.of_str("$REPORT_PREFIX$id.$serial.") }
+
+/// Sends report `index` of node `id` to `to` as a private turn, whose reply starts no other report.
+fn Table.deliver_report(mut t: Table, id: u32, index: u64, to: u32) needs { Hooks } {
+    let at = id.to_u64()
+    if index >= t.agents[at].reports.len() { return }
+    let key = receipt(id, t.agents[at].reports[index].serial)
+    if !t.status(to).is_open() { return t.acknowledge(to, key) }
+    if t.wake_refusal(to).is_some() || t.agents[to.to_u64()].mail.len() >= t.state.limits.unread.to_u64() {
+        add_id(mut t.agents[at].reports[index].deferred, to)
+        t.backpressure = true
+        return
+    }
+    let command = match t.agents[at].reports[index].text {
+        .Some(text) => send(key, text, .Some(false)),
+        .None => { return },
+    }
+    if !t.post(to, .Submission { id: key, command, steer: false }) { t.unpost(to) }
+}
+
+/// Tries the deferred reports again. A parked recipient can take the place that a sender just left. The
+/// log keeps the recipients, so a restart needs no second queue.
+fn Table.resume_reports(mut t: Table) needs { Hooks } {
+    if !t.backpressure { return }
+    t.backpressure = false
+    for at in 1..t.agents.len() {
+        let i = t.agents[at].reports.len()
+        while i > 0 {
+            i -= 1
+            let pending = std.mem.replace(mut t.agents[at].reports[i].deferred, [])
+            for to in pending { t.deliver_report(at.to_u32(), i, to) }
+        }
+    }
+}
+
+/// Node `to` started the turn of the report that `key` names, so the report has one recipient less.
+fn Table.acknowledge(mut t: Table, to: u32, key: [u8]) needs { Hooks } {
+    let rest = key[REPORT_PREFIX.len()..]
+    let .Some(dot) = std.bytes.find_byte_opt(rest, '.') else { return }
+    let .Some(from) = core.json.plain_uint(rest[..dot], std.u32.MAX.to_u64()) else { return }
+    let id = from.to_u32()
+    if id == core.tree.ROOT || !t.has(id) { return }
+    let at = from
+    let found = t.agents[at].reports.find_index { r => r.text.is_some() && receipt(id, r.serial) == key }
+    let .Some(i) = found else { return }
+    let .Some(place) = t.agents[at].reports[i].targets.find_index { target => target == to } else { return }
+    let _ = try t.agents[at].reports[i].targets.swap_remove(place)
+    if t.agents[at].reports[i].targets.is_empty() { t.agents[at].reports.try_remove(i) }
+    t.save(id)
+}
+
+/// What `serve` moves to the engine: whether the running turn is canceled first, and commands in order.
+pub struct Served {
+    pub cancel: bool = false
+    pub commands: Vec<Vec<u8>> = []
+}
+
+/// Moves the node's mail into commands for its engine. `idle` tells that its engine runs no turn. The
+/// completions in the mail go as one prompt, steered into a running turn or starting one. A close or an
+/// interrupt cancels the running turn once.
+pub fn Table.serve(mut t: Table, id: u32, idle: bool) -> Served needs { Hooks } {
+    let at = id.to_u64()
+    let out = Served {}
+    // One cancel for each turn: a journaled engine stores the cancel's outcome before it goes idle, so
+    // the host goes on to the store instead of canceling again.
+    if idle { t.agents[at].cancel_sent = false }
+    let told = t.agents[at].close || t.agents[at].interrupt
+    out.cancel = told && !idle && !t.agents[at].cancel_sent
+    if out.cancel { t.agents[at].cancel_sent = true }
+    // A closing node starts nothing more, and its mail is dropped when it stops.
+    if t.agents[at].close { return out }
+    // A turn that was sent its cancel takes no steers.
+    let steer = !idle && !t.agents[at].cancel_sent
+    let assigned: Vec<u32> = []
+    let chats: Vec<u32> = []
+    let kept: Vec<Mail> = []
+    for m in move std.mem.replace(mut t.agents[at].mail, []) {
+        match move m {
+            .Command(bytes) => out.commands.push(bytes),
+            .Submission { id: name, command, steer: now } => {
+                if now || (idle && out.commands.is_empty()) {
+                    out.commands.push(command)
+                } else {
+                    kept.push(.Submission { id: name, command, steer: now })
+                }
+            },
+            // A child that finished again before its parent read the first revision is listed once. A
+            // conversation takes no completions of an assigned child, and an assigned turn none of a child
+            // that was spawned in a conversation (D-10).
+            .Completion(child) => {
+                let to_chat = t.agents[child.to_u64()].to_chat
+                if !idle && t.agents[at].chat != to_chat {
+                    kept.push(.Completion(child))
+                } else if to_chat {
+                    add_id(mut chats, child)
+                } else {
+                    add_id(mut assigned, child)
+                }
+            },
+            .Message { prompt, id: seq, peer } => {
+                let request = "agent-message-$seq"
+                if id == core.tree.ROOT && (idle || steer) {
+                    t.state.step(.Read { node: id, pending: [seq] })
+                    out.commands.push(send(request, prompt, .Some(!idle)))
+                } else if idle {
+                    // A peer's message to a completed node asks for a new result only if it changes.
+                    let follow_up = peer && t.status(id) == .Completed
+                    if follow_up { t.agents[at].follow_up = true }
+                    let text = prompt.clone()
+                    text.push_bytes("\n\n")
+                    text.push_bytes(if follow_up { FOLLOW_UP } else { REMINDER })
+                    push_context(mut text, t.agents[at].model, t.agents[at].thinking)
+                    out.commands.push(send(request, text, .None))
+                } else {
+                    kept.push(.Message { prompt, id: seq, peer })
+                }
+            },
+        }
+    }
+    t.agents[at].mail = kept
+    if !assigned.is_empty() { out.commands.push(t.complete(id, assigned, "agent-completion-", steer)) }
+    if !chats.is_empty() { out.commands.push(t.complete(id, chats, "host-message-agent-completion-", steer)) }
+    // A private turn leaves the assigned status as it is. The row clears the idle mark before the node's
+    // journal takes work, even if the process dies before the turn starts.
+    if idle && !out.commands.is_empty() && !t.agents[at].create_id.is_empty() && t.is_done(id) { t.save(id) }
+    out
+}
+
+/// The command that brings node `id` the completions of `children`. Its request id holds their keys,
+/// `N.R+N.R`, which the node's journal keeps with the turn, so a restore finds them (E3).
+fn Table.complete(mut t: Table, id: u32, children: [u32], prefix: str, steer: bool) -> Vec<u8> needs { Hooks } {
+    let text = t.completion_prompt(children)
+    for child in children { t.agents[child.to_u64()].received = t.state.node(child).revision }
+    let request = std.bytes.of_str(prefix)
+    for i in 0..children.len() {
+        let child = children[i]
+        if i > 0 { request.push('+') }
+        request.push_bytes("$child.${t.state.node(child).revision}")
+        t.save(child)
+    }
+    if t.retries > 0 { request.push_bytes("~${t.retries}") }
+    if steer { for child in children { t.agents[id.to_u64()].steered.push((child, t.state.node(child).revision)) } }
+    send(request, text, .Some(steer))
+}

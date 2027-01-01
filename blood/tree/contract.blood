@@ -1,0 +1,285 @@
+// The output contract of a spawned agent: the JSON Schema that its nodes stand for, and the check of an
+// output against that schema. A contract and an output nest as deep as a model wrote them, so both walks
+// hold their own stack. Their order is the order of the errors that a model reads.
+namespace tree
+
+@derive(Copy)
+enum BadContract {
+    Invalid
+    Duplicate
+    EmptyEnum
+}
+
+const KINDS: [str; 9] = ["object", "array", "string", "string_enum", "integer", "number", "boolean", "null", "any"]
+
+/// What is left to write of a schema.
+enum Part {
+    Node { n: u32 }
+    /// A field of an object, whose name and node follow.
+    Field { n: u32, first: bool }
+    Text { bytes: Vec<u8> }
+}
+
+/// The JSON Schema of the contract `n`, with an object's fields sorted by name. An object without fields
+/// has an empty schema, where src/tree/tree.zig at 1ae7751b traps.
+fn contract_schema(d: core.json.Doc, n: u32) -> Vec<u8> fails { BadContract } {
+    let out: Vec<u8> = []
+    let left: Vec<Part> = [Part.Node(n)]
+    while (try left.pop()).ok() is .Some(part) {
+        match move part {
+            .Text(bytes) => { out.push_bytes(bytes) },
+            .Field { n: field, first } => {
+                if !first { out.push(',') }
+                core.json.push_string(mut out, d.get_text(field, "name") ?? [])
+                out.push(':')
+                left.push(.Node(d.get(field, "schema") ?? fail BadContract.Invalid))
+            },
+            .Node(at) => push_contract(mut out, mut left, d, at)?,
+        }
+    }
+    out
+}
+
+fn push_contract(mut out: Vec<u8>, mut left: Vec<Part>, d: core.json.Doc, n: u32) fails { BadContract } {
+    let kind = d.get_text(n, "kind") ?? fail BadContract.Invalid
+    if !is_kind(kind) { fail BadContract.Invalid }
+    if kind == b"object" {
+        let fields = fields_of(d, n)?
+        out.push_bytes("{\"type\":\"object\",\"properties\":{")
+        left.push(.Text(object_end(d, fields)))
+        for i in 0..fields.len() {
+            let at = fields.len() - 1 - i
+            left.push(.Field { n: fields[at], first: at == 0 })
+        }
+    } else if kind == b"array" {
+        let items = d.get(n, "items") ?? fail BadContract.Invalid
+        out.push_bytes("{\"type\":\"array\",\"items\":")
+        left.push(.Text(b"}"))
+        left.push(.Node(items))
+    } else if kind == b"string_enum" {
+        let values = d.get(n, "values") ?? fail BadContract.Invalid
+        if d.kind(values) != .Array { fail BadContract.Invalid }
+        if d.count(values) == 0 { fail BadContract.EmptyEnum }
+        out.push_bytes("{\"type\":\"string\",\"enum\":")
+        core.json.push_value(mut out, d, values)
+        out.push('}')
+    } else if kind == b"any" {
+        out.push_bytes("true")
+    } else {
+        out.push_bytes("{\"type\":\"")
+        out.push_bytes(kind)
+        out.push_bytes("\"}")
+    }
+}
+
+fn is_kind(name: [u8]) -> bool {
+    for kind in KINDS { if std.slice.eq(name, kind) { return true } }
+    false
+}
+
+/// The fields of an object contract by name, each named once.
+fn fields_of(d: core.json.Doc, n: u32) -> Vec<u32> fails { BadContract } {
+    let list = d.get(n, "fields") ?? fail BadContract.Invalid
+    if d.kind(list) != .Array { fail BadContract.Invalid }
+    let fields: Vec<u32> = []
+    let next = d.first(list)
+    while next is .Some(at) {
+        next = d.next(list, at)
+        if d.get_text(at, "name").is_none() { fail BadContract.Invalid }
+        fields.push(at)
+    }
+    fields.sort_by { a, b => std.bytes.cmp(d.get_text(a, "name") ?? [], d.get_text(b, "name") ?? []) }
+    for i in 1..fields.len() {
+        if (d.get_text(fields[i - 1], "name") ?? []) == (d.get_text(fields[i], "name") ?? []) { fail BadContract.Duplicate }
+    }
+    fields
+}
+
+fn object_end(d: core.json.Doc, fields: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = b"},\"required\":["
+    let first = true
+    for field in fields {
+        if !flag_field(d, field, "required") { continue }
+        if !first { out.push(',') }
+        first = false
+        core.json.push_string(mut out, d.get_text(field, "name") ?? [])
+    }
+    out.push_bytes("],\"additionalProperties\":false}")
+    out
+}
+
+/// The most failures that a model reads of one output.
+const MAX_FAILURES: u32 = 4
+
+/// A value to check against a schema. `up` is the pair that holds both, and `index` the place of the
+/// value in an array.
+@derive(Copy)
+struct Pair {
+    up: u32
+    schema: u32
+    value: u32
+    index: u32 = 0
+}
+
+/// One check of a value of the document `d` against the schema in `s`.
+struct Check {
+    pairs: Vec<Pair>
+    failures: Vec<u8> = []
+    count: u32 = 0
+    holds: bool = true
+}
+
+/// Checks the value `n` of `d` against the subset of JSON Schema that `contract_schema` writes. None
+/// when it holds, else each failure as ` instance PATH: schema PATH.`, at most four.
+fn failures_of(s: core.json.Doc, d: core.json.Doc, n: u32) -> Option<Vec<u8>> {
+    let c = Check { pairs: [Pair { up: 0, schema: core.json.ROOT, value: n }] }
+    // The pairs to check, the next one last. The flag tells that a pair's members are done.
+    let left: Vec<(u32, bool)> = [(0, false)]
+    while (try left.pop()).ok() is .Some((at, done)) {
+        if done {
+            c.check_members(s, d, at)
+        } else if c.check_value(s, d, at) {
+            left.push((at, true))
+            let from = c.pairs.len()
+            c.push_below(s, d, at)
+            let to = c.pairs.len()
+            for i in from..to { left.push(((to - 1 - (i - from)).to_u32(), false)) }
+        }
+    }
+    if c.holds { return .None }
+    let Check { failures, .. } = move c
+    .Some(failures)
+}
+
+/// Checks the pair's own type and `enum`, and returns whether its members count.
+fn Check.check_value(mut c: Check, s: core.json.Doc, d: core.json.Doc, at: u32) -> bool {
+    let p = c.pairs[at.to_u64()]
+    match s.kind(p.schema) {
+        .False => {
+            c.holds = false
+            return false
+        },
+        .Object => {},
+        .Null | .True | .Number | .String | .Array => { return false },
+    }
+    if s.get_text(p.schema, "type") is .Some(kind) {
+        if !is_type(d, p.value, kind) {
+            c.add(s, d, at, "type")
+            return false
+        }
+    }
+    if s.get(p.schema, "enum") is .Some(values) {
+        if s.kind(values) == .Array && !lists(s, values, d, p.value) { c.add(s, d, at, "enum") }
+    }
+    true
+}
+
+/// Whether the string array `list` holds the string `n`.
+fn lists(s: core.json.Doc, list: u32, d: core.json.Doc, n: u32) -> bool {
+    if d.kind(n) != .String { return false }
+    let next = s.first(list)
+    while next is .Some(at) {
+        next = s.next(list, at)
+        if s.kind(at) == .String && s.text(at) == d.text(n) { return true }
+    }
+    false
+}
+
+/// Whether `n` is of the schema type `kind`. A type of another name holds for each value.
+fn is_type(d: core.json.Doc, n: u32, kind: [u8]) -> bool {
+    let is = d.kind(n)
+    if kind == b"object" { return is == .Object }
+    if kind == b"array" { return is == .Array }
+    if kind == b"string" { return is == .String }
+    if kind == b"boolean" { return is == .True || is == .False }
+    if kind == b"null" { return is == .Null }
+    if kind == b"number" { return is == .Number }
+    if kind == b"integer" { return is == .Number && is_integer(d.text(n)) }
+    true
+}
+
+/// Whether a number has no fraction as an f64, so `1.0` and `1e3` are integers.
+fn is_integer(text: [u8]) -> bool {
+    let plain = true
+    for b in text { if b == '.' || b == 'e' || b == 'E' { plain = false } }
+    if plain { return true }
+    let .Ok(v) = try std.num.parse_f64_bytes(text) else { return false }
+    v == v.floor()
+}
+
+/// Adds the pairs of the value's members and the schemas that the pair's schema has for them.
+fn Check.push_below(mut c: Check, s: core.json.Doc, d: core.json.Doc, at: u32) {
+    let p = c.pairs[at.to_u64()]
+    if d.kind(p.value) == .Object {
+        let .Some(props) = s.get(p.schema, "properties") else { return }
+        if s.kind(props) != .Object { return }
+        let next = s.first(props)
+        while next is .Some(schema) {
+            next = s.next(props, schema)
+            if d.get(p.value, s.key(schema)) is .Some(value) { c.pairs.push(Pair { up: at, schema, value }) }
+        }
+    } else if d.kind(p.value) == .Array {
+        let .Some(schema) = s.get(p.schema, "items") else { return }
+        let next = d.first(p.value)
+        let index: u32 = 0
+        while next is .Some(value) {
+            next = d.next(p.value, value)
+            c.pairs.push(Pair { up: at, schema, value, index })
+            index += 1
+        }
+    }
+}
+
+/// Checks which members an object has.
+fn Check.check_members(mut c: Check, s: core.json.Doc, d: core.json.Doc, at: u32) {
+    let p = c.pairs[at.to_u64()]
+    if d.kind(p.value) != .Object { return }
+    if s.get(p.schema, "required") is .Some(list) {
+        let next: Option<u32> = if s.kind(list) == .Array { s.first(list) } else { .None }
+        while next is .Some(name) {
+            next = s.next(list, name)
+            if s.kind(name) == .String && d.get(p.value, s.text(name)).is_none() { c.add(s, d, at, "required") }
+        }
+    }
+    let .Some(extra) = s.get(p.schema, "additionalProperties") else { return }
+    if s.kind(extra) != .False { return }
+    let props = s.get(p.schema, "properties")
+    let next = d.first(p.value)
+    while next is .Some(value) {
+        next = d.next(p.value, value)
+        let known = match props {
+            .Some(list) => s.get(list, d.key(value)).is_some(),
+            .None => false,
+        }
+        if !known { c.add(s, d, at, "additionalProperties") }
+    }
+}
+
+fn Check.add(mut c: Check, s: core.json.Doc, d: core.json.Doc, at: u32, keyword: str) {
+    c.holds = false
+    c.count += 1
+    if c.count > MAX_FAILURES { return }
+    let path: Vec<Pair> = []
+    let i = at.to_u64()
+    while i != 0 {
+        path.push(c.pairs[i])
+        i = c.pairs[i].up.to_u64()
+    }
+    path.reverse()
+    let line: Vec<u8> = b" instance "
+    for p in path {
+        line.push('/')
+        if c.in_object(d, p) { line.push_bytes(d.key(p.value)) } else { core.json.push_uint(mut line, p.index.to_u64()) }
+    }
+    line.push_bytes(": schema ")
+    for p in path {
+        line.push_bytes(if c.in_object(d, p) { "/properties/" } else { "/items" })
+        if c.in_object(d, p) { line.push_bytes(s.key(p.schema)) }
+    }
+    line.push('/')
+    line.push_bytes(keyword)
+    line.push('.')
+    c.failures.push_bytes(line)
+}
+
+fn Check.in_object(c: Check, d: core.json.Doc, p: Pair) -> bool { d.kind(c.pairs[p.up.to_u64()].value) == .Object }

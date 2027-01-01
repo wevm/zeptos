@@ -1,0 +1,50 @@
+[
+  {
+    "name": "forgotten-attempt",
+    "file": "blood/core/follow/follow.blood",
+    "find": "if s.entries[i].sending { s.entries[i].fresh = false }",
+    "replace": "if s.entries[i].sending && !s.holding { s.entries[i].fresh = false }"
+  },
+  {
+    "name": "drop-on-answer",
+    "file": "blood/core/follow/follow.blood",
+    "find": "if e.admitted && e.shown {",
+    "replace": "if e.admitted {"
+  },
+  {
+    "name": "files-behind",
+    "file": "blood/remote/device.blood",
+    "find": "if input.held < input.files.len() {",
+    "replace": "if input.held + 1 < input.files.len() {"
+  },
+  {
+    "name": "missed-rebuild",
+    "file": "blood/remote/device.blood",
+    "find": "    if d.state.find(id) is .Some(_) { d.rebuild() }\n",
+    "replace": ""
+  },
+  {
+    "name": "late-row-on-its-way",
+    "file": "blood/remote/device.blood",
+    "find": "!= .Some(seq) || d.state.entries[i].admitted { return }",
+    "replace": "!= .Some(seq) { return }"
+  },
+  {
+    "name": "always-empty",
+    "file": "blood/remote/device.blood",
+    "find": "if d.inputs.len() == 1 {",
+    "replace": "if d.inputs.len() <= 2 {"
+  },
+  {
+    "name": "loose-base64",
+    "file": "blood/remote/files.blood",
+    "find": "if bits & 15 != 0 { return .None }",
+    "replace": "if bits & 3 != 0 { return .None }"
+  },
+  {
+    "name": "fence-of-another",
+    "file": "blood/remote/rules.blood",
+    "find": " || fence[6..] != session {",
+    "replace": " {"
+  }
+]

@@ -49,7 +49,7 @@ const images = [
   '%PDF-1.4\n<</Type/Pages/Count 2>>endobj', '%PDF-1.4\n<</Type /Pages /Count 11>>endobj<</Type/Page>>endobj', '%PDF-1.4\n<</Type/Catalog>>endobj', '%PDF-1.4 <<>>stream/Type/Pages/Count 20 endobj <</Type/Font/Type/Pages/Count 4294967296>>endobj',
 ] as const
 
-export function* calls(random: Random.Random): Iterable<Module.Call> {
+export function* calls(random: Random.Random): Generator<Module.Call, void, Module.Answer> {
   const list = <item>(most: number, item: () => item) => Array.from({ length: random.below(most + 1) }, item)
   const damaged = (text: string | Uint8Array) => {
     const value = typeof text === 'string' ? encoder.encode(text) : text
@@ -273,6 +273,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
             ['version', maybe(2, () => random.pick(['null', '"v1"', '1', '[1,2]']))],
           ]))
 
+    const w: Module.Handle = { handle: 'w' }
     const first = [...list(6, () => { const at = random.pick(names); return put(at, content(at)) }), ...list(14, change), ...list(6, rulesOf)]
     yield {
       act: (disk) => {
@@ -280,12 +281,10 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
         disk.folder(base === '' ? '/' : base)
         acts(first)(disk)
       },
-      keep: 'w',
       name: 'open',
-      returns: 'handle',
+      returns: w,
       values: [bytesOf(random.chance(60) ? random.pick(['', 'w']) : root)],
     }
-    const w = { kept: 'w' } as const
     // A busy session starts more tasks than a workspace tracks.
     const busy = random.chance(15)
     for (let left = (busy ? 150 : 20) + random.below(60); left > 0; left--) {
@@ -311,7 +310,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
         const name = random.pick(['TaskStop', 'Grep', 'Glob', 'Bash', 'Task', '', 'read', 'é'])
         yield { act, name: 'run', returns: 'result', values: [w, damaged(name), object([['task_id', maybe(2, () => quote(random.pick(['b1', ...ids])))], ['command', maybe(3, () => '"ls"')]]), 0] }
       } else if (kind === 13)
-        yield { act, name: 'read_room', returns: 'none', values: [w, random.pick([0n, 10n, 25_000n, 25_001n, 90_000n, 2_000_000n, 2n ** 63n, 2n ** 64n - 1n, 2n ** 64n - 1n])] }
+        yield { act, name: 'read_room', returns: 'nothing', values: [w, random.pick([0n, 10n, 25_000n, 25_001n, 90_000n, 2_000_000n, 2n ** 63n, 2n ** 64n - 1n, 2n ** 64n - 1n])] }
       else if (kind < 17) {
         if (random.chance(2)) {
           const key = `c${keys++}`
@@ -343,10 +342,10 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
           running.push(plan.id)
         }
         const cwd = random.pick([`${base}/src`, '/tmp', '/tmp\n', '/nowhere', '', 'src', '/é\xff', `/${'n'.repeat(4096)}`])
-        yield { act: write, name: 'bash_finish', returns: 'result', values: [w, { kept: plan.key }, text, random.chance(3) ? output() : bytesOf(''), ended, random.pick([0, 0, 1, 2, 9, 130, -5, 2147483647]), random.chance(2) ? 8 : random.below(32), bytesOf(cwd)] }
+        yield { act: write, name: 'bash_finish', returns: 'result', values: [w, { handle: plan.key }, text, random.chance(3) ? output() : bytesOf(''), ended, random.pick([0, 0, 1, 2, 9, 130, -5, 2147483647]), random.chance(2) ? 8 : random.below(32), bytesOf(cwd)] }
       } else if (kind < 25 && plans.length > 0) {
         const plan = plans.splice(random.below(plans.length), 1)[0]!
-        yield { name: 'result_free', returns: 'none', values: [{ kept: plan.key }] }
+        yield { name: 'result_free', returns: 'nothing', values: [{ handle: plan.key }] }
       } else if (kind < 27) {
         const id = idOf()
         const named = { bytes: bytesOf(id) }
@@ -395,17 +394,17 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
         })
         const edit = tree === undefined ? undefined : acts(changes)
         const text = output()
-        if (tree !== undefined && !random.chance(9)) yield { act: edit, name: 'delegate_finish', returns: 'result', values: [{ kept: key }, text, random.pick([0, 1, 126, 137, 4294967295])] }
-        else yield { name: 'codex_finish', returns: 'result', values: [{ kept: key }, text, random.pick([0, 1, 137, 4294967295]), random.pick([0n, 49_999n, 50_000n, 1_234_567_890n, 3n * 10n ** 12n, 2n ** 64n - 1n]), random.below(2 ** 32), bytesOf(random.pick(['', 'sol', 'other'])), random.pick([0n, 1n, 5n, 10_000n, 2n ** 64n - 1n])] }
+        if (tree !== undefined && !random.chance(9)) yield { act: edit, name: 'delegate_finish', returns: 'result', values: [{ handle: key }, text, random.pick([0, 1, 126, 137, 4294967295])] }
+        else yield { name: 'codex_finish', returns: 'result', values: [{ handle: key }, text, random.pick([0, 1, 137, 4294967295]), random.pick([0n, 49_999n, 50_000n, 1_234_567_890n, 3n * 10n ** 12n, 2n ** 64n - 1n]), random.below(2 ** 32), bytesOf(random.pick(['', 'sol', 'other'])), random.pick([0n, 1n, 5n, 10_000n, 2n ** 64n - 1n])] }
         if (random.chance(2)) {
           commands.splice(at, 1)
-          yield { name: 'result_free', returns: 'none', values: [{ kept: key }] }
+          yield { name: 'result_free', returns: 'nothing', values: [{ handle: key }] }
         }
       }
     }
     // A plan ends before its workspace does.
-    for (const { key } of [...plans, ...commands]) yield { name: 'result_free', returns: 'none', values: [{ kept: key }] }
-    yield { name: 'close', returns: 'none', values: [w] }
+    for (const { key } of [...plans, ...commands]) yield { name: 'result_free', returns: 'nothing', values: [{ handle: key }] }
+    yield { name: 'close', returns: 'nothing', values: [w] }
   }
 }
 

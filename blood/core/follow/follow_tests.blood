@@ -1,0 +1,701 @@
+// The follow core against `specs/009-follow/tla/Follow.tla`: devices that share a session, its inbox, its
+// journal and its log, and every order of their steps. Each device decides with the shipped `step`, and the
+// brain decides with the one of `core.inbox` whether a request is new. The world around them carries the
+// plans out as a host does.
+//
+// `Bug` plants one defect in a core, one or more for each law.
+namespace core.follow.tests
+
+@derive(Copy, Eq, Hash)
+priv enum Ent { None, Pending, Done, Refused, Full }
+
+@derive(Copy, Eq, Hash)
+priv enum Msg { Queued, Claimed, Admitted, Answered, Refused }
+
+/// A message of the inbox: its input, how it stands, and the term that claimed it.
+@derive(Copy, Eq, Hash)
+priv struct Row { e: u8, st: Msg = .Queued, by: u8 = 0 }
+
+/// What the spec holds of one input. `at`, `ack` and `fresh` are what the core of its device last said, as
+/// `sent`, `admitted` and `fresh`.
+@derive(Copy, Eq, Hash)
+priv struct Input {
+    ent: Ent = .None
+    at: u8 = 0
+    ack: bool = false
+    fresh: bool = false
+    /// The core asked to drop it from the pending list.
+    due: bool = false
+}
+
+@derive(Eq, Hash)
+priv struct Device {
+    core: core.follow.State
+    open: bool = true
+    copy: Vec<u8> = []
+}
+
+/// The spec's variables. Inputs and devices count from 0, and the process after the devices is the fallback
+/// brain.
+@derive(Eq, Hash)
+priv struct World {
+    inputs: Vec<Input>
+    devices: Vec<Device>
+    box: Vec<Row> = []
+    journal: Vec<u8> = []
+    log: Vec<u8> = []
+    /// How many of the journal's requests ended their turn.
+    ran: u8 = 0
+    term: u8 = 0
+    live: bool = false
+    clean: bool = true
+    /// The term that each process believes it holds, or 0.
+    mine: Vec<u8>
+    woken: bool = false
+    crashes: u8 = 0
+    expires: u8 = 0
+    refuses: u8 = 0
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Act {
+    Submit { e: u8 }
+    Send { e: u8 }
+    Deny { e: u8 }
+    Withdraw { e: u8 }
+    ReadAnswer { e: u8 }
+    Lost { e: u8 }
+    Drop { e: u8 }
+    /// The device reads the log from position `from`.
+    Copy { d: u8, from: u8 }
+    Nudge { d: u8 }
+    CrashDevice { d: u8 }
+    Restart { d: u8 }
+    Direct { e: u8 }
+    /// The device reads message `i`, which an earlier process of it sent.
+    Found { e: u8, i: u8 }
+    Acquire { p: u8 }
+    Claim { p: u8 }
+    Admit { p: u8 }
+    Answer { p: u8 }
+    Refuse { p: u8 }
+    Run { p: u8 }
+    Expire { p: u8 }
+    Notice { p: u8 }
+    Publish { p: u8, e: u8 }
+    Release
+    CrashFallback
+    Lapse
+    /// No process does anything for a while.
+    Rest
+}
+
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    NeverResend
+    NeverWake
+    AdmitAgain
+    SendAhead
+    OldMessage
+    DropOnAnswer
+    DropOnRow
+    CopyPastGap
+    CopyHeldRows
+    DenySent
+    DenyAdmitted
+    ForgetSent
+    WithdrawSending
+    OldRefusal
+    NoCap
+    NeverRescue
+}
+
+@derive(Copy)
+priv struct Follow {
+    devices: u8 = 1
+    inputs: u8 = 2
+    /// The first device may be the brain. Otherwise only the fallback is.
+    brain: bool = true
+    /// The most messages that wait, and the most inputs that one device keeps.
+    cap: u32 = 1
+    pending: u32 = 2
+    crashes: u8 = 0
+    expires: u8 = 0
+    refuses: u8 = 0
+    bug: Bug = .None
+}
+
+/// `step`, with the planted defect.
+priv fn Follow.ask(m: Follow, mut s: core.follow.State, event: core.follow.Event) -> core.follow.Plan {
+    let found: Option<u64> = match event {
+        .Sent { id, .. } | .Denied(id) | .Withdraw(id) | .Dropped(id) | .Direct(id) | .Shown(id) => s.find(id),
+        .Message { seq, .. } => s.entries.find_index { e => e.sent == .Some(seq) },
+        _ => .None,
+    }
+    let at = found ?? s.entries.len()
+    let known = at < s.entries.len()
+    let plan: Option<core.follow.Plan> = match m.bug {
+        .NeverResend if event is .Message { ended: true, .. } => .Some(.None),
+        .OldMessage if event is .Sent { .. } && known => {
+            s.entries[at].sending = true
+            .None
+        },
+        .DenySent if event is .Denied(_) && known => {
+            s.entries[at].fresh = true
+            .None
+        },
+        .WithdrawSending if event is .Withdraw(_) && known => {
+            s.entries[at].sending = false
+            .None
+        },
+        .NoCap if event is .Submit(_) => {
+            s.limit = core.follow.MAX_PENDING
+            .None
+        },
+        .CopyPastGap => if event is .Rows { from, .. } && from > s.copied { .Some(.Copy(0)) } else { .None },
+        .CopyHeldRows => if event is .Rows { .. } && s.copied > 0 { .Some(.Copy(0)) } else { .None },
+        .OldRefusal if event is .Message { status: .Refused, .. } && !known && !s.entries.is_empty() => .Some(.Refuse(s.entries[0].id)),
+        .DenyAdmitted if event is .Lease(false) => {
+            for e in mut s.entries { e.admitting = false }
+            .None
+        },
+        .ForgetSent if event is .Next { .. } && s.holding => {
+            let before = s.clone()
+            let plan = core.follow.step(mut s, event)
+            for i in 0..s.entries.len() { s.entries[i].fresh = before.entries[i].fresh }
+            .Some(plan)
+        },
+        .SendAhead if event is .Next { .. } => {
+            // The inputs on their way are skipped as ones that the journal holds.
+            let before = s.clone()
+            for e in mut s.entries { if e.sent is .Some(_) { e.admitted = true } }
+            let plan = core.follow.step(mut s, event)
+            for i in 0..s.entries.len() { s.entries[i].admitted = before.entries[i].admitted }
+            .Some(plan)
+        },
+        .NeverWake | .NeverRescue if event is .Next { .. } => {
+            let waits = s.oldest() is .Some(_)
+            let cut = event is .Next { cut: true, .. }
+            let plan = core.follow.step(mut s, event)
+            .Some(if plan == .Wake && (if m.bug == .NeverWake { !cut } else { cut && !waits }) { .None } else { plan })
+        },
+        .DropOnAnswer | .DropOnRow if known => {
+            if event is .Dropped(_) {
+                s.entries[at].admitted = true
+                s.entries[at].shown = true
+            }
+            let plan = core.follow.step(mut s, event)
+            let asks = event is .Direct(_) | .Shown(_) | .Message { status: .Admitted, .. }
+            if asks && (if m.bug == .DropOnAnswer { s.entries[at].admitted } else { s.entries[at].shown }) { .Some(.Drop(s.entries[at].id)) } else { .Some(plan) }
+        },
+        _ => .None,
+    }
+    plan ?? core.follow.step(mut s, event)
+}
+
+priv fn World.queued(w: World) -> u32 {
+    let n: u32 = 0
+    for m in w.box { if m.st == .Queued { n += 1 } }
+    n
+}
+
+/// Process `p` holds the latest lease row, which the stores ask of each append.
+priv fn World.is_fenced(w: World, p: u8) -> bool { w.mine[p] != 0 && w.mine[p] == w.term }
+
+/// The message that process `p` claimed and has not answered.
+priv fn World.claim_of(w: World, p: u8) -> Option<u64> {
+    if w.mine[p] == 0 { return .None }
+    w.box.find_index { m => m.by == w.mine[p] && m.st is .Claimed | .Admitted }
+}
+
+/// Input `e` is the oldest of its device that the journal is not known to hold, and no message carries it.
+priv fn World.is_first(w: World, m: Follow, e: u8) -> bool {
+    for f: u8 in 0..e { if m.device(f) == m.device(e) && w.inputs[f].ent == .Pending && !w.inputs[f].ack { return false } }
+    w.inputs[e].ent == .Pending && !w.inputs[e].ack && w.inputs[e].at == 0
+}
+
+/// The inbox ended the message that device `d` waits for. A device reads that before it asks what is next.
+priv fn World.owes_look(w: World, m: Follow, d: u8) -> bool {
+    for e in 0..m.inputs {
+        let input = w.inputs[e]
+        if m.device(e) == d && input.ent == .Pending && !input.ack && input.at != 0 && w.box[input.at - 1].st != .Queued { return true }
+    }
+    false
+}
+
+priv fn Follow.device(m: Follow, e: u8) -> u8 { e % m.devices }
+
+/// What device `d` does next.
+priv fn World.next(mut w: World, m: Follow, d: u8) -> core.follow.Plan {
+    let event: core.follow.Event = w.look(m, d)
+    m.ask(mut w.devices[d].core, event)
+}
+
+priv fn World.look(w: World, m: Follow, d: u8) -> core.follow.Event {
+    .Next { unclaimed: w.queued(), limit: m.cap, live: w.live, cut: !w.live && !w.clean, current: w.devices[d].copy.len() == w.log.len() }
+}
+
+/// Reports `event` to device `d`, and keeps what its core asks for.
+priv fn World.tell(mut w: World, m: Follow, d: u8, event: core.follow.Event) -> core.follow.Plan {
+    let plan = m.ask(mut w.devices[d].core, event)
+    if plan is .Drop(id) { w.inputs[id - 1].due = true }
+    if plan is .Refuse(id) { w.inputs[id - 1].ent = .Refused }
+    for e in w.devices[d].core.entries {
+        let i = e.id - 1
+        w.inputs[i].at = (e.sent ?? 0).to_u8()
+        w.inputs[i].ack = e.admitted
+        w.inputs[i].fresh = e.fresh
+    }
+    plan
+}
+
+priv fn id_of(e: u8) -> u64 { e.to_u64() + 1 }
+
+impl verify.Named<Act> for Follow {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Submit(_) => "submit",
+            .Send(_) => "send",
+            .Deny(_) => "deny",
+            .Withdraw(_) => "withdraw",
+            .ReadAnswer(_) => "read-answer",
+            .Lost(_) => "lost",
+            .Drop(_) => "drop",
+            .Copy { .. } => "copy",
+            .Nudge(_) => "nudge",
+            .CrashDevice(_) => "crash-device",
+            .Restart(_) => "restart",
+            .Direct(_) => "direct",
+            .Found { .. } => "found",
+            .Acquire(_) => "acquire",
+            .Claim(_) => "claim",
+            .Admit(_) => "admit",
+            .Answer(_) => "answer",
+            .Refuse(_) => "refuse",
+            .Run(_) => "run",
+            .Expire(_) => "expire",
+            .Notice(_) => "notice",
+            .Publish { .. } => "publish",
+            .Release => "release",
+            .CrashFallback => "crash-fallback",
+            .Lapse => "lapse",
+            .Rest => "rest",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for Follow {
+    fn init(m: Self, mut out: Vec<World>) {
+        let devices: Vec<Device> = []
+        for _ in 0..m.devices { devices.push(Device { core: core.follow.State { limit: m.pending } }) }
+        out.push(World {
+            inputs: Vec.filled(m.inputs.to_u64(), Input {}),
+            devices,
+            mine: Vec.filled(m.devices.to_u64() + 1, 0),
+        })
+    }
+
+    // Each action comes with the part of its guard that costs no copy of the world.
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        let fallback = m.devices
+        for e in 0..m.inputs {
+            let input = w.inputs[e]
+            if input.ent == .None { out.push(.Submit(e)) }
+            if input.ent == .Pending && w.devices[m.device(e)].open {
+                out.push(.Withdraw(e))
+                if input.due { out.push(.Drop(e)) }
+                if !input.ack && input.at == 0 {
+                    out.push(.Send(e))
+                    out.push(.Deny(e))
+                    out.push(.Direct(e))
+                    for i in 0..w.box.len() { if w.box[i].e == e { out.push(.Found { e, i: i.to_u8() }) } }
+                }
+                if !input.ack && input.at != 0 {
+                    out.push(.ReadAnswer(e))
+                    out.push(.Lost(e))
+                }
+            }
+            if !w.log.contains(e) { for p in 0..fallback + 1 { if w.is_fenced(p) { out.push(.Publish { p, e }) } } }
+        }
+        for d in 0..m.devices {
+            let device = w.devices[d]
+            if device.open && device.copy.len() < w.log.len() { for from in 0..w.log.len().to_u8() { out.push(.Copy { d, from }) } }
+            if device.open && !w.live && !w.woken && w.mine[d] == 0 { out.push(.Nudge(d)) }
+            if device.open && w.crashes < m.crashes { out.push(.CrashDevice(d)) }
+            if !device.open { out.push(.Restart(d)) }
+        }
+        for p in 0..fallback + 1 {
+            let may = if p == fallback { w.woken } else { m.brain && p == 0 && w.devices[p].open }
+            if may && !w.live && w.mine[p] == 0 { out.push(.Acquire(p)) }
+            if w.mine[p] != 0 && !(w.is_fenced(p) && w.live) { out.push(.Notice(p)) }
+            if !w.is_fenced(p) { continue }
+            out.push(.Claim(p))
+            out.push(.Admit(p))
+            out.push(.Answer(p))
+            out.push(.Refuse(p))
+            out.push(.Run(p))
+            if w.live && w.expires < m.expires { out.push(.Expire(p)) }
+        }
+        if w.live && w.is_fenced(fallback) { out.push(.Release) }
+        if w.crashes < m.crashes && (w.mine[fallback] != 0 || w.woken) { out.push(.CrashFallback) }
+        if w.live && !w.mine.contains(w.term) { out.push(.Lapse) }
+        out.push(.Rest)
+    }
+
+    fn step(m: Self, before: World, a: Act) -> Option<World> {
+        let w = before.clone()
+        let fallback = m.devices
+        match a {
+            .Submit(e) => {
+                let d = m.device(e)
+                if !w.devices[d].open { return .None }
+                for f: u8 in 0..e { if m.device(f) == d && w.inputs[f].ent == .None { return .None } }
+                w.inputs[e].fresh = true
+                w.inputs[e].ent = match w.tell(m, d, .Submit(id_of(e))) {
+                    .Keep(_) => .Pending,
+                    _ => .Full,
+                }
+            },
+            .Send(e) => {
+                let d = m.device(e)
+                if w.mine[d] != 0 || w.next(m, d) != .Send(id_of(e)) { return .None }
+                w.box.push(Row { e })
+                let _ = w.tell(m, d, .Sent { id: id_of(e), seq: w.box.len() })
+                w.woken = w.woken || !w.live
+            },
+            .Deny(e) => {
+                let d = m.device(e)
+                if !w.is_first(m, e) || w.refuses == m.refuses { return .None }
+                if w.tell(m, d, .Denied(id_of(e))) == .None { return .None }
+                w.refuses += 1
+            },
+            .Withdraw(e) => {
+                let d = m.device(e)
+                if w.tell(m, d, .Withdraw(id_of(e))) == .None { return .None }
+            },
+            .ReadAnswer(e) | .Lost(e) => {
+                let d = m.device(e)
+                let input = w.inputs[e]
+                let row = w.box[input.at - 1]
+                let (status, ended): (core.follow.Status, bool) = match row.st {
+                    .Answered if a is .ReadAnswer(_) => (.Admitted, false),
+                    .Refused if a is .ReadAnswer(_) => (.Refused, false),
+                    .Claimed | .Admitted if a is .Lost(_) && (row.by != w.term || !w.live) => (.Claimed, true),
+                    _ => { return .None },
+                }
+                let _ = w.tell(m, d, .Message { seq: input.at.to_u64(), status, ended })
+            },
+            .Drop(e) => {
+                let d = m.device(e)
+                w.inputs[e].ent = .Done
+                w.inputs[e].due = false
+                let _ = w.tell(m, d, .Dropped(id_of(e)))
+            },
+            .Copy { d, from } => {
+                let length = w.log.len().to_u8()
+                let .Copy(skip) = w.tell(m, d, .Rows { from: from.to_u32(), count: (length - from).to_u32() }) else { return .None }
+                let e = w.log[from.to_u32() + skip]
+                w.devices[d].copy.push(e)
+                let _ = w.tell(m, d, .Copied(w.devices[d].copy.len().to_u32()))
+                if m.device(e) == d { let _ = w.tell(m, d, .Shown(id_of(e))) }
+            },
+            .Nudge(d) => {
+                if w.clean && w.owes_look(m, d) || w.next(m, d) != .Wake { return .None }
+                w.woken = true
+            },
+            .CrashDevice(d) => {
+                w.crashes += 1
+                w.mine[d] = 0
+                w.devices[d].open = false
+                w.devices[d].core = core.follow.State {}
+                for e in 0..m.inputs {
+                    if m.device(e) != d { continue }
+                    w.inputs[e].at = 0
+                    w.inputs[e].ack = false
+                    w.inputs[e].due = false
+                }
+            },
+            .Restart(d) => {
+                w.devices[d].open = true
+                w.devices[d].core = core.follow.State { limit: m.pending }
+                for e in 0..m.inputs {
+                    if m.device(e) == d && w.inputs[e].ent == .Pending { let _ = w.tell(m, d, .Restore { id: id_of(e), fresh: before.inputs[e].fresh }) }
+                }
+                let _ = w.tell(m, d, .Copied(w.devices[d].copy.len().to_u32()))
+                for e in before.devices[d].copy { if m.device(e) == d { let _ = w.tell(m, d, .Shown(id_of(e))) } }
+            },
+            .Found { e, i } => { let _ = w.tell(m, m.device(e), .Sent { id: id_of(e), seq: i.to_u64() + 1 }) },
+            .Direct(e) => {
+                let d = m.device(e)
+                if !w.is_fenced(d) || w.next(m, d) != .Admit(id_of(e)) { return .None }
+                if !w.journal.contains(e) { w.journal.push(e) }
+                let _ = w.tell(m, d, .Direct(id_of(e)))
+            },
+            .Acquire(p) => {
+                w.term += 1
+                w.mine[p] = w.term
+                w.live = true
+                w.clean = false
+                w.woken = false
+                if p != fallback { let _ = w.tell(m, p, .Lease(true)) }
+            },
+            .Claim(p) => {
+                if !w.live || w.claim_of(p) is .Some(_) { return .None }
+                let .Some(i) = w.box.find_index({ row => row.st == .Queued }) else { return .None }
+                w.box[i].st = .Claimed
+                w.box[i].by = w.mine[p]
+            },
+            .Admit(p) | .Answer(p) | .Refuse(p) => {
+                let .Some(i) = w.claim_of(p) else { return .None }
+                if (w.box[i].st == .Admitted) != (a is .Answer(_)) { return .None }
+                let e = w.box[i].e
+                let known = w.journal.contains(e)
+                w.box[i].st = match a {
+                    .Admit(_) => {
+                        let brain = core.inbox.State { role: .Owning, active: 1 }
+                        let plan = core.inbox.step(mut brain, .Handle { own: false, known: known && m.bug != .AdmitAgain })
+                        if plan == .Admit { w.journal.push(e) }
+                        .Admitted
+                    },
+                    .Answer(_) => .Answered,
+                    _ => {
+                        if known || w.refuses == m.refuses { return .None }
+                        w.refuses += 1
+                        .Refused
+                    },
+                }
+            },
+            .Run(p) => {
+                if w.ran.to_u64() == w.journal.len() || !w.log.contains(w.journal[w.ran]) { return .None }
+                w.ran += 1
+            },
+            .Publish { p, e } => {
+                let claimed = match w.claim_of(p) {
+                    .Some(i) => w.box[i].e == e && w.box[i].st == .Claimed,
+                    .None => false,
+                }
+                let own = p != fallback && m.device(e) == p && w.devices[p].open && w.is_first(m, e)
+                if !w.journal.contains(e) && !claimed && !own { return .None }
+                w.log.push(e)
+            },
+            .Release => {
+                if w.queued() != 0 || w.claim_of(fallback) is .Some(_) { return .None }
+                for e in w.journal { if !w.log.contains(e) { return .None } }
+                if w.ran.to_u64() != w.journal.len() { return .None }
+                w.live = false
+                w.clean = true
+                w.mine[fallback] = 0
+            },
+            .CrashFallback => {
+                w.mine[fallback] = 0
+                w.woken = false
+                w.crashes += 1
+            },
+            .Lapse => { w.live = false },
+            .Expire(p) => {
+                w.live = false
+                w.expires += 1
+            },
+            .Notice(p) => {
+                w.mine[p] = 0
+                if p != fallback { let _ = w.tell(m, p, .Lease(false)) }
+            },
+            .Rest => {},
+        }
+        .Some(w)
+    }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        let names: [(str, bool); 9] = [
+            ("AdmittedOnce", admitted_once(w)),
+            ("InOrder", in_order(m, w)),
+            ("NoGap", done_in(m, w, false)),
+            ("NothingLost", done_in(m, w, true)),
+            ("CopyIsPrefix", copy_is_prefix(w)),
+            ("RefusedNeverRuns", refused_never_runs(w)),
+            ("PendingBounded", pending_bounded(m, w)),
+            ("AttemptMayRun", attempt_may_run(m, w)),
+            ("Valid", m.bug != .None || w.devices.all({ d => d.core.is_valid() })),
+        ]
+        for (name, kept) in names { if !kept { broken.push(verify.FailureId.invariant(name, .Custom("law"))) } }
+    }
+}
+
+/// F2.
+priv fn admitted_once(w: World) -> bool {
+    for i in 0..w.journal.len() { for j in 0..i { if w.journal[i] == w.journal[j] { return false } } }
+    true
+}
+
+/// F3: a journal that holds an input holds each earlier one of its device that was not refused, before it.
+priv fn in_order(m: Follow, w: World) -> bool {
+    for i in 0..w.journal.len() {
+        let e = w.journal[i]
+        for f: u8 in 0..e {
+            if m.device(f) == m.device(e) && !(w.inputs[f].ent is .Refused | .Full) && !core.text.holds(w.journal[..i], f) { return false }
+        }
+    }
+    true
+}
+
+/// F4 and F5: the device's copy shows each input that left the list as done, and the journal holds it.
+priv fn done_in(m: Follow, w: World, journal: bool) -> bool {
+    for e in 0..m.inputs {
+        let rows = if journal { w.journal[..] } else { w.devices[m.device(e)].copy[..] }
+        if w.inputs[e].ent == .Done && !core.text.holds(rows, e) { return false }
+    }
+    true
+}
+
+/// F6.
+priv fn copy_is_prefix(w: World) -> bool { w.devices.all { d => w.log[..].starts_with(d.copy) } }
+
+/// F7.
+priv fn refused_never_runs(w: World) -> bool { w.journal.all { e => !(w.inputs[e].ent is .Refused | .Full) } }
+
+/// F8.
+priv fn pending_bounded(m: Follow, w: World) -> bool {
+    for d in 0..m.devices {
+        let n: u32 = 0
+        for e in 0..m.inputs { if m.device(e) == d && w.inputs[e].ent == .Pending { n += 1 } }
+        if n > m.pending { return false }
+    }
+    true
+}
+
+/// F7 inside an attempt, which the world takes as one step: an input whose append has no answer yet is not
+/// taken back or refused, also once the device became the brain or stopped being it. Nor does the refusal
+/// of a message that no input waits for say anything.
+priv fn attempt_may_run(m: Follow, w: World) -> bool {
+    for d in 0..m.devices {
+        if !w.devices[d].open { continue }
+        let core = w.devices[d].core.clone()
+        if m.ask(mut core, .Message { seq: 99, status: .Refused, ended: false }) != .None { return false }
+        let id = match m.ask(mut core, w.look(m, d)) {
+            .Send(id) | .Admit(id) => id,
+            _ => { continue },
+        }
+        let held = core.clone()
+        if m.ask(mut held, .Withdraw(id)) != .None { return false }
+        if core.holding {
+            let _ = m.ask(mut core, .Lease(false))
+        } else {
+            let _ = m.ask(mut core, .Lease(true))
+            if m.ask(mut core, w.look(m, d)) != .Admit(id) { return false }
+        }
+        if m.ask(mut core, .Denied(id)) != .None { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Moment { Kept(u8), Ended(u8), Admitted(u8), Ran(u8) }
+
+/// The actions that the processes keep taking, one law for each.
+@derive(Copy, Eq, Hash)
+priv struct Law { bit: u8 }
+
+priv const LAWS: u8 = 42
+
+impl verify.Temporal<World, Act, Moment, Law> for Follow {
+    fn holds(_m: Self, at: Moment, w: World) -> bool {
+        match at {
+            .Kept(e) => w.inputs[e].ent == .Pending,
+            .Ended(e) => w.inputs[e].ent is .Done | .Refused,
+            .Admitted(n) => w.journal.len() >= n.to_u64(),
+            .Ran(n) => w.ran >= n,
+        }
+    }
+
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        let bit: u8 = match a {
+            .Send(e) => e,
+            .ReadAnswer(e) => 2 + e,
+            .Lost(e) => 4 + e,
+            .Drop(e) => 6 + e,
+            .Direct(e) => 8 + e,
+            .Copy { d, .. } => 10 + d,
+            .Nudge(d) => 12 + d,
+            .Restart(d) => 14 + d,
+            .Acquire(p) => 16 + p,
+            .Claim(p) => 19 + p,
+            .Admit(p) => 22 + p,
+            .Answer(p) => 25 + p,
+            .Notice(p) => 28 + p,
+            .Run(p) => 31 + p,
+            .Publish { p, e } => 34 + p * 2 + e,
+            .Release => 40,
+            .Lapse => 41,
+            _ => { return .None },
+        }
+        .Some(Law { bit })
+    }
+
+    fn law_bit(_m: Self, law: Law) -> u8 { law.bit }
+
+    /// F1 and F9: every input that a device keeps ends, and so does every turn that the journal admits. A
+    /// send that is possible again and again happens, and each other step that stays possible.
+    fn properties(m: Self, mut props: Vec<verify.Property<Moment>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for e in 0..m.inputs {
+            props.push(.LeadsTo { trigger: .Kept(e), response: .Ended(e) })
+            props.push(.LeadsTo { trigger: .Admitted(e + 1), response: .Ran(e + 1) })
+        }
+        for bit in 0..LAWS { fair.push(if bit < 2 { .Strong { law: Law { bit } } } else { .Weak { law: Law { bit } } }) }
+    }
+}
+
+/// Explores `m` to the end, whose count of states TLC gives, and proves that every input and turn ends.
+priv fn prove(m: Follow, states: u64) needs { std.test.Asserts } {
+    let sp = verify.spec<Follow, World, Act>(m)
+    let space = sp.explore(.{ name: "follow", max_states: .Some(200_000) })
+    assert space.states_len() == states
+    sp.liveness(space, .{ name: "follow" })
+}
+
+test "every law holds for a list of one input whose brain loses its lease" { prove(Follow { pending: 1, expires: 1 }, 8_851) }
+
+test "every law holds for two devices that share an inbox of one message" { prove(Follow { devices: 2 }, 5_642) }
+
+test "every law holds for one device with a crash and a refusal" { prove(Follow { crashes: 1, refuses: 1 }, 51_497) }
+
+test "every law holds for a device without providers and two crashes" { prove(Follow { brain: false, crashes: 2 }, 103_590) }
+
+test "each defect planted in the follow core breaks its law" {
+    let bugs: [(Bug, str); 13] = [
+        (.AdmitAgain, "AdmittedOnce"),
+        (.SendAhead, "InOrder"),
+        (.DropOnAnswer, "NoGap"),
+        (.DropOnRow, "NothingLost"),
+        (.CopyPastGap, "CopyIsPrefix"),
+        (.CopyHeldRows, "CopyIsPrefix"),
+        (.OldMessage, "RefusedNeverRuns"),
+        (.DenySent, "AttemptMayRun"),
+        (.DenyAdmitted, "AttemptMayRun"),
+        (.ForgetSent, "AttemptMayRun"),
+        (.WithdrawSending, "AttemptMayRun"),
+        (.OldRefusal, "AttemptMayRun"),
+        (.NoCap, "PendingBounded"),
+    ]
+    for (bug, law) in bugs {
+        // A message of an earlier process is refused once its input ran, after two crashes.
+        let old = bug == .OldMessage
+        let m = Follow { inputs: if old { 1 } else { 2 }, cap: 2, pending: if bug == .NoCap { 1 } else { 2 }, crashes: if old { 2 } else { 1 }, refuses: 1, bug }
+        let found = verify.spec<Follow, World, Act>(m).try_explore(.{ name: "follow" })
+        verify.breaks(law.clone(), found.verdict.clone(), op: .Some(law.clone())).assert_caught()
+    }
+}
+
+test "a device that sends nothing again, or asks for no brain, leaves an input or a turn waiting" {
+    let bugs: [Follow; 3] = [
+        Follow { crashes: 1, bug: .NeverResend },
+        Follow { crashes: 1, brain: false, bug: .NeverWake },
+        Follow { crashes: 1, brain: false, inputs: 1, bug: .NeverRescue },
+    ]
+    for m in bugs {
+        let sp = verify.spec<Follow, World, Act>(m)
+        let walked = sp.try_explore(.{ name: "follow" })
+        assert walked.verdict is .Proved { .. }
+        verify.breaks("EveryInputEnds", sp.try_liveness(walked.space, .{ name: "follow" }), .{}).assert_caught()
+    }
+}

@@ -1,0 +1,9 @@
+/// What a session shared through a remote store decides outside its engine: a device's side of it, the
+/// files its prompts name, and the rules of the store server. A binding carries the plans out on its own
+/// stores and HTTP.
+Package {
+    name: "remote"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "inbox" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -21,7 +21,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const builtin = @import("builtin");
 const host = @import("host");
-pub const bridge = @import("claude_code/bridge.zig");
+pub const bridge = @import("claude_code");
 
 const Io = std.Io;
 const Writer = Io.Writer;

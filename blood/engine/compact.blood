@@ -133,7 +133,7 @@ fn Engine.provider_compacts(e: Engine) -> bool {
 /// Starts the manual compaction the `compact` command planned: one summary step over the whole history, with
 /// no prompt.
 fn Engine.begin_manual(mut e: Engine) {
-    e.run = Run.new(e.comp.manual_id.clone(), e.limits.model_calls)
+    e.new_run(e.comp.manual_id.clone())
     let resumed = std.mem.replace(mut e.comp.manual_resumed, false)
     e.open_journal(resumed)
     e.log.mark = e.history.len()

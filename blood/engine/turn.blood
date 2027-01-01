@@ -6,13 +6,20 @@ fn Run.new(move id: Vec<u8>, model_calls: u32) -> Run {
     Run { id: move id, turn: core.turn.State { max_calls: model_calls } }
 }
 
+/// Starts the run `id`. Whether the resumed log's holders crashed too often holds until a run ends.
+fn Engine.new_run(mut e: Engine, move id: Vec<u8>) {
+    let crashed_out = e.run.crashed_out
+    e.run = Run.new(id, e.limits.model_calls)
+    e.run.crashed_out = crashed_out
+}
+
 /// Steps the turn core.
 fn Engine.turn_step(mut e: Engine, event: core.turn.Event) -> core.turn.Plan { core.turn.step(mut e.run.turn, event) }
 
 /// Begins the run of the request the queue core started.
 fn Engine.begin(mut e: Engine) {
     let at = e.queue.running.to_u64()
-    e.run = Run.new(e.requests[at].id.clone(), e.limits.model_calls)
+    e.new_run(e.requests[at].id.clone())
     e.out.event(e.run.id, .InputAccepted {
         session_id: e.set.session_id,
         text: e.requests[at].text,

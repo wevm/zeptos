@@ -13,7 +13,7 @@ const encoder = new TextEncoder()
 const methods = ['tools/call', 'tools/list', 'initialize', 'server/discover'] as const
 const notices = ['notifications/cancelled', 'notifications/initialized'] as const
 
-export function* calls(random: Random.Random): Iterable<Module.Call> {
+export function* calls(random: Random.Random): Iterable<Module.Call, void, Module.Answer> {
   const bytes = (text: string) => {
     const value = encoder.encode(text)
     return random.chance(5) ? random.damage(value) : value

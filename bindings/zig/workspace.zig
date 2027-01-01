@@ -655,7 +655,9 @@ pub const rules = struct {
             options.codex_home.ptr,
             size(options.codex_home),
         )));
-        return std.json.parseFromSliceLeaky(Rules, arena, text, .{}) catch |err| switch (err) {
+        // The list of skills quotes paths, whose bytes need not be UTF-8.
+        const valid = if (std.unicode.utf8ValidateSlice(text)) text else try lossy(arena, text);
+        return std.json.parseFromSliceLeaky(Rules, arena, valid, .{}) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             // The library wrote the object.
             else => unreachable,

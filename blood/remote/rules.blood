@@ -1,0 +1,271 @@
+// The rules of a store served over HTTP: which route a request names, where a namespace's scopes live in
+// the server's store, and which appends one caller may make. The servers of every binding ask them, so they
+// serve one protocol. Ports src/remote/rules.zig at 1ae7751b.
+//
+// A scope is `<kind>/<rest>`. In the server's store it lives at `<kind>/<namespace>/<rest>`, which keeps the
+// kind first, since the SQL stores index `log/`, `journal/` and `tree/` scopes.
+//
+// A session's routes sit under `/v1/sessions/<id>/`, so a gateway routes each to the process that holds the
+// session without its body. The namespace's own routes serve only `app/` scopes and the `sessions` index.
+//
+// Differences from a store in process: the log, the journal and the tree of a session take only appends
+// under its lease, so no caller forks a log, and `limit` is at most `MAX_ROWS`.
+namespace remote.rules
+
+/// The most rows one read returns.
+pub const MAX_ROWS: u32 = 256
+
+/// The most bytes one append's body holds, the native inbox's bound.
+pub const MAX_APPEND_BYTES: u64 = 16_777_216
+
+/// The most bytes one channel message holds.
+pub const MAX_MESSAGE_BYTES: u64 = 1_048_576
+
+@derive(Copy, Eq)
+pub enum Action {
+    NotFound
+    /// A route that exists, asked with a parameter it cannot read.
+    Invalid
+    Append
+    Read
+    Follow
+    /// Queues a command in the session's inbox. The server writes the row.
+    Send
+    Wake
+    Publish
+    Subscribe
+    /// The other routes over one WebSocket, which the host upgrades.
+    Socket
+}
+
+pub struct Route {
+    pub action: Action = .NotFound
+    /// The session of a route under `/v1/sessions/<id>`, or empty for the namespace's own routes.
+    pub session: Vec<u8> = []
+    /// The scope of `Read` and `Follow` or the topic of a channel.
+    pub name: Vec<u8> = []
+    /// Where `Read` and `Follow` start. For `Send`, the inbox rows its sender read, so a prompt whose message
+    /// stands past them is not queued again. Without `from` nothing stands there.
+    pub from: u32 = 0
+    pub limit: u32 = MAX_ROWS
+}
+
+/// The route of `method` and `path`, the path after the server's own, with `query` past its `?`.
+pub fn route(method: [u8], path: [u8], query: [u8]) -> Route {
+    let found = Route {}
+    let get = method == b"GET"
+    if !get && method != b"POST" || !path.starts_with(b"/v1/") { return move found }
+    let rest = path[4..]
+    if rest.starts_with(SESSIONS) {
+        rest = rest[SESSIONS.len()..]
+        let at = find(rest, '/')
+        if at == rest.len() { return move found }
+        found.session = decoded(rest[..at])
+        rest = rest[at + 1..]
+        if found.session.is_empty() { return Route { action: .Invalid } }
+    }
+    let of_session = !found.session.is_empty()
+    if rest.starts_with(b"channel/") {
+        found.name = decoded(rest[8..])
+        // A session's topics are served only on its own route, where `authorize` learns its id.
+        let foreign = !of_session && found.name[..].starts_with(SESSIONS)
+        found.action = if foreign || found.name.is_empty() { .Invalid } else if get { .Subscribe } else { .Publish }
+        return move found
+    }
+    let action: Action = if rest == b"append" && !get {
+        .Append
+    } else if rest == b"socket" && get {
+        .Socket
+    } else if rest == b"wake" && !get && of_session {
+        .Wake
+    } else if rest == b"send" && !get && of_session {
+        .Send
+    } else if rest == b"read" && get {
+        .Read
+    } else if rest == b"follow" && get {
+        .Follow
+    } else {
+        .NotFound
+    }
+    if action is .Send | .Read | .Follow {
+        if action == .Send { found.from = std.u32.MAX }
+        if !read_parameters(query, mut found) { return Route { action: .Invalid } }
+        if action != .Send && kind_of(found.name) is .None { return Route { action: .Invalid } }
+    }
+    found.action = action
+    found
+}
+
+const SESSIONS: [u8; 9] = b"sessions/"
+
+/// Reads the query of `Read`, `Follow` and `Send`. False when a number does not read, whatever its name.
+fn read_parameters(query: [u8], mut found: Route) -> bool {
+    let rest = query
+    loop {
+        let to = find(rest, '&')
+        let pair = rest[..to]
+        let at = find(pair, '=')
+        if at < to {
+            let key = pair[..at]
+            let value = decoded(pair[at + 1..])
+            if key == b"scope" {
+                found.name = move value
+            } else {
+                let .Some(number) = parse_number(value) else { return false }
+                if key == b"from" { found.from = number }
+                if key == b"limit" { found.limit = std.num.min(MAX_ROWS, number) }
+            }
+        }
+        if to == rest.len() { return true }
+        rest = rest[to + 1..]
+    }
+}
+
+/// The place of the first `c` in `text`, or its length. These texts are short, and the vector search of
+/// `std.bytes` costs the Wasm module 1.7 kB.
+fn find(text: [u8], c: u8) -> u64 {
+    for i in 0..text.len() { if text[i] == c { return i } }
+    text.len()
+}
+
+/// A number as `std.fmt.parseInt` of Zig reads it: with an optional sign, and `_` between its digits. A
+/// negative one is none unless it is zero.
+fn parse_number(text: [u8]) -> Option<u32> {
+    let signed = text.starts_with(b"+") || text.starts_with(b"-")
+    let digits = if signed { text[1..] } else { text }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for c in digits {
+        if c == '_' { continue }
+        if !core.json.is_digit(c) { return .None }
+        v = v * 10 + (c - '0').to_u64()
+        if v > std.u32.MAX { return .None }
+    }
+    if text[0] == '-' && v != 0 { .None } else { .Some(v.to_u32()) }
+}
+
+/// `text` with its `%XX` escapes decoded, and each `+` as a space, as a form encoder writes one. An escape
+/// that does not read stays as it is.
+fn decoded(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i] == '%' && i + 2 < text.len() {
+            if escaped_byte(text[i + 1], text[i + 2]) is .Some(c) {
+                out.push(c)
+                i += 3
+                continue
+            }
+        }
+        out.push(if text[i] == '+' { ' ' } else { text[i] })
+        i += 1
+    }
+    out
+}
+
+/// The byte of two hex digits. `-0` is one too, since Zig's decoder reads the digits as a signed number.
+fn escaped_byte(high: u8, low: u8) -> Option<u8> {
+    if high == '-' { return if low == '0' { .Some(0) } else { .None } }
+    .Some(hex_digit(high)? << 4 | hex_digit(low)?)
+}
+
+fn hex_digit(c: u8) -> Option<u8> {
+    let lower = c | 0x20
+    if core.json.is_digit(c) {
+        .Some(c - '0')
+    } else if lower >= 'a' && lower <= 'f' {
+        .Some(lower - 'a' + 10)
+    } else {
+        .None
+    }
+}
+
+@derive(Copy, Eq)
+enum Kind { App, Child, File, Inbox, Journal, Log, Model, Owner, Partial, Sessions, Tree }
+
+/// The kind of `scope`, or none for one the server does not serve.
+fn kind_of(scope: [u8]) -> Option<Kind> {
+    if scope == b"sessions" { return .Some(.Sessions) }
+    let at = find(scope, '/')
+    if at + 1 >= scope.len() { return .None }
+    let names: [([u8], Kind); 10] = [
+        (b"app", .App),
+        (b"child", .Child),
+        (b"file", .File),
+        (b"inbox", .Inbox),
+        (b"journal", .Journal),
+        (b"log", .Log),
+        (b"model", .Model),
+        (b"owner", .Owner),
+        (b"partial", .Partial),
+        (b"tree", .Tree),
+    ]
+    for (name, kind) in names { if scope[..at] == name { return .Some(kind) } }
+    .None
+}
+
+/// Where `scope` of `namespace` lives in the server's store. Two namespaces never share a scope: the
+/// namespace is escaped, so it holds no `/`.
+pub fn place(name: [u8], scope: [u8]) -> Vec<u8> {
+    let at = find(scope, '/')
+    let out = scope[..at].to_vec()
+    out.push('/')
+    // An empty namespace is one too, and no other name escapes to `%`.
+    if name.is_empty() { out.push('%') }
+    for c in name {
+        let lower = c | 0x20
+        if lower >= 'a' && lower <= 'z' || core.json.is_digit(c) || c is '-' | '_' | '.' | '~' {
+            out.push(c)
+        } else {
+            out.push('%')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+    out.push_bytes(scope[at..])
+    out
+}
+
+/// Whether a call on a scope may go on.
+@derive(Copy, Eq)
+pub enum Verdict {
+    Allowed
+    Forbidden
+    /// The scope is an agent's. The call may go on when the first row of `owner/<agent>` names the route's
+    /// session.
+    Owned
+    /// The append is the first row of `owner/<agent>`, and must name that session.
+    Claims
+}
+
+/// Whether a route of `session`, or of the namespace when it is empty, may read `scope`. A caller admitted to
+/// one session reaches no other through its routes.
+pub fn may_read(session: [u8], scope: [u8]) -> Verdict {
+    let .Some(kind) = kind_of(scope) else { return .Forbidden }
+    if kind is .App | .Sessions { return if session.is_empty() { .Allowed } else { .Forbidden } }
+    if session.is_empty() { return .Forbidden }
+    // A file sits under the session its prompt goes to.
+    if (if kind == .File { holder(scope) } else { named(scope) }) == session { return .Allowed }
+    if kind is .File | .Inbox | .Tree { .Forbidden } else { .Owned }
+}
+
+/// Whether an append to `scope` may land. `fence` is the inbox scope whose lease the writer names, or empty
+/// without one. A session's records take only appends under its own lease, and its inbox takes the rows of a
+/// brain. Inputs come through `Send`, after the rows of their files.
+pub fn may_append(session: [u8], scope: [u8], fence: [u8]) -> Verdict {
+    let .Some(kind) = kind_of(scope) else { return .Forbidden }
+    if kind is .App | .File | .Sessions | .Inbox { return may_read(session, scope) }
+    if kind == .Owner && named(scope) == session { return .Forbidden }
+    if session.is_empty() || !fence.starts_with(b"inbox/") || fence[6..] != session { return .Forbidden }
+    if kind == .Owner { .Claims } else { may_read(session, scope) }
+}
+
+/// The session of a file's scope, `file/<session>/<sha256>`, or nothing for another shape.
+fn holder(scope: [u8]) -> [u8] {
+    let rest = named(scope)
+    if rest.len() < 65 { return rest[..0] }
+    let at = rest.len() - 65
+    if rest[at] == '/' && remote.files.is_digest(rest[at + 1..]) { rest[..at] } else { rest[..0] }
+}
+
+/// What follows the kind of `scope`, which has one.
+fn named(scope: [u8]) -> [u8] { scope[find(scope, '/') + 1..] }

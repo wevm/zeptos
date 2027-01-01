@@ -455,7 +455,7 @@ fn Engine.checkpoint(mut e: Engine, forgot: bool) {
     e.log.bytes = 0
 }
 
-/// A bound on a checkpoint's bytes.
+/// About a checkpoint's bytes: a little under for many requests. A checkpoint waits until the log grew by as much.
 fn Engine.checkpoint_size(e: Engine) -> u64 {
     let size = 64 + e.comp.block_model.len()
     for segment in e.history { size += 4 + segment.len() }
@@ -474,7 +474,7 @@ fn Engine.write_checkpoint(mut e: Engine, size: u64) {
     let values = !e.cells.live.stored.is_empty()
     let files = e.interrupted || values || e.requests.any({ r => !r.files.is_empty() })
     let version: u8 = if e.interrupted { CHECKPOINT_VERSION } else if values { 4 } else if files { 3 } else { 2 }
-    // `size` bounds the record, so it is written without a copy of history.
+    // Room for about the whole record, so it is written without copies of history.
     let frame: Vec<u8> = Vec.with_capacity(core.journal.FRAME_BYTES + size)
     frame.resize_u8(core.journal.FRAME_BYTES, 0)
     frame[12] = CHECKPOINT_RECORD
@@ -506,7 +506,6 @@ fn Engine.write_checkpoint(mut e: Engine, size: u64) {
     }
     push_blobs(mut frame, e.history)
     push_values(mut frame, e.cells.live.stored)
-    assert frame.len() <= core.journal.FRAME_BYTES + size
     let _ = e.append(move frame, .Checkpoint([]))
     // The checkpoint holds requests in send order. A queue that a move reordered goes again after it, so a restart reads the
     // moved order (J16).

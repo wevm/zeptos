@@ -1082,6 +1082,11 @@ pub const Table = struct {
         assert(t.nodes[id].status != .running);
     }
 
+    /// No drive can run restored child `id`, so it is closed.
+    pub fn lose(t: *Table, id: Id) void {
+        t.nodes[id].status = .closed;
+    }
+
     /// A restored child whose journal is empty but whose node runs died before its journal took
     /// the task, so the task goes first in its mail again.
     pub fn retask(t: *Table, id: Id) Error!void {
