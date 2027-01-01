@@ -22,7 +22,7 @@
 //!
 //! `run` runs the commands with bug NUMBER, which is row INDEX of the table, until one fails, and fails when none does.
 //! With `--lab` a row that names an integration check in `check` may pass, and a row of another file than the table's is
-//! left to that check. With `--model` a row with an `unmodeled` is left out. With `--test` the program is a Zig test
+//! left to that check, unless `--linked` says that the lab links the library. With `--model` a row with an `unmodeled` is left out. With `--test` the program is a Zig test
 //! program, and the test whose name holds TEXT must fail. `clean` requires the commands to pass without a bug.
 //!
 //! The script `src/core/offload.sh` may hold bugs too, since the library embeds it. Bugs in Zig and Lean files are
@@ -95,6 +95,8 @@ fn isBlood(file: []const u8) bool {
 /// The commands of a check, and how each runs.
 const Check = struct {
     lab: bool = false,
+    /// Whether the lab links the library, whose build holds the bugs of every file.
+    linked: bool = false,
     model: bool = false,
     /// The Zig test that must fail.
     @"test": []const u8 = "",
@@ -116,6 +118,8 @@ const Check = struct {
                 try commands.append(arena, words[start .. at + 1]);
             } else if (std.mem.eql(u8, word, "--lab")) {
                 out.lab = true;
+            } else if (std.mem.eql(u8, word, "--linked")) {
+                out.linked = true;
             } else if (std.mem.eql(u8, word, "--model")) {
                 out.model = true;
             } else {
@@ -238,7 +242,7 @@ fn run(
     }
     const file = fileOf(table, row);
     const left = checks.lab and row.check.len > 0;
-    const other = !std.mem.eql(u8, file, table.file);
+    const other = !checks.linked and !std.mem.eql(u8, file, table.file);
     if ((left or checks.model and row.check.len > 0) and other) {
         std.debug.print("ok   {s} ({s}) in {s}, left to zig build {s}\n", .{ row.id, row.breaks, file, named });
         return;

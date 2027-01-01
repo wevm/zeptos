@@ -76,7 +76,6 @@ pub fn main(init: std.process.Init) !void {
     }
     const table_text = try std.Io.Dir.cwd().readFileAlloc(io, args[1], arena, .limited(1 << 20));
     const table = try std.json.parseFromSliceLeaky(Table, arena, table_text, .{});
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, table.file, arena, .limited(16 << 20));
     if (std.mem.eql(u8, args[2], "--tree")) {
         const sharded = args.len >= 6 and std.mem.eql(u8, args[4], "--shard");
         const shard: Shard = if (sharded) try parseShard(args[5]) else .{};
@@ -90,9 +89,10 @@ pub fn main(init: std.process.Init) !void {
                 try check.append(arena, args[at]);
             } else try command.append(arena, args[at]);
         }
-        return tree(arena, io, init.environ_map, try rowsOf(arena, table, check.items, shard), source, command.items);
+        return tree(arena, io, init.environ_map, try rowsOf(arena, table, check.items, shard), command.items);
     }
 
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, table.file, arena, .limited(16 << 20));
     const dir = "/tmp/zeptos-mutants";
     try std.Io.Dir.cwd().createDirPath(io, dir);
     // Mutants of every table run at once, and ids repeat across tables, so each file name holds
@@ -251,7 +251,6 @@ fn tree(
     io: std.Io,
     environ: *const std.process.Environ.Map,
     table: Table,
-    source: []const u8,
     /// `zig build` and the options of each build.
     command: []const []const u8,
 ) !void {
@@ -290,10 +289,6 @@ fn tree(
         .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .path = root } },
     );
     if (!init_git.term.success()) return error.GitInit;
-    // The copy holds this worktree's edits, so the mutants patch what is checked here.
-    const target = try std.fs.path.join(arena, &.{ root, table.file });
-    try cwd.writeFile(io, .{ .sub_path = target, .data = source });
-
     var checked: std.StringHashMapUnmanaged(void) = .empty;
     for (table.code) |m| {
         if (m.@"unreachable".len > 0) continue;
@@ -329,13 +324,9 @@ fn tree(
             skipped += 1;
             continue;
         }
-        // A mutation of another file patches that file's copy in the tree.
         const file = if (m.file.len > 0) m.file else table.file;
         const path = try std.fs.path.join(arena, &.{ root, file });
-        const original = if (m.file.len > 0)
-            try cwd.readFileAlloc(io, path, arena, .limited(16 << 20))
-        else
-            source;
+        const original = try cwd.readFileAlloc(io, path, arena, .limited(16 << 20));
         const count = std.mem.count(u8, original, m.find);
         if (count != 1) {
             std.debug.print(

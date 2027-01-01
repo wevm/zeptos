@@ -609,7 +609,7 @@ pub fn build(b: *std.Build) void {
         if (packet.zig != null)
             plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = table, .name = packet.name, .check = lab_check.items, .after = dumps, .rss = rss, .shard = mutate_shard })
         else
-            (if (packet.engine) planted_library else planted_labs).plantAll(mutate, table, packet.name, .{ .options = &.{"--lab"}, .commands = walks.items, .after = dumps, .rss = rss });
+            (if (packet.engine) planted_library else planted_labs).plantAll(mutate, table, packet.name, .{ .options = if (packet.engine) &.{ "--lab", "--linked" } else &.{"--lab"}, .commands = walks.items, .after = dumps, .rss = rss });
     }
     // Lean checks each proof with no output, so a `sorry` or a warning fails as an error does, and
     // each planted bug in its model must break it. The model then answers generated cases that the
