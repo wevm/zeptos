@@ -1,0 +1,101 @@
+// What the `claude` harness assumes about a model by its id. zeptos sends the id as given, so an alias
+// such as `opus` is no known model.
+namespace core.harness.claude
+
+/// A Claude model that the harness knows by its whole id.
+struct Model {
+    id: str
+    /// The context window is 1,000,000 tokens.
+    large: bool = false
+    /// The output limit, in thousands of tokens.
+    output: u8 = 0
+    /// The harness knows its thinking, and compacts through the API.
+    known: bool = false
+    /// The model takes an effort update in a conversation. The effort of a session never changes, so
+    /// only the beta follows.
+    updates: bool = false
+}
+
+const MODELS: [Model; 18] = [
+    Model { id: "claude-opus-5-5", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-sonnet-5-5", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-haiku-5-5", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-fable-5-5", large: true, output: 128, known: true },
+    Model { id: "claude-fable-5-2", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-mythos-5-2", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-fable-5-1", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-mythos-5-1", large: true, output: 128, known: true, updates: true },
+    Model { id: "claude-sonnet-5", large: true, output: 128 },
+    Model { id: "claude-opus-5", output: 128 },
+    Model { id: "claude-opus-4-6", output: 128, known: true },
+    Model { id: "claude-sonnet-4-6", output: 128, known: true },
+    Model { id: "claude-haiku-4-5", output: 64, known: true },
+    Model { id: "claude-haiku-4-5-20251001", output: 64, known: true },
+    Model { id: "claude-sonnet-4-5", output: 64 },
+    Model { id: "claude-sonnet-4-5-20250929", output: 64 },
+    Model { id: "claude-opus-4-5", output: 64 },
+    Model { id: "claude-opus-4-5-20251101", output: 64 },
+]
+
+/// The models that read the tokens left, each also with a date after its id.
+const COUNTED: [str; 20] = [
+    "claude-3-5-haiku", "claude-haiku-4-5", "claude-haiku-5-5", "claude-3-5-sonnet", "claude-3-7-sonnet",
+    "claude-sonnet-4-0", "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-sonnet-5", "claude-opus-4-0",
+    "claude-opus-4-1", "claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8",
+    "claude-opus-5", "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
+]
+
+fn row_of(model: [u8]) -> Option<u64> {
+    for i in 0..MODELS.len() { if core.harness.same(MODELS[i].id, model) { return .Some(i) } }
+    .None
+}
+
+pub fn known_model(model: [u8]) -> bool {
+    let .Some(i) = row_of(model) else { return false }
+    MODELS[i].known
+}
+
+/// The context window that zeptos assumes, in tokens.
+pub fn default_window(model: [u8]) -> u64 {
+    let .Some(i) = row_of(model) else { return 200_000 }
+    if MODELS[i].large { 1_000_000 } else { 200_000 }
+}
+
+/// The output limit that zeptos assumes, or none for the caller's.
+pub fn default_max_tokens(model: [u8]) -> Option<u32> {
+    let i = row_of(model)?
+    .Some(MODELS[i].output.to_u32() * 1000)
+}
+
+/// The effort of a known model's own thinking, or none for the caller's. Haiku 4.5 thinks without one,
+/// a shape that zeptos does not send.
+pub fn default_effort(model: [u8]) -> Option<str> {
+    if !known_model(model) || model.starts_with(b"claude-haiku-4-5") { return .None }
+    .Some(if model == b"claude-opus-5-5" || model == b"claude-haiku-5-5" { "medium" } else { "high" })
+}
+
+fn updates_effort(model: [u8]) -> bool {
+    let .Some(i) = row_of(model) else { return false }
+    MODELS[i].updates
+}
+
+/// Whether `model` is `id`, or `id` with a date of eight digits after it.
+fn is_dated(model: [u8], id: [u8]) -> bool {
+    if !model.starts_with(id) { return false }
+    let rest = model[id.len()..]
+    if rest.is_empty() { return true }
+    if rest.len() != 9 || rest[0] != '-' { return false }
+    for c in rest[1..] { if !core.json.is_digit(c) { return false } }
+    true
+}
+
+fn reads_tokens_left(model: [u8]) -> bool {
+    for id in COUNTED { if is_dated(model, id) { return true } }
+    false
+}
+
+/// What tells `model` to work through Bash, or none for a model that Claude Code does not steer.
+fn steer_of(model: [u8]) -> Option<core.harness.Text> {
+    for i in 0..STEERED.len() { if is_dated(model, STEERED[i]) { return .Some(STEERS[i]) } }
+    .None
+}

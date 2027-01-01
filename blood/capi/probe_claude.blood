@@ -1,0 +1,118 @@
+// The claude harness for the differential calls. The input names its members as the Zig does.
+namespace capi
+
+fn claude_options(d: core.json.Doc, o: u32, servers: [core.harness.McpServer]) -> core.harness.claude.Options from { d, servers } {
+    let env = d.get(o, "env") ?? o
+    core.harness.claude.Options {
+        model: text_in(d, o, "model"),
+        max_tokens: number_in(d, o, "max_tokens", 32768).to_u32(),
+        effort: d.get_text(o, "effort") ?? "medium",
+        env: core.harness.claude.Environment {
+            workdir: text_in(d, env, "workdir"),
+            is_git: flag_in(d, env, "is_git"),
+            platform: text_in(d, env, "platform"),
+            shell: text_in(d, env, "shell"),
+            os_version: text_in(d, env, "os_version"),
+            date: text_in(d, env, "date"),
+        },
+        device_id: text_in(d, o, "device_id"),
+        session_id: text_in(d, o, "session_id"),
+        agents: if flag_in(d, o, "agents") { .Some(offer_in(d, o)) } else { .None },
+        host_tools: text_in(d, o, "host_tools"),
+        host_nested: text_in(d, o, "host_nested"),
+        mcp_servers: servers,
+        output_schema: text_in(d, o, "output_schema"),
+        summarize: flag_in(d, o, "summarize"),
+        head: if flag_in(d, o, "project_head") {
+            .Projected
+        } else if flag_in(d, o, "compacted") {
+            .Compacted
+        } else {
+            .Messages
+        },
+        force_text: flag_in(d, o, "force_text"),
+        plan: flag_in(d, o, "plan"),
+        code_mode: flag_in(d, o, "code_mode"),
+        session_context: text_in(d, o, "session_context"),
+        prompt_context: text_in(d, o, "prompt_context"),
+        instructions: text_in(d, o, "instructions"),
+        skills: text_in(d, o, "skills"),
+        system: text_in(d, o, "system"),
+        interrupted: flag_in(d, o, "interrupted"),
+        tools: d.get(o, "tools") is .None || flag_in(d, o, "tools"),
+    }
+}
+
+@export("zeptos_blood_probe_claude")
+pub fn probe_claude(reply: u64, kind: u32, input: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(input) else { return 0 }
+    let options = d.get(0, "options") ?? 0
+    let servers = servers_in(d, options)
+    let o = claude_options(d, options, servers)
+    let history = texts_in(d, 0, "history")
+    let a = text_in(d, 0, "a")
+    let b = text_in(d, 0, "b")
+    let yes = flag_in(d, 0, "yes")
+    let then = core.harness.claude.Then { resumes: yes, kept: flag_in(d, 0, "also") }
+    let out: Vec<u8> = []
+    match kind {
+        0 => {
+            out.push_bytes(if yes { "[" } else { "[{}" })
+            core.harness.agents.push_tools(mut out, offer_in(d, options), shape_in(d))
+        },
+        1 => core.harness.agents.push_nested(mut out, offer_in(d, options)),
+        2 => {
+            for _ in 0..number_in(d, 0, "times", 1) {
+                out.truncate(0)
+                core.harness.claude.push_body(mut out, o, history, "")
+            }
+        },
+        3 => core.harness.claude.push_head(mut out, o, text_in(d, 0, "arch")),
+        4 => {
+            let at: core.harness.claude.Prompt = match std.bytes.to_str(text_in(d, 0, "prompt")) ?? "" {
+                "first" => .First,
+                "switched" => .Switched,
+                _ => .Later,
+            }
+            core.harness.claude.push_prompt(mut out, o, a, files_in(d), at)
+        },
+        5 => core.harness.claude.push_steer_context(mut out, a),
+        6 => core.harness.claude.push_round_notices(mut out, a, history),
+        7 => core.harness.claude.push_held_notice(mut out, a),
+        8 => {
+            let text: core.harness.claude.HookText = match std.bytes.to_str(text_in(d, 0, "hook")) ?? "" {
+                "blocking" => .Blocking,
+                "denied" => .Denied,
+                _ => .Context,
+            }
+            core.harness.claude.push_hook_text(mut out, text, a, b, text_in(d, 0, "c"))
+        },
+        9 => core.harness.claude.push_denied(mut out, a, b),
+        10 => core.harness.claude.push_stop_feedback(mut out, a),
+        11 => push_truth(mut out, core.harness.claude.is_stop_feedback(a)),
+        12 => push_truth(mut out, core.harness.claude.is_enforcement(a)),
+        13 => push_truth(mut out, core.harness.claude.holds_session_text(history, a)),
+        14 => push_truth(mut out, core.harness.claude.environment_moved(history, a, b)),
+        15 => core.harness.claude.push_summary_request(mut out),
+        16 => core.harness.claude.push_compaction(mut out, a, b, then),
+        17 => core.harness.claude.push_summary(mut out, a, history, then),
+        18 => {
+            push_truth(mut out, core.harness.claude.known_model(a))
+            out.push(' ')
+            core.json.push_uint(mut out, core.harness.claude.default_window(a))
+            out.push(' ')
+            match core.harness.claude.default_max_tokens(a) {
+                .Some(n) => core.json.push_uint(mut out, n.to_u64()),
+                .None => { out.push_bytes("null") },
+            }
+            out.push(' ')
+            out.push_bytes(core.harness.claude.default_effort(a) ?? "null")
+        },
+        19 => {
+            let .Some(effect) = core.harness.claude.effect(a, yes) else { return 0 }
+            push_effect(mut out, effect)
+        },
+        _ => { return 0 },
+    }
+    Shim.give(reply, out)
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "name": "system-order",
+    "file": "blood/core/harness/claude/body.blood",
+    "find": "        let moves = to > i\n",
+    "replace": "        let moves = false\n"
+  },
+  {
+    "name": "dated-model",
+    "file": "blood/core/harness/claude/models.blood",
+    "find": "if rest.len() != 9 || rest[0] != '-' { return false }",
+    "replace": "if rest[0] != '-' { return false }"
+  },
+  {
+    "name": "surrogate-unit",
+    "file": "blood/core/harness/claude/plan.blood",
+    "find": "if unit >= 0xD800 && unit < 0xE000 { 0xFFFD } else { unit }",
+    "replace": "if unit >= 0xD800 && unit < 0xDC00 { 0xFFFD } else if unit >= 0xDC00 && unit < 0xE000 { '?' } else { unit }"
+  },
+  {
+    "name": "empty-tail",
+    "file": "blood/core/harness/claude/plan.blood",
+    "find": "    name != b\"\\\"text\\\"\" || !member_is(text, block, \"text\", \"\\\"\\\"\")",
+    "replace": "    true"
+  },
+  {
+    "name": "type-after-text",
+    "file": "blood/core/harness/claude/scan.blood",
+    "find": "            if k.to <= text.before && text.before > o.at {",
+    "replace": "            if false {"
+  },
+  {
+    "name": "blank-lines",
+    "file": "blood/core/harness/claude/summary.blood",
+    "find": "if breaks <= 2 { out.push(c) }",
+    "replace": "if breaks <= 3 { out.push(c) }"
+  },
+  {
+    "name": "switched-directory",
+    "file": "blood/core/harness/claude/prompt.blood",
+    "find": "        if from == line { return false }\n",
+    "replace": "        if from == line { return true }\n"
+  }
+]

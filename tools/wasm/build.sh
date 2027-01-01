@@ -28,7 +28,11 @@ trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$tree"
 for file in "$tree"/blood/capi/*.blood; do
   name=${file##*/}
-  case ${name%.blood} in "$module" | "$module"_* | package | shim) ;; *) rm "$file" ;; esac
+  case ${name%.blood} in
+    "$module" | "$module"_* | package | shim) ;;
+    probe | probe_harness) case $module in probe_*) ;; *) rm "$file" ;; esac ;;
+    *) rm "$file" ;;
+  esac
 done
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"

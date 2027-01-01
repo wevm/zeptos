@@ -1,0 +1,186 @@
+// What a Claude subscription's request holds beside an API key's: Claude Code's headers, the billing
+// block with its fingerprint, the cache marker on the last message, and the checksum of the body. The
+// wire is Claude Code's own, which `zig build capture` does not record, since it runs with an API key.
+namespace core.harness.claude
+
+/// The release that a subscription request names, and the SDK release that its headers name.
+pub const CLAUDE_CODE_VERSION: str = "2.1.304"
+const SDK_VERSION: str = "0.112.1"
+
+const BILLING: str = "{\"type\":\"text\",\"text\":\"x-anthropic-billing-header: cc_version=$CLAUDE_CODE_VERSION."
+/// What follows the fingerprint, which takes the place of `000`, up to the checksum.
+const BILLING_REST: str = "000; cc_entrypoint=cli; cch="
+const MARKER: str = ",\"cache_control\":{\"type\":\"ephemeral\"}"
+
+/// Appends the billing block, and returns where the fingerprint goes.
+fn push_billing(mut out: Vec<u8>) -> u64 {
+    out.push_bytes(BILLING)
+    let at = out.len()
+    out.push_bytes(BILLING_REST)
+    out.push_bytes("00000;\"},")
+    at
+}
+
+/// Appends the metadata of a subscription without an account: the device id is the digest of the
+/// session's.
+fn push_plan_metadata(mut out: Vec<u8>, session_id: [u8]) {
+    out.push_bytes("\"metadata\":{\"user_id\":\"{\\\"device_id\\\":\\\"")
+    let device: Vec<u8> = b"omp-claude-device-id-v1:"
+    device.push_bytes(session_id)
+    push_digest(mut out, device, 32)
+    out.push_bytes("\\\",\\\"session_id\\\":\\\"")
+    core.harness.wire.push_escaped_twice(mut out, session_id)
+    out.push_bytes("\\\"}\"}")
+}
+
+/// Appends the first `count` bytes of the SHA-256 of `text` in hexadecimal.
+fn push_digest(mut out: Vec<u8>, text: [u8], count: u64) {
+    let digest = std.crypto.sha256(text)
+    for b in digest[..count] { out.push_hex(b.to_u64(), 2, .Lower) }
+}
+
+/// Puts Claude Code's fingerprint of the first user message at `at`: the UTF-16 units 4, 7 and 20 of its
+/// first text, `0` for each past its end, hashed with a fixed salt and the version. Half of a surrogate
+/// pair counts as U+FFFD.
+fn set_fingerprint(mut out: Vec<u8>, at: u64, messages: u64) {
+    let units = first_units(first_user_text(out[messages..]))
+    let seed: Vec<u8> = b"59cf53e54c78"
+    let picks: [u64; 3] = [4, 7, 20]
+    for i in picks {
+        let unit: u32 = if i < units.len() { units[i] } else { '0' }
+        core.json.push_scalar(mut seed, if unit >= 0xD800 && unit < 0xE000 { 0xFFFD } else { unit })
+    }
+    seed.push_bytes(CLAUDE_CODE_VERSION)
+    let hex: Vec<u8> = []
+    push_digest(mut hex, seed, 2)
+    out.copy_from_slice(at, hex, 0, 3)
+}
+
+/// The escaped text of the first text block of the first user message, or empty.
+fn first_user_text(messages: [u8]) -> [u8] {
+    let at: u64 = 0
+    while next_value(messages, at) is .Some(message) {
+        at = message.to
+        if !member_is(messages, message.from, "role", "\"user\"") { continue }
+        let next = first_block(messages, message.from)
+        while next is .Some(block) {
+            next = next_value(messages, block.to)
+            if !member_is(messages, block.from, "type", "\"text\"") { continue }
+            let .Some(text) = member_of(messages, block.from, "text") else { return "" }
+            return messages[text.from + 1..text.to - 1]
+        }
+        return ""
+    }
+    ""
+}
+
+/// The first 21 UTF-16 units that `escaped` stands for.
+fn first_units(escaped: [u8]) -> Vec<u32> {
+    let units: Vec<u32> = []
+    let i: u64 = 0
+    while i < escaped.len() && units.len() < 21 {
+        if escaped[i] == '\\' {
+            let c = escaped[i + 1]
+            i += 2
+            if c == 'u' {
+                units.push(core.json.hex4(escaped, i) ?? 0xFFFD)
+                i += 4
+                continue
+            }
+            units.push(match c {
+                'n' => 10,
+                'r' => 13,
+                't' => 9,
+                'b' => 8,
+                'f' => 12,
+                _ => c.to_u32(),
+            })
+            continue
+        }
+        let point: u32 = 0xFFFD
+        let size: u64 = 1
+        if (try std.bytes.decode_utf8_at(escaped, i)) is .Ok(d) {
+            let scalar: u32 = d.c
+            point = scalar
+            size = d.len
+        }
+        i += size
+        if point < 0x10000 {
+            units.push(point)
+        } else {
+            units.push(0xD800 + ((point - 0x10000) >> 10))
+            units.push(0xDC00 + (point - 0x10000 & 0x3FF))
+        }
+    }
+    units
+}
+
+/// Adds the cache marker to the last block at or after `messages` that can hold one, which neither a
+/// thought nor an empty text can. A block with a marker keeps it. With no such block, the last system
+/// block keeps the marker it has.
+fn mark_tail(mut out: Vec<u8>, messages: u64) {
+    let starts: Vec<u64> = []
+    let at = messages
+    while next_value(out, at) is .Some(message) {
+        starts.push(message.from)
+        at = message.to
+    }
+    while starts.try_pop() is .Some(message) {
+        let tail: Option<Span> = .None
+        let next = first_block(out, message)
+        while next is .Some(block) {
+            next = next_value(out, block.to)
+            if holds_marker(out, block.from) { tail = .Some(block) }
+        }
+        let .Some(block) = tail else { continue }
+        if member_of(out, block.from, "cache_control").is_some() { return }
+        let rest = out[block.to - 1..].to_vec()
+        out.truncate(block.to - 1)
+        out.push_bytes(MARKER)
+        out.push_bytes(rest)
+        return
+    }
+}
+
+fn holds_marker(text: [u8], block: u64) -> bool {
+    let .Some(kind) = member_of(text, block, "type") else { return true }
+    let name = text[kind.from..kind.to]
+    if name == b"\"thinking\"" || name == b"\"redacted_thinking\"" { return false }
+    name != b"\"text\"" || !member_is(text, block, "text", "\"\"")
+}
+
+/// Puts the checksum of the body at `start` after the billing text at `fingerprint`: the low 20 bits of
+/// its XXH64, which reads zeros in their place.
+fn set_checksum(mut out: Vec<u8>, start: u64, fingerprint: u64) {
+    let hex: Vec<u8> = []
+    hex.push_hex(std.hash.xxh64(out[start..], 0x4d659218e32a3268) & 0xFFFFF, 5, .Lower)
+    out.copy_from_slice(fingerprint + BILLING_REST.len(), hex, 0, 5)
+}
+
+/// Appends the request line and Claude Code's headers of a subscription request. It names no
+/// `accept-encoding`, since the host reads plain bodies only, and no `connection`, which belongs to the
+/// host's transport. The host adds the token.
+fn push_plan_head(mut out: Vec<u8>, platform: [u8], arch: [u8], session_id: [u8]) {
+    out.push_bytes("POST /v1/messages?beta=true\ncontent-type: application/json\naccept: application/json\nanthropic-version: 2023-06-01\nuser-agent: claude-cli/$CLAUDE_CODE_VERSION (external, cli)\nx-app: cli\nx-stainless-lang: js\nx-stainless-runtime: node\nx-stainless-runtime-version: v26.3.0\nx-stainless-package-version: $SDK_VERSION\nx-stainless-retry-count: 0\nx-stainless-timeout: 600\nanthropic-dangerous-direct-browser-access: true\nx-stainless-os: ")
+    push_named(mut out, platform, PLATFORMS, "Other::")
+    out.push_bytes("\nx-stainless-arch: ")
+    push_named(mut out, arch, ARCHES, "other::")
+    out.push_bytes("\nx-claude-code-session-id: ")
+    out.push_bytes(session_id)
+    out.push('\n')
+}
+
+/// The names that Claude Code sends for a platform and an architecture.
+const PLATFORMS: [(str, str); 5] = [("darwin", "MacOS"), ("windows", "Windows"), ("win32", "Windows"), ("linux", "Linux"), ("freebsd", "FreeBSD")]
+const ARCHES: [(str, str); 7] = [("amd64", "x64"), ("x64", "x64"), ("arm64", "arm64"), ("aarch64", "arm64"), ("386", "x86"), ("x86", "x86"), ("ia32", "x86")]
+
+fn push_named(mut out: Vec<u8>, value: [u8], names: [(str, str)], other: [u8]) {
+    for (from, to) in names {
+        if core.text.eq_ignore_case(from, value) {
+            out.push_bytes(to)
+            return
+        }
+    }
+    out.push_bytes(other)
+    for c in value { out.push(if c >= 'A' && c <= 'Z' { c | 0x20 } else { c }) }
+}

@@ -1,0 +1,9 @@
+// The parts of a provider's protocol that a harness writes. The protocol writers replace this file.
+namespace core.harness.wire
+
+/// Appends `text` escaped for a string inside a string.
+pub fn push_escaped_twice(mut out: Vec<u8>, text: [u8]) {
+    let once: Vec<u8> = []
+    core.json.push_escaped(mut once, text)
+    core.json.push_escaped(mut out, once)
+}

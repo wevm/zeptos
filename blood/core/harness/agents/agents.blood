@@ -1,0 +1,101 @@
+// The agent tree tools, which every harness offers a session that may have children. The tree is
+// zeptos's own, so the harnesses send one text (src/core/harness/claude/agents.json) in the form of
+// their API. Ports `writeAgentTools` and `writeAgentNested` of src/core/harness/claude.zig at 1ae7751b.
+//
+// A loose schema leaves out the conditional rules, which hold properties whose schema is `false`, and
+// the scalars of `submit_result` that are no strings. The tree enforces those rules on each call:
+// - xAI refuses such a property (`developers/model-capabilities/text/structured-outputs`, Rejected
+//   schemas, read on 2026-12-29), and turns a string that reads as a number, a boolean or null into
+//   that value where the schema allows both (observed on 2026-12-29).
+// - Google documents no `if` for a function's schema, and does document `$ref`, which `spawn_agent`
+//   needs (https://ai.google.dev/gemini-api/docs/function-calling, read on 2026-12-29).
+// - llama.cpp's `common/json-schema-to-grammar.cpp` refuses a `false` schema, and it serves both Chat
+//   Completions and Messages.
+namespace core.harness.agents
+
+/// The shape of a direct tool in a request.
+@derive(Copy, Eq)
+pub enum Shape {
+    /// A Messages tool.
+    Messages
+    /// A Responses function as Codex CLI sends one.
+    Responses
+    /// A Messages tool with a loose schema, for the plain harness.
+    Plain
+    /// A function without `strict` and with a loose schema, for xAI and Gemini Interactions.
+    Loose
+    /// A Chat Completions function with a loose schema.
+    Chat
+}
+
+/// A field of `spawn_agent` that only some sessions offer: its member of the input schema, and its
+/// property of the TypeScript declaration, escaped. Both are empty when the session does not offer it.
+@derive(Copy)
+pub struct Field {
+    pub schema: [u8] = ""
+    pub types: [u8] = ""
+}
+
+/// How a session offers the tools.
+pub struct Offer {
+    /// Coordination also takes `agent_id: "parent"`, and `list_agents` filters by `relation`
+    /// (specs/010-tree/README.md, D-7).
+    pub relative: bool = false
+    /// The provider of a child, when agents may run on several.
+    pub provider: Field = Field {}
+    /// The label of a child, when the host lists labels.
+    pub label: Field = Field {}
+}
+
+const SPAWN: u64 = 1
+
+/// Whether `name` is one of the tools. Each changes other sessions.
+pub fn offers(name: [u8]) -> bool { core.harness.has(NAMES, name) }
+
+/// Appends the tools as direct tools in `shape`, joined to the list that `out` ends in.
+pub fn push_tools(mut out: Vec<u8>, offer: Offer, shape: Shape) {
+    assert !out.is_empty()
+    let loose = match shape {
+        .Messages | .Responses => false,
+        .Plain | .Loose | .Chat => true,
+    }
+    for i in 0..NAMES.len() {
+        if out[out.len() - 1] != '[' { out.push(',') }
+        out.push_bytes(match shape {
+            .Messages | .Plain => "{\"name\":\"",
+            .Responses | .Loose => "{\"type\":\"function\",\"name\":\"",
+            .Chat => "{\"type\":\"function\",\"function\":{\"name\":\"",
+        })
+        out.push_bytes(NAMES[i])
+        out.push_bytes("\",\"description\":\"")
+        push(mut out, DESCRIPTIONS[i])
+        out.push_bytes(match shape {
+            .Messages | .Plain => "\",\"input_schema\":",
+            .Responses => "\",\"strict\":false,\"parameters\":",
+            .Loose | .Chat => "\",\"parameters\":",
+        })
+        let form = i * 4 + if offer.relative { 2 } else { 0 } + if loose { 1 } else { 0 }
+        push(mut out, SCHEMAS[form])
+        if i == SPAWN {
+            out.push_bytes(offer.provider.schema)
+            out.push_bytes(offer.label.schema)
+        }
+        push(mut out, SCHEMAS_REST[form])
+        out.push_bytes(if shape == .Chat { "}}" } else { "}" })
+    }
+}
+
+/// Appends the tools' entries in the description of Code Mode's `exec`, escaped.
+pub fn push_nested(mut out: Vec<u8>, offer: Offer) {
+    for i in 0..NAMES.len() {
+        let form = i * 2 + if offer.relative { 1 } else { 0 }
+        push(mut out, NESTED[form])
+        if i == SPAWN {
+            out.push_bytes(offer.provider.types)
+            out.push_bytes(offer.label.types)
+        }
+        push(mut out, NESTED_REST[form])
+    }
+}
+
+fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }

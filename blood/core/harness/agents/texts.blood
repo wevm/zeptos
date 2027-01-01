@@ -1,0 +1,168 @@
+// Written by tools/harness/main.ts from the files in src/core/harness. Do not edit it.
+namespace core.harness.agents
+
+/// The agent tree tools, in the order a request lists them.
+pub const NAMES: [str; 6] = [
+    "submit_result",
+    "spawn_agent",
+    "send_agent_message",
+    "list_agents",
+    "interrupt_agent",
+    "close_agent",
+]
+
+/// The bytes of every text, JSON-escaped.
+const POOL: str = r##"\n\n### `send_agent_message`\nUse prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.\n\nexec tool declaration:\n```ts\ndeclare const tools: { send_agent_message(args: {\n  // The recipient from list_agents, or the string parent to send a message to the caller's parent. Use a numeric child ID for prompt.\n  agent_id: number | \"parent\";\n  // Starts a private turn in the child's session instead of sending a coordination message.\n  prompt?: string;\n  // Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets.\n  completion?: \"parent\" | \"host\" | number | Array<\"parent\" | \"host\" | number>;\n  // The message body, at most 64 KiB of UTF-8.\n  message?: string;\n  // urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends.\n  priority?: \"deferred\" | \"urgent\";\n  // What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages.\n  purpose?: \"delegate\" | \"coordinate\" | \"finding\" | \"question\" | \"reply\";\n  // The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received.\n  in_reply_to?: number;\n} & ({ agent_id: number; prompt: string; message?: never; priority?: never; purpose?: never; in_reply_to?: never } | { message: string; prompt?: never; completion?: never })): Promise<unknown>; };\n```{"type":"object","properties":{"agent_id":{"anyOf":[{"type":"integer","minimum":1},{"type":"string","enum":["parent"]}],"description":""},"prompt":{"type":"string","minLength":1,"description":""},"completion,"host"]},0},{"type":"array","minItems":1,"maxItems":16,"items,"host"]},0}]}}],"description":""},"message","maxLength":65536},"priorityenum":["deferred","urgent"],"default":"deferred","description":""},"purposeenum":["delegate","coordinate","finding","question","reply"],"default":"coordinate","description":""},"in_reply_to":,"description":""}},"required":["agent_id"],"if":{"required":["prompt"]},"then":{type":"integer"},"message":false,"priority":false,"purpose":false,"in_reply_to":false}},"else":{"required":["message"],"properties":{"completion":false}},"additionalProperties":false},"description":""},"completion,"host"]},,"host"]},"},"message"},"purpose"},"in_reply_to":,"description":""},"completion,"host"]},,"host"]},"},"message"},"purpose"},"in_reply_to":,"description":""thinkingenum":["low","medium","high","xhigh","max"],"description":"Defaults to the parent's reasoning level."},"output_contract":{"$ref":"#/$defs/node","description":"Background only. The shape of the value the child returns with submit_result. Defaults to a string."}}mode"],"properties":{"mode":{"const":"foreground"}}},"then":{"properties":{"output_contract":false},"properties":{"prompt":{"minLength":1}}},"else":{{"anyOf":[{"const":"host"},{"type":"array","items":{"const":"host"}}]}}prompt"],"$defs":{"node":{"anyOf":[{"$ref":"#/$defs/object"},{"$ref":"#/$defs/array"},{"$ref":"#/$defs/string_enum"},{"$ref":"#/$defs/scalar"}]},"object":kindconst":"object"},"fields":$ref":"#/$defs/field"}}},"required":["kind","fields"]array":kindconst":"array"},"itemsitems"]string_enum":kindconst":"string_enum"},"values":items":{"type":"stringvalues"]scalar":kindenum":["string","integer","number","boolean","null","any"]]field":name":{"type":"string"},"schema},"required":{"type":"boolean"}},"required":["name","schema","required"]}},"description":""},"completion,"host"]},,"host"]},"},"message"},"purpose"},"in_reply_to":,"description":"\n\n### `spawn_agent`\nCreates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same childtype Contract_node = Contract_object | Contract_array | Contract_string_enum | Contract_scalar;\ntype Contract_object = {\n  kind: \"object\";\n  fields: Array<Contract_field>;\n};\ntype Contract_array = {\n  kind: \"array\";\n  items: Contract_node;\n};\ntype Contract_string_enum = {\n  kind: \"string_enum\";\n  values: Array<string>;\n};\ntype Contract_scalar = {\n  kind: \"string\" | \"integer\" | \"number\" | \"boolean\" | \"null\" | \"any\";\n};\ntype Contract_field = {\n  name: string;\n  schema: Contract_node;\n  required: boolean;\n};pawn_agent(args: {\n  // The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completionUse background (default) for a delegated task or foreground for an interactive session.\n  mode?: \"foreground\" | \"background\";\n  // Where the initial result goes: parent (default with a prompt), host, anmodel.\n  model?: string;\n"thinkingkindarray":kinditems"]string_enum":kindvalues"]scalar":kind]field":}}\n\n### `list_agents`\nLists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next calllist_agents(args: {\n  // Also lists completed, failed, closed, and un\n  include_completed?: boolean;\n  // Also lists the calling agent, to show the tree's shape. An agent still cannot message itself.\n  include_self?: boolean;\n  // Lists only agents with a greater agent_id.\n  after_agent_id?: number;\n  // Lists only agents at this kinship to you: up is the steps from you to your nearest common ancestor, down the steps from it to the agent. A parent is up 1 down 0, a child up 0 down 1, a sibling up 1 down 1, an uncle up 2 down 1, and a cousin up 2 down 2.\n  relation?: {\n    up: number;\n    down: number;\n  };\n  // Lists at most this many agents.\n  limit?: number;\n}include_complet,"default":false,"description":""},"include_self":{"type":"boolean""},"after_agent_id":0,"description":""},"relation":up":0},"down":0}},"required":["up","down"],"description":""},"limit":,"description":""description":"."},"modeenum":["foreground","background"],"default":"background","description":""},"completion,"host"]},,"host"]},"},"modelmodel."},\n\n### `submit_result`\nSubmits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted againubmit_resulJSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text.\n  output: { [key: string]: unknown } | unknown[] | string | number | boolean | null;\n}  // \n  thinking?: \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\";\n  // \n  output_contract?: Contract_node;\n} & ({ mode?: \"background\"; prompt: string } | { mode: \"foreground\"; output_contract?: never } & ({ prompt: string } | { completion?: \"host\" | Array<\"host\"> }))): Promise<session_id: string; | \"background\"; status: { state: \"waiting\" | \"running\" } } | string>; };\n```include_complet0,"description":""},"limit":,"description":""outputobjec}},{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"}],"description":"The "}},"required":["output"]outputobjec\n\n### `interrupt_agent`\nStops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runsinterruptagent at the root of the subtree to stop;\n}..\n\n### `close_agent`\nCloses an agent and every descendant, aftestop. A closed agent can still be listed, but it takes no more workcloseclose;\n}.close...."##
+
+/// Where each stretch of a text starts in `POOL`, times 16,384, plus its length.
+const SPANS: [u32; 425] = [
+    2065, 33833095, 9060481, 36044858, 11845719, 36995086, 34488341, 35340312, 37224458,
+    34684956, 37388340, 34488341, 35340312, 38240266, 34684956, 38404118, 13713556, 38764555,
+    36208688, 17694762, 38944798, 36208660, 39436352, 18841737, 40484875, 36208660, 40665187,
+    21872798, 42287121, 34684957, 42565648, 25968892, 42827841, 34111515, 43892919, 583,
+    10584120, 11715910, 33833004, 34717723, 46891024, 9060382, 10584100, 36044858, 11845719,
+    47153166, 34488341, 35340312, 47382538, 34684956, 37388340, 34488341, 35340312, 47546378,
+    34684956, 38404118, 13713556, 47710219, 36208688, 17694762, 38944798, 36208660, 39436352,
+    18841737, 47890443, 36208660, 40665187, 21872798, 48070673, 34684957, 48349200, 25968892,
+    42827841, 34111515, 43892919, 33833095, 9060481, 36044858, 11845719, 48611342, 34488341,
+    35340312, 48840714, 34684956, 37388340, 34488341, 35340312, 49004554, 34684956, 38404118,
+    13713556, 49168395, 36208688, 17694762, 38944798, 36208660, 39436352, 18841737, 49348619,
+    36208660, 40665187, 21872798, 49528849, 34684957, 49807376, 25968892, 42827805, 46432284,
+    50069513, 36208660, 50217221, 43270164, 54493283, 43270172, 56115250, 45842459, 56934471,
+    45285400, 58097672, 56115243, 46432283, 58228882, 33832992, 60620804, 36208660, 60686362,
+    57376794, 61112373, 46399520, 61980679, 33832992, 62095364, 36208660, 62160918, 52166680,
+    61472791, 62521351, 46399520, 62636045, 33832992, 62849028, 36208660, 62914591, 37437470,
+    63422486, 61440025, 63782920, 46399520, 63913992, 33832992, 64045060, 36208660, 64110650,
+    61472789, 65060865, 46399520, 65077255, 33832992, 65191967, 52166680, 65699912, 46399518,
+    66879490, 33833004, 34717723, 66912272, 9060382, 10584100, 36044858, 11845719, 67174414,
+    34488341, 35340312, 67403786, 34684956, 37388340, 34488341, 35340312, 67567626, 34684956,
+    38404118, 13713556, 67731467, 36208688, 17694762, 38944798, 36208660, 39436352, 18841737,
+    67911691, 36208660, 40665187, 21872798, 68091921, 34684957, 68370448, 25968892, 42827805,
+    46432284, 68632969, 7553060, 75072036, 8110106, 84050113, 13254684, 87212240, 15188121,
+    51183641, 90619931, 91062281, 36208660, 50217221, 46399517, 58228882, 33832992, 91209732,
+    36208660, 60686362, 57376794, 61112373, 46399520, 91275271, 33832992, 91389956, 36208660,
+    62160918, 52166680, 61472791, 91455495, 46399520, 91570189, 33832992, 91783172, 36208660,
+    62914591, 37437470, 63422486, 61440025, 91848712, 46399520, 91979784, 33832992, 92110852,
+    36208660, 64110650, 61472789, 92176385, 46399520, 92192775, 33832992, 65191967, 52166680,
+    65699912, 46399518, 92307458, 92340625, 7553083, 98910278, 94634015, 100057702, 33374236,
+    33832992, 110116879, 65847317, 110362656, 99336236, 94634015, 110886947, 110362656, 100696157,
+    111460372, 34684956, 111788049, 102776874, 112066574, 33832992, 112295940, 34684956, 112361482,
+    34684956, 112525340, 46399517, 112984080, 104038653, 113246219, 34684957, 113426448, 109248543,
+    113688577, 46366752, 33832992, 36110362, 113704974, 84459688, 113934345, 36208660, 114081864,
+    87212119, 115261454, 34488341, 35340312, 115490826, 34684956, 37388340, 34488341, 35340312,
+    115654666, 34684956, 38404118, 89456711, 15188026, 115818505, 36208688, 51183641, 115965961,
+    92340625, 7553083, 98910278, 94634015, 100057337, 109346863, 33374236, 116113791, 7553084,
+    122388491, 84197396, 122569081, 33374236, 128745477, 51183657, 128827468, 52822115, 130072793,
+    30621716, 133627923, 131514389, 133939284, 33832992, 135315471, 65847317, 110362656, 99336236,
+    94634015, 110886947, 110362656, 100696157, 111460372, 34684956, 135561233, 102776874, 135839755,
+    34684957, 136019984, 109248543, 136282113, 46366752, 33832992, 136298502, 34488341, 136396805,
+    57311261, 136478814, 122568992, 138018841, 46399518, 33832992, 138428422, 34488341, 138526725,
+    57311261, 136478740, 137674773, 122568992, 138018841, 46399518, 491952, 138608849, 7553083,
+    142032905, 84115481, 142180392, 11157525, 142835716, 33374236, 92717434, 142901249, 69009778,
+    142917633, 142934081, 140410910, 143999016, 141672470, 144654363, 7553083, 145096709, 84115481,
+    142180388, 145178629, 11157525, 145260548, 33374236, 116523366, 145326081, 33833004, 34717723,
+    137691156, 142180388, 145342470, 42827805, 46432284, 33833004, 34717723, 137691156, 142180392,
+    145440769, 42827805, 46432284, 139051190, 145457153, 143310890, 140410910, 143999016, 141672470,
+    144654363, 145473537,
+]
+
+/// What each tool is for, in the order of `NAMES`.
+const DESCRIPTIONS: [core.harness.Text; 6] = [
+    core.harness.Text { from: 401, to: 403 },
+    core.harness.Text { from: 386, to: 388 },
+    core.harness.Text { from: 375, to: 376 },
+    core.harness.Text { from: 384, to: 386 },
+    core.harness.Text { from: 417, to: 419 },
+    core.harness.Text { from: 419, to: 425 },
+]
+
+/// The entries in the description of `exec`, two for each tool: with absolute and with relative
+/// addressing. The one of `spawn_agent` ends where the fields of a session go.
+const NESTED: [core.harness.Text; 12] = [
+    core.harness.Text { from: 322, to: 328 },
+    core.harness.Text { from: 322, to: 328 },
+    core.harness.Text { from: 199, to: 209 },
+    core.harness.Text { from: 199, to: 209 },
+    core.harness.Text { from: 35, to: 38 },
+    core.harness.Text { from: 0, to: 1 },
+    core.harness.Text { from: 315, to: 322 },
+    core.harness.Text { from: 255, to: 261 },
+    core.harness.Text { from: 376, to: 384 },
+    core.harness.Text { from: 376, to: 384 },
+    core.harness.Text { from: 388, to: 401 },
+    core.harness.Text { from: 388, to: 401 },
+]
+
+/// What follows those fields.
+const NESTED_REST: [core.harness.Text; 12] = [
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 328, to: 337 },
+    core.harness.Text { from: 328, to: 337 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+]
+
+/// The input schemas, four for each tool: strict and loose with absolute addressing, then with
+/// relative. The one of `spawn_agent` ends where the fields of a session go.
+const SCHEMAS: [core.harness.Text; 24] = [
+    core.harness.Text { from: 356, to: 365 },
+    core.harness.Text { from: 365, to: 375 },
+    core.harness.Text { from: 356, to: 365 },
+    core.harness.Text { from: 365, to: 375 },
+    core.harness.Text { from: 290, to: 315 },
+    core.harness.Text { from: 290, to: 315 },
+    core.harness.Text { from: 290, to: 315 },
+    core.harness.Text { from: 290, to: 315 },
+    core.harness.Text { from: 38, to: 75 },
+    core.harness.Text { from: 163, to: 199 },
+    core.harness.Text { from: 1, to: 35 },
+    core.harness.Text { from: 75, to: 108 },
+    core.harness.Text { from: 337, to: 356 },
+    core.harness.Text { from: 337, to: 356 },
+    core.harness.Text { from: 261, to: 290 },
+    core.harness.Text { from: 261, to: 290 },
+    core.harness.Text { from: 410, to: 417 },
+    core.harness.Text { from: 410, to: 417 },
+    core.harness.Text { from: 410, to: 417 },
+    core.harness.Text { from: 410, to: 417 },
+    core.harness.Text { from: 403, to: 410 },
+    core.harness.Text { from: 403, to: 410 },
+    core.harness.Text { from: 403, to: 410 },
+    core.harness.Text { from: 403, to: 410 },
+]
+
+/// What follows those fields.
+const SCHEMAS_REST: [core.harness.Text; 24] = [
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 108, to: 163 },
+    core.harness.Text { from: 209, to: 255 },
+    core.harness.Text { from: 108, to: 163 },
+    core.harness.Text { from: 209, to: 255 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+    core.harness.Text { from: 425, to: 425 },
+]
+
