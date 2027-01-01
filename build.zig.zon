@@ -7,7 +7,7 @@
     // build fetches those of its target.
     .dependencies = .{
         .zembed = .{
-            .url = "https://github.com/wevm/zembed/archive/65f365a14c352a84c128b1674db7117a978eda01.tar.gz",
+            .url = "https://github.com/wevm/zembed/archive/041a567b0cf1fb6bb826150bebf24dac784999e2.tar.gz",
             .hash = "zembed-0.0.0-85koY7MsBAC5JlUXj1ixcV6nv9nvYSxBR4wKItr4G5us",
         },
     },
