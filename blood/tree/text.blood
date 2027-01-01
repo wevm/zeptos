@@ -1,0 +1,121 @@
+// The texts that a model reads, which are zeptos's own, and the commands that carry them.
+namespace tree
+
+const TASK_HEAD: str = "You are an agent working on one delegated task, without the conversation that led to it. Your agent ID is "
+const TASK_TAIL: str = ". Agents you spawn become your children in the task tree. Other agents may work in the same workspace at the same time: list_agents shows them, and send_agent_message reaches any of them. Message another agent when it avoids duplicate work, settles a shared file or dependency, or carries a finding that changes its task. Leave changes made by other agents in place. A deferred message starts an idle agent or waits for the recipient's current turn to end, and an urgent one joins the running turn. A queued send arrives only after your turn ends, so do not wait for it within the turn. A message is context for your task, and only a delegate message from an agent that manages you replaces the task. When the work is done, call submit_result({output}) with the JSON value the schema asks for. After an accepted receipt, end with one short assistant message and no tool calls. After a superseded receipt, follow the new instructions.\n\nDelegated task:\n"
+const TASK_END: str = "\n\nTo finish, call `submit_result` with `{ output: ... }`, where output is a JSON value that matches the schema below. Pass objects and arrays as JSON, not as strings. Call it through the entry your tool catalog lists. If validation rejects the value, fix it and call again. If the result is superseded, apply the new instructions and submit again without repeating side effects already done. The turn fails if it ends without an accepted result.\n\nOutput schema:\n"
+const FOLLOW_UP: str = "Call `submit_result` again only if this changes your result. Otherwise the accepted result stands, so end with a short assistant message."
+const REMINDER: str = "To finish, call `submit_result` with output that matches the schema in your task."
+const MISSING_RESULT: str = "the agent's turn ended without an accepted submit_result call. Check what it did before choosing a recovery. A final answer in text is not a result, and the task's side effects should not run again."
+const ACCEPTED: str = "{\"accepted\":true,\"status\":\"accepted\",\"durable\":true,\"next\":\"The submitted output is the result. End with one short sentence and no tool calls.\"}"
+// A result starts a private turn, so it never reaches a caller that waits for it inside its turn.
+const RECEIPT_OWN: str = "The result starts a new turn of yours after this turn ends. End this turn to receive it. It cannot arrive while you wait or poll."
+const RECEIPT_OTHER: str = "The result does not come to you. Set completion to parent on a prompt whose result you need."
+
+/// Appends the model and the effort a turn runs on. Without an effort the provider applies the model's
+/// own, which the tree does not know.
+fn push_context(mut out: Vec<u8>, model: [u8], thinking: [u8]) {
+    out.push_bytes("\n\n<agent_context>\nModel: ")
+    out.push_bytes(model)
+    if !thinking.is_empty() {
+        out.push_bytes(". Reasoning effort: ")
+        out.push_bytes(thinking)
+    }
+    out.push_bytes(".\n</agent_context>")
+}
+
+/// A `send` command of `text`, with `steer` when the engine reads one.
+fn send(request: [u8], text: [u8], steer: Option<bool>) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"type\":\"send\""
+    core.json.push_text(mut out, "request_id", request)
+    core.json.push_text(mut out, "text", text)
+    if steer is .Some(now) { core.json.push_flag(mut out, "steer", now) }
+    out.push('}')
+    out
+}
+
+/// The `send` of the child's task.
+fn Table.task_command(t: Table, id: u32) -> Vec<u8> {
+    let a = t.agents[id.to_u64()]
+    if a.conversation { return send("agent-task", a.task, .None) }
+    let text: Vec<u8> = []
+    text.push_bytes(TASK_HEAD)
+    core.json.push_uint(mut text, id.to_u64())
+    text.push_bytes(TASK_TAIL)
+    text.push_bytes(a.task)
+    text.push_bytes(TASK_END)
+    text.push_bytes(a.schema)
+    push_context(mut text, a.model, a.thinking)
+    send("agent-task", text, .None)
+}
+
+/// A child's settings commands, each followed by a NUL byte: the root's `settings` command, which comes
+/// without its closing brace, with the child's session, then the child's model, effort and hand. An empty
+/// effort replaces the root's with the model's own. A child always journals, since it resumes from that.
+pub fn Table.settings(t: Table, id: u32, root: [u8]) -> Vec<u8> {
+    let a = t.agents[id.to_u64()]
+    let out = root.to_vec()
+    out.push_bytes(",\"session_id\":\"")
+    out.push_bytes(a.session)
+    out.push_bytes("\",\"journal\":true}\0{\"type\":\"settings\"")
+    core.json.push_text(mut out, "model", a.model)
+    core.json.push_text(mut out, "effort", a.thinking)
+    if !a.hand.is_empty() { core.json.push_text(mut out, "default_hand", a.hand) }
+    out.push_bytes("}\0")
+    out
+}
+
+/// The prompt that brings one child's completion, or several at once.
+fn Table.completion_prompt(t: Table, ids: [u32]) -> Vec<u8> {
+    assert !ids.is_empty()
+    let out: Vec<u8> = []
+    let one = ids.len() == 1
+    if !one { out.push_bytes("${ids.len()} agents finished:\n") }
+    for id in ids {
+        let a = t.agents[id.to_u64()]
+        out.push_bytes("Agent $id ")
+        out.push_bytes(match a.outcome {
+            .Failed => "failed: ",
+            .Completed if one => "completed with this result:\n",
+            .Completed => "completed: ",
+            .Interrupted if one => "stopped before it finished. Call list_agents with include_completed=true to inspect agent $id, then resume it with a message, replace it, or go on without it, and answer the user.",
+            .Interrupted => "stopped before it finished.",
+        })
+        if a.outcome != .Interrupted { if a.result is .Some(result) { out.push_bytes(result) } }
+        if !one {
+            out.push('\n')
+            continue
+        }
+        match a.outcome {
+            .Failed => { out.push_bytes("\n\nDecide whether to retry, recover, or report the failure, finish the remaining work, and answer the user. Do not repeat side effects the agent already caused.") },
+            .Completed => { out.push_bytes("\n\nUse the fields the next step needs, check or integrate them, finish the remaining work, and answer the user. Do not just repeat the result.") },
+            .Interrupted => {},
+        }
+    }
+    if !one {
+        out.push_bytes("\nUse the fields the next step needs and check or integrate them. Retry, recover, or report a failed agent. For an interrupted one, call list_agents with include_completed=true, then resume it with a message, replace it, or go on without it. Finish the remaining work and answer the user, without just repeating the results or the side effects the agents already caused.")
+    }
+    let last = ids[ids.len() - 1]
+    out.push_bytes("\n\n<agent_completion agent_id=\"$last\" status=\"")
+    out.push_bytes(outcome_name(t.agents[last.to_u64()].outcome))
+    out.push_bytes("\" />")
+    out
+}
+
+fn refusal_text(r: core.tree.Refusal, id: u32) -> Vec<u8> {
+    let text: str = match r {
+        .Unknown => "unknown agent_id $id",
+        .Unauthorized => "only the agent's ancestors manage it",
+        .NotRunning => "the caller is not in a turn",
+        .TooDeep => "the task tree is at its depth limit, so do the work directly",
+        .OverBudget => "the agent budget is spent",
+        .Capacity => "too many agents run at this depth; wait for one to finish",
+        .Full => "the task tree is full",
+        .NotStarted => "the agent has not started",
+        .Closing => "the agent is closing or closed",
+        .UnreadFull => "the agent holds 64 unread messages; wait for it to read them",
+        .Itself => "an agent cannot message or manage itself",
+        .Busy => "the agent is busy",
+    }
+    std.bytes.of_str(text)
+}

@@ -1,0 +1,295 @@
+// The agent tree's table: the core's nodes, and beside each one its record and its mailbox.
+//
+// The host owns the sessions. It holds the table, answers `Hooks`, sends each agent tool call to `call`
+// and each run event to `on_run`, and runs the commands of `serve` on the node's engine. Every rule that
+// the core owns is a `State.step` here. The laws and the D numbers are those of specs/010-tree/README.md.
+// Ports src/tree/tree.zig at 1ae7751b.
+//
+// A completion reaches its parent as mail (D-3): steered into its running turn, or starting one. No agent
+// waits on another (D-8). A turn whose request id starts with `host-message-` is a conversation with the
+// host, whose result stays with the node (D-9), and the completions of a child that was spawned in one go
+// into conversations too (D-10).
+//
+// `Hooks.stop` runs while the table is lent, so a host whose stop must let other nodes call the table
+// cannot run it as the native Zig host does.
+namespace tree
+
+/// What the table asks of its host.
+pub service Hooks {
+    /// The node has mail: a child needs a drive, the root a wake. False when nothing can run it.
+    fn post(node: u32) -> bool;
+    /// The node was told to interrupt: stop what its session waits on.
+    fn kick(node: u32);
+    /// Stops the node's session, and returns once it stopped.
+    fn stop(node: u32);
+    /// Appends a row to the tree's log, before what it records takes effect elsewhere.
+    fn save(row: [u8]);
+}
+
+/// The harnesses, whose tags a host passes. A new one goes last.
+@derive(Copy, Eq, std.EnumTag)
+pub enum Harness {
+    Claude
+    Codex
+    Grok
+    Generic
+    Gemini
+    Plain
+}
+
+pub const HARNESSES: [(str, Harness); 6] = [
+    ("claude", .Claude), ("codex", .Codex), ("grok", .Grok), ("generic", .Generic), ("gemini", .Gemini), ("plain", .Plain),
+]
+
+fn Harness.name(h: Harness) -> str { HARNESSES[h.tag()].0 }
+
+pub fn harness_of(name: [u8]) -> Option<Harness> {
+    for (text, h) in HARNESSES { if std.slice.eq(name, text) { return .Some(h) } }
+    .None
+}
+
+const STATUSES: [(str, core.tree.Status); 7] = [
+    ("pending", .Pending), ("running", .Running), ("completed", .Completed), ("interrupted", .Interrupted),
+    ("failed", .Failed), ("closing", .Closing), ("closed", .Closed),
+]
+
+fn status_name(s: core.tree.Status) -> str { STATUSES[s.tag()].0 }
+
+fn status_of(name: [u8]) -> Option<core.tree.Status> {
+    for (text, s) in STATUSES { if std.slice.eq(name, text) { return .Some(s) } }
+    .None
+}
+
+fn outcome_name(o: core.tree.Outcome) -> str {
+    match o {
+        .Completed => "completed",
+        .Interrupted => "interrupted",
+        .Failed => "failed",
+    }
+}
+
+pub struct Config {
+    pub max_depth: u8
+    pub policy: core.tree.Policy = core.tree.Policy {}
+    /// The most nodes that hold a place, the root included.
+    pub max_nodes: u32
+    /// `send_agent_message` takes `"parent"` and `list_agents` a `relation` filter (D-7).
+    pub relative: bool = false
+    /// The root's harness, which every node on the root's provider runs.
+    pub harness: Harness = .Claude
+    /// The labels that `spawn_agent` takes.
+    pub labels: Vec<Vec<u8>> = []
+}
+
+@derive(Copy)
+struct Usage {
+    turns: u32 = 0
+    input: u64 = 0
+    output: u64 = 0
+}
+
+/// The most recipients that one request's result has.
+const MAX_TARGETS: u64 = 16
+
+/// A request whose result goes to recipients as private turns. It stays until each one started its turn.
+struct Report {
+    serial: u64
+    /// The request id whose turn it waits for.
+    key: Vec<u8>
+    targets: Vec<u32>
+    /// The recipients whose mail had no room yet.
+    deferred: Vec<u32> = []
+    /// The last assistant text of the turn.
+    reply: Option<Vec<u8>> = .None
+    /// What the recipients read, once the turn ended.
+    text: Option<Vec<u8>> = .None
+}
+
+enum Mail {
+    /// A command for the node's engine.
+    Command { bytes: Vec<u8> }
+    /// A host's prompt or a report, which waits for its turn unless it steers.
+    Submission { id: Vec<u8>, command: Vec<u8>, steer: bool }
+    /// A child whose completion the node receives.
+    Completion { child: u32 }
+    /// An agent's message, whose closing reminder depends on the node's state when its turn starts.
+    Message { prompt: Vec<u8>, id: u64, peer: bool }
+}
+
+/// The record of a node beside its `core.tree.Node`.
+struct Agent {
+    task: Vec<u8> = []
+    /// Only rows of old logs hold one.
+    role: Vec<u8> = []
+    /// Names the creation, so a repeat returns the same child. Set, the host can park the node.
+    create_id: Vec<u8> = []
+    foreground: bool = false
+    /// The recipients of the first result.
+    initial: Vec<u32> = []
+    reports: Vec<Report> = []
+    /// The first turn is a conversation too.
+    conversation: bool = false
+    /// The parent hears of no finished revision.
+    host_only: bool = false
+    /// No turn started yet.
+    virgin: bool = false
+    schema: Vec<u8> = []
+    model: Vec<u8> = []
+    /// The id of the provider the node runs on, empty for the root's.
+    provider: Vec<u8> = []
+    /// The harness on `provider`. None on the root's provider.
+    harness: Option<Harness> = .None
+    hand: Vec<u8> = []
+    label: Vec<u8> = []
+    thinking: Vec<u8> = []
+    /// 32 hexadecimal digits.
+    session: Vec<u8> = []
+    mail: Vec<Mail> = []
+    /// The output accepted in the current turn.
+    output: Option<Vec<u8>> = .None
+    /// The output or error of the last finished revision.
+    result: Option<Vec<u8>> = .None
+    /// The parent holds the result of revisions up to this one.
+    received: u32 = 0
+    /// How the last finished revision ended. The status moves on when the next turn starts, which can be
+    /// before the parent's prompt is composed.
+    outcome: core.tree.Outcome = .Completed
+    /// The revision that needs no route: a `wait_agent` of an old log took it, or the host alone reads it.
+    waited: u32 = 0
+    usage: Usage = Usage {}
+    failure: Option<Vec<u8>> = .None
+    interrupt: bool = false
+    close: bool = false
+    /// The running turn was sent its cancel.
+    cancel_sent: bool = false
+    /// The completions, as child and revision, that were steered into the running turn and not read yet.
+    steered: Vec<(u32, u32)> = []
+    /// The running turn is a conversation with the host.
+    chat: bool = false
+    /// The running turn answers a peer after a completed result, which stands if the turn submits nothing.
+    follow_up: bool = false
+    /// The node was spawned in a conversation, so its completions go into the parent's conversations.
+    to_chat: bool = false
+}
+
+/// The largest directory of ids, the largest tree that the SDK supports with its root.
+const MAX_IDS: u32 = 100_001
+
+pub struct Table {
+    state: core.tree.State
+    agents: Vec<Agent>
+    config: Config
+    messages: u64 = 0
+    /// A report found a recipient without room.
+    backpressure: bool = false
+    /// Two-party message threads, as pairs of ids with the smaller first.
+    threads: Vec<(u32, u32)> = []
+    /// Completion steers that went back to the mail, so each new prompt for them has a fresh request id.
+    retries: u32 = 0
+}
+
+pub fn Table.new(move config: Config) -> Table {
+    let limits = core.tree.Limits { max_depth: config.max_depth }
+    let state = core.tree.State.new(config.max_nodes, limits, config.policy, std.u64.MAX)
+    Table { state, agents: [Agent { session: std.Vec.filled<u8>(32, '0') }], config }
+}
+
+pub fn Table.has(t: Table, id: u32) -> bool { t.state.has(id) }
+
+pub fn Table.status(t: Table, id: u32) -> core.tree.Status { t.state.node(id).status }
+
+fn Table.is_done(t: Table, id: u32) -> bool { is_terminal(t.status(id)) }
+
+fn is_terminal(s: core.tree.Status) -> bool { s != .Pending && s != .Running }
+
+/// The harness that node `id` runs.
+fn Table.harness(t: Table, id: u32) -> Harness { t.agents[id.to_u64()].harness ?? t.config.harness }
+
+/// Makes room for one more id. The directory counts identities, and only resident nodes count against
+/// `Config.max_nodes`.
+fn Table.reserve(mut t: Table) -> bool {
+    let count = t.state.count()
+    if count < t.state.capacity { return true }
+    if count >= MAX_IDS { return false }
+    t.state.capacity = count + 1
+    true
+}
+
+fn Table.is_full(t: Table) -> bool {
+    if t.state.count() < t.config.max_nodes { return false }
+    let resident: u32 = 1
+    for i in 1..t.agents.len() {
+        let n = t.state.nodes[i]
+        if t.agents[i].create_id.is_empty() || (!n.parked && n.status != .Closed) { resident += 1 }
+    }
+    resident >= t.config.max_nodes
+}
+
+/// Why a parked node cannot wake now.
+fn Table.wake_refusal(t: Table, id: u32) -> Option<core.tree.Refusal> {
+    if !t.has(id) || !t.state.node(id).parked { return .None }
+    if t.is_full() { return .Some(.Full) }
+    if t.state.at_capacity(t.state.node(id).depth) { .Some(.Capacity) } else { .None }
+}
+
+/// Parks a retained node that has nothing to do.
+fn Table.park(mut t: Table, id: u32) {
+    let a = t.agents[id.to_u64()]
+    let idle = !a.create_id.is_empty() && a.mail.is_empty()
+    t.state.nodes[id.to_u64()].parked = idle
+}
+
+/// Whether the `interrupt_agent` of `caller` on `id` still waits. A closing caller stops waiting, so a
+/// close never waits on a caller that waits on the closer.
+pub fn Table.interrupting(t: Table, caller: u32, id: u32) -> bool { t.status(id) == .Running && !t.agents[caller.to_u64()].close }
+
+/// Sets that the host keeps the child for more prompts, as if it had created it.
+pub fn Table.retain(mut t: Table, id: u32) -> u32 needs { Hooks } {
+    if id == core.tree.ROOT || !t.has(id) { return 1 }
+    if !t.status(id).is_open() { return 2 }
+    let at = id.to_u64()
+    if t.agents[at].foreground { return 0 }
+    t.agents[at].foreground = true
+    if t.agents[at].create_id.is_empty() {
+        // A host's creation id cannot use this prefix.
+        t.agents[at].create_id = b"agent-retained"
+        let chat = t.agents[at].chat
+        if t.is_done(id) && !chat { t.park(id) } else { t.state.nodes[at].parked = false }
+    }
+    t.save(id)
+    0
+}
+
+/// Every node from `start` as JSON, at most `limit` of them and none below `depth`.
+pub fn Table.page(t: Table, start: u32, limit: u32, depth: u32) -> Vec<u8> {
+    let out: Vec<u8> = b"["
+    let left = limit
+    for id in start..t.state.count() {
+        if left == 0 { break }
+        let n = t.state.node(id)
+        if n.depth > depth { continue }
+        left -= 1
+        let a = t.agents[id.to_u64()]
+        if out.len() > 1 { out.push(',') }
+        out.push('{')
+        core.json.push_count(mut out, "id", id.to_u64())
+        core.json.push_key(mut out, "parent")
+        if n.parent == core.tree.NONE { out.push_bytes("null") } else { core.json.push_uint(mut out, n.parent.to_u64()) }
+        core.json.push_count(mut out, "depth", n.depth.to_u64())
+        core.json.push_text(mut out, "status", status_name(n.status))
+        core.json.push_text(mut out, "mode", t.mode(id))
+        core.json.push_text(mut out, "prompt", a.task)
+        core.json.push_text(mut out, "session", if id == core.tree.ROOT { a.session[..0] } else { a.session[..] })
+        core.json.push_text(mut out, "provider", a.provider)
+        core.json.push_text(mut out, "model", a.model)
+        core.json.push_text(mut out, "harness", t.harness(id).name())
+        if !a.label.is_empty() { core.json.push_text(mut out, "label", a.label) }
+        out.push('}')
+    }
+    out.push(']')
+    out
+}
+
+fn Table.mode(t: Table, id: u32) -> str {
+    if id == core.tree.ROOT || t.agents[id.to_u64()].foreground { "foreground" } else { "background" }
+}
