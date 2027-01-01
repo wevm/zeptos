@@ -1,0 +1,171 @@
+// Hook answers: the events that a host may hook, and the merge of every matching hook's answer into one
+// outcome. Ports src/core/hooks.zig at 1ae7751b. Its laws are in specs/015-hooks.
+//
+// Each answer is a hook output of Claude Code 2.1.337 (`HookJSONOutput` of the Agent SDK): `decision`
+// (`block`, or the older `approve`), `reason`, and `hookSpecificOutput` with `hookEventName`,
+// `permissionDecision` (`allow`, `ask`, `deny`), `permissionDecisionReason`, `updatedInput`,
+// `additionalContext` and `updatedToolOutput`. A block is a deny.
+//
+// The strictest decision wins, deny over ask over allow over proceed, with the reason of the first
+// answer that made it. The first updated input counts unless the outcome is deny. The first updated
+// output counts, and so does every added context, in order. A field that the event does not accept has
+// no effect.
+//
+// zeptos departs from Claude Code in two places:
+// - An answer that is no JSON object, or whose `hookEventName` names another event, counts as a failed
+//   hook and adds nothing.
+// - `updatedToolOutput` replaces the result of any tool. Claude Code declares it, but three offline runs
+//   of the pinned binary left a Bash result unchanged.
+namespace core.hooks
+
+/// The events that a host may hook.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    SessionStart
+    UserPromptSubmit
+    PreToolUse
+    PostToolUse
+    Stop
+}
+
+const EVENTS: [Event; 5] = [.SessionStart, .UserPromptSubmit, .PreToolUse, .PostToolUse, .Stop]
+
+/// The name that Claude Code gives the event in `hook_event_name`.
+pub fn Event.name(e: Event) -> [u8] {
+    match e {
+        .SessionStart => b"SessionStart",
+        .UserPromptSubmit => b"UserPromptSubmit",
+        .PreToolUse => b"PreToolUse",
+        .PostToolUse => b"PostToolUse",
+        .Stop => b"Stop",
+    }
+}
+
+/// The event's bit in a `Set`, whose layout a host shares.
+fn Event.bit(e: Event) -> u8 {
+    match e {
+        .SessionStart => 1,
+        .UserPromptSubmit => 2,
+        .PreToolUse => 4,
+        .PostToolUse => 8,
+        .Stop => 16,
+    }
+}
+
+pub fn parse_event(name: [u8]) -> Option<Event> {
+    for e in EVENTS { if e.name() == name { return .Some(e) } }
+    .None
+}
+
+/// The events that a host has hooks for.
+@derive(Copy, Eq, Show)
+pub struct Set {
+    pub bits: u8 = 0
+}
+
+pub fn Set.has(s: Set, e: Event) -> bool { s.bits & e.bit() != 0 }
+
+pub fn Set.add(mut s: Set, e: Event) { s.bits |= e.bit() }
+
+/// The stance of a hook on the action, from the weakest to the strictest.
+@derive(Copy, Eq, Ord, Show)
+pub enum Decision { Proceed, Allow, Ask, Deny }
+
+/// What the hooks of one event answered together.
+@derive(Eq, Show)
+pub struct Outcome {
+    pub decision: Decision = .Proceed
+    /// The reason of the first answer with the winning decision, or empty.
+    pub reason: Vec<u8> = []
+    /// The input that replaces the tool's, a JSON object as the hook wrote it.
+    pub updated_input: Option<Vec<u8>> = .None
+    /// The text that replaces the tool's result.
+    pub updated_output: Option<Vec<u8>> = .None
+    /// Every added context, in the order of the answers.
+    pub contexts: Vec<Vec<u8>> = []
+}
+
+/// What an event accepts. A session start accepts only a context.
+@derive(Copy)
+struct Accepts {
+    deny: bool = false
+    /// The permission decisions, `approve` too.
+    allow: bool = false
+    input: bool = false
+    output: bool = false
+    context: bool = false
+}
+
+fn accepts(e: Event) -> Accepts {
+    match e {
+        .SessionStart => Accepts { context: true },
+        .UserPromptSubmit => Accepts { deny: true, context: true },
+        .PreToolUse => Accepts { deny: true, allow: true, input: true, context: true },
+        .PostToolUse => Accepts { deny: true, output: true, context: true },
+        .Stop => Accepts { deny: true },
+    }
+}
+
+/// Merges `answers`, a JSON array with one answer for each hook in the host's order. Bytes that are no
+/// array merge as no answer.
+pub fn merge(event: Event, answers: [u8]) -> Outcome {
+    let merged = Outcome {}
+    let .Ok(d) = try core.json.parse(answers) else { return move merged }
+    if d.kind(core.json.ROOT) != .Array { return move merged }
+    let item = d.first(core.json.ROOT)
+    while item is .Some(at) {
+        // A failed hook adds nothing.
+        let _ = try add(mut merged, event, d, at)
+        item = d.next(core.json.ROOT, at)
+    }
+    if merged.decision == .Deny { merged.updated_input = .None }
+    merged
+}
+
+/// Adds the answer `at` to the outcome of the answers before it. It reads the whole answer first, so an
+/// answer that fails changes nothing.
+fn add(mut merged: Outcome, event: Event, d: core.json.Doc, at: u32) fails { core.json.Malformed } {
+    let can = accepts(event)
+    let stance = d.member_text(at, "decision")?
+    let reason = d.member_text(at, "reason")? ?? b""
+    let decision: Decision = if stance == .Some(b"block") && can.deny {
+        .Deny
+    } else if stance == .Some(b"approve") && can.allow {
+        .Allow
+    } else {
+        .Proceed
+    }
+    let specific = d.member(at, "hookSpecificOutput")?
+    let .Some(s) = specific else {
+        merged.decide(decision, reason)
+        return
+    }
+    let name = d.member_text(s, "hookEventName")?
+    let permission = d.member_text(s, "permissionDecision")?
+    let why = d.member_text(s, "permissionDecisionReason")?
+    let input = d.member(s, "updatedInput")?
+    let context = d.member_text(s, "additionalContext")? ?? b""
+    let output = d.member_text(s, "updatedToolOutput")?
+    if name is .Some(n) && n != event.name() { fail core.json.Malformed {} }
+    if permission is .Some(p) && can.allow {
+        // A permission decision overrides `decision`, as Claude Code reads PreToolUse.
+        if p == b"allow" { decision = .Allow }
+        if p == b"ask" { decision = .Ask }
+        if p == b"deny" { decision = .Deny }
+        reason = why ?? reason
+    }
+    merged.decide(decision, reason)
+    if can.input && merged.updated_input.is_none() && input is .Some(i) && d.kind(i) == .Object {
+        merged.updated_input = .Some(d.raw(i).to_vec())
+    }
+    if can.output && merged.updated_output.is_none() && output is .Some(o) {
+        merged.updated_output = .Some(o.to_vec())
+    }
+    if can.context && !context.is_empty() { merged.contexts.push(context.to_vec()) }
+}
+
+fn Outcome.decide(mut merged: Outcome, decision: Decision, reason: [u8]) {
+    if decision <= merged.decision { return }
+    merged.decision = decision
+    merged.reason = reason.to_vec()
+}

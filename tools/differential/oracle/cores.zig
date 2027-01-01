@@ -10,6 +10,9 @@ const gpa = @import("wasm_heap").allocator(1 << 20);
 
 pub const Writer = std.Io.Writer;
 
+/// How a script ends early. `run` traps on each.
+pub const Error = error{ Full, OutOfMemory, WriteFailed };
+
 comptime {
     _ = @import("cores_turn.zig");
     _ = @import("cores_tools.zig");
@@ -18,6 +21,7 @@ comptime {
     _ = @import("cores_classify.zig");
     _ = @import("cores_journal.zig");
     _ = @import("cores_compaction.zig");
+    _ = @import("cores_hooks.zig");
     _ = @import("cores_cells.zig");
     _ = @import("cores_attachments.zig");
     _ = @import("cores_events.zig");
@@ -50,7 +54,7 @@ export fn probe_result_free(r: *Result) void {
 }
 
 /// Runs `body` on the script at `ptr`, with an arena that lives as long as the call.
-pub fn run(ptr: ?[*]const u8, len: u32, comptime body: fn (std.mem.Allocator, *Script, *Writer) anyerror!void) ?*Result {
+pub fn run(ptr: ?[*]const u8, len: u32, comptime body: fn (std.mem.Allocator, *Script, *Writer) Error!void) ?*Result {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var out: Writer.Allocating = .init(gpa);
@@ -105,7 +109,7 @@ pub const Script = struct {
 };
 
 /// Writes `value` as Blood's derived `Show` does.
-pub fn show(w: *Writer, value: anytype) anyerror!void {
+pub fn show(w: *Writer, value: anytype) Error!void {
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
         .int, .comptime_int => try w.print("{d}", .{value}),

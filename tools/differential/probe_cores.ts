@@ -11,6 +11,7 @@ import * as Classify from './internal/cores/Classify.ts'
 import * as Compaction from './internal/cores/Compaction.ts'
 import * as Digest from './internal/cores/Digest.ts'
 import * as Events from './internal/cores/Events.ts'
+import * as Hooks from './internal/cores/Hooks.ts'
 import * as Journal from './internal/cores/Journal.ts'
 import * as Price from './internal/cores/Price.ts'
 import * as Queue from './internal/cores/Queue.ts'
@@ -34,6 +35,7 @@ const scripts = {
   compaction: Compaction.script,
   digest: Digest.script,
   events: Events.script,
+  hooks: Hooks.script,
   journal: Journal.script,
   price: Price.script,
   queue: Queue.script,

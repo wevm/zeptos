@@ -54,7 +54,7 @@ fn body(arena: std.mem.Allocator, s: *cores.Script, w: *cores.Writer) !void {
         };
         if (s.maybe()) |url| route.rebase(d, url);
         try w.print("{s} {s} {d} {t} {s} {} {s}\n", .{
-            route.base_url,               route.path,                            route.context_window, route.harness,
+            route.base_url,                     route.path,                        route.context_window,                 route.harness,
             @tagName(route.harness.protocol()), route.harness.protocol().bearer(), route.harness.protocol().keyHeader(),
         });
     }
