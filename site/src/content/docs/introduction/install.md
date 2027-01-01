@@ -1,6 +1,6 @@
 # Install
 
-Choose a host for the Zig engine. The same session can run from a Node program, a native app or the terminal.
+Choose a host for the engine. The same session can run from a Node program, a native app or the terminal.
 
 ## TypeScript
 

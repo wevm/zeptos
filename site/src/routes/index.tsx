@@ -63,7 +63,7 @@ function Page() {
 
         <section className="prose">
           <p>
-            zeptos is an agent kernel in Zig: one engine that runs durable coding-agent sessions
+            zeptos is an agent kernel in Blood: one engine that runs durable coding-agent sessions
             against any model provider, driven from TypeScript, Zig, C, and WebAssembly.
           </p>
           <p>

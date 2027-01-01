@@ -62,9 +62,11 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
 
+      # The tool that posts to each address uses the host, which links the kernel's library.
       - name: Install tools
         uses: ./.github/actions/tools
         with:
+          blood: 'true'
           cache: providers
 
       - name: Download list

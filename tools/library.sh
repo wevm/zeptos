@@ -56,7 +56,8 @@ if [ -n "${ZEPTOS_FAMILIES:-}" ]; then
   done
 fi
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
-# A library runs on every processor of its architecture.
+# A library runs on every processor of its architecture. `--opt z` takes 43% off the library for x64 and costs
+# no metric of `zig build metrics` more than 3%, since a turn waits for the model, the host and the tools.
 export BLOOD_CPU=generic
 set -- -std=gnu23 -O2 -fdata-sections -ffunction-sections -Wall
 
@@ -81,7 +82,7 @@ if [ $format = elf ]; then
   fi
   lines=--strip-blame
   [ -z "${ZEPTOS_SYMBOLS:-}" ] || lines=--symbols
-  (cd "$root" && blood build src/capi --release $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a")
+  (cd "$root" && blood build src/capi --release --opt z $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a")
   compile() { zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@"; }
 else
   # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for supplies no file. Each
@@ -94,7 +95,7 @@ else
   # Blood refuses a static library for an Intel Mac and a shared one for iOS.
   case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
   echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-  (cd "$root" && blood build src/capi --release --strip-blame --lto off --emit $emit --rt-prefix zeptos --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
+  (cd "$root" && blood build src/capi --release --opt z --strip-blame --lto off --emit $emit --rt-prefix zeptos --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
     grep -Eq 'native link failed|codesign' "$work/log" || { cat "$work/log" >&2; exit 1; }
   "$ZEPTOS_AR" rcsD "$work/blood.a" "$work"/apple/*
   # Blood renames its runtime for `--rt-prefix` in the link that the archive replaces.
@@ -133,7 +134,7 @@ if [ -n "${ZEPTOS_ALLOCATOR:-}" ]; then
     echo "WEAK void *${ZEPTOS_ALLOCATOR}_realloc(void *at, size_t size) { return realloc(at, size); }"
     echo "WEAK int ${ZEPTOS_ALLOCATOR}_posix_memalign(void **at, size_t alignment, size_t size) { return posix_memalign(at, alignment, size); }"
   } >"$work/allocator.c"
-  compile -std=gnu23 -O2 -c "$work/allocator.c" -o "$work/allocator.o"
+  compile "$@" -c "$work/allocator.c" -o "$work/allocator.o"
 fi
 strip=--strip-debug
 [ -z "${ZEPTOS_SYMBOLS:-}" ] || strip=--enable-deterministic-archives

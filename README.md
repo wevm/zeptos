@@ -1,7 +1,7 @@
 <h1 align="center">zeptos</h1>
 
 <p align="center">
-  Tiny, fast coding agents in Zig.
+  Tiny, fast coding agents in Blood.
 </p>
 
 <!-- The project score of the last Uphill run on main, which the verify workflow publishes to GitHub Pages. -->
@@ -1472,7 +1472,7 @@ const session = await client.session.create({ orchestration: 'direct' })
 
 ### Workspaces
 
-The `workspace()` plugin runs the harness's Read, Write, Edit, and Bash tools in a directory, through `zeptos-workspace.wasm`, the Zig code `zeptos` runs. A client from `zeptos` has one in the current directory by default, and `defaults: []` removes it. Read also returns PNG, JPEG, GIF and WebP images of up to 2,000 pixels a side, PDFs of up to 10 pages, and Jupyter notebooks with their outputs. Bash starts commands in the background, and the model reads a notice when one ends:
+The `workspace()` plugin runs the harness's Read, Write, Edit, and Bash tools in a directory, through `zeptos-workspace.wasm`, the code `zeptos` runs. A client from `zeptos` has one in the current directory by default, and `defaults: []` removes it. Read also returns PNG, JPEG, GIF and WebP images of up to 2,000 pixels a side, PDFs of up to 10 pages, and Jupyter notebooks with their outputs. Bash starts commands in the background, and the model reads a notice when one ends:
 
 ```ts
 // The model starts a command in the background, and each tool result and message prints.
@@ -2105,7 +2105,7 @@ The parts without a state machine have checks of their own:
 
 ## Development
 
-The kernel in `src` is [Blood](https://github.com/wevm/blood), and the Zig host, SDK, and command line in `bindings/zig` link its C library. A build requires the pinned Blood compiler, which `tools/toolchain.sh` installs, Clang and LLVM 22, Zig 0.17.1 exactly, and Binaryen's `wasm-opt`. The spec steps also take Java 11 or later with `tla2tools.jar`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and `wasm-opt`:
+The kernel in `src` is [Blood](https://github.com/wevm/blood), and the Zig host, SDK, and command line in `bindings/zig` link its C library. A build requires the pinned Blood compiler, which `tools/toolchain.sh` installs, Clang and LLVM 22, Zig 0.17.1 exactly, and Binaryen's `wasm-opt`. The spec steps also take Java 11 or later with `tla2tools.jar`. `tools/ci/install.sh <dir> --llvm --tla` installs LLVM and the pinned Zig, jar, and `wasm-opt`:
 
 ```sh
 # Build, test, and run the checks

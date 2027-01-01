@@ -100,3 +100,12 @@ test "fuzz: both readers take the same documents, and a value goes back as it wa
         skips(s) && again.nodes.len() == d.nodes.len() && again.text(ROOT) == d.text(ROOT)
     }
 }
+
+test "a cut escape ends early, and a lone second half of a pair is wrong at its last digit" {
+    for cut in ["\"\\", "\"\\u", "\"\\ud8", "\"\\ude", "\"\\ude0", "\"\\ud83d", "\"\\ud83d\\u", "\"\\ud83d\\udc0"] {
+        assert is_cut(std.bytes.of_str(cut))
+    }
+    for wrong in ["\"\\ude00", "\"\\ug", "\"\\ud83d\\u0", "\"\\ud83dx"] {
+        assert !is_cut(std.bytes.of_str(wrong))
+    }
+}

@@ -13,12 +13,182 @@ concurrency:
   group: main-${{ github.ref }}
 
 jobs:
+  # What the jobs below link and load, as in verify.yml, whose cache these outputs share. The shipped
+  # Linux zeptos is static, so it links the musl libraries.
+  libraries:
+    name: Libraries · ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: zembed-linux, outputs: zembed x86_64-unknown-linux-gnu }
+          - { name: zembed-linux-musl, outputs: zembed x86_64-unknown-linux-musl }
+          - { name: zembed-macos, outputs: zembed aarch64-apple-darwin }
+          - name: library-linux
+            outputs: |
+              library x86_64-linux-gnu
+              swept x86_64-linux-gnu
+          - { name: library-linux-musl, outputs: library x86_64-linux-musl }
+          - { name: library-macos, outputs: library macos-arm64 }
+          - name: wasm-1
+            outputs: |
+              wasm engine
+              wasm hand
+              wasm inbox
+              wasm mcp
+              wasm remote
+          - name: wasm-2
+            outputs: |
+              wasm workspace
+              wasm workspace-counted
+          - name: wasm-3
+            outputs: |
+              wasm claude_code
+              wasm hand_server
+              wasm tree
+              wasm voice
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Build outputs
+        uses: ./.github/actions/build
+        with:
+          name: ${{ matrix.name }}
+          outputs: ${{ matrix.outputs }}
+
+  # The modules of the frozen Zig engine and its probes, as in verify.yml.
+  oracle:
+    name: Oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Cache oracle
+        id: cache
+        uses: actions/cache@v4
+        with:
+          key: oracle-${{ hashFiles('tools/reference.sh', 'tools/differential/suites.sh', 'tools/differential/oracle/**') }}
+          path: zig-out/oracle
+
+      - name: Install tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/tools
+        with:
+          cache: oracle
+
+      - name: Build oracle
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/differential/suites.sh oracle zig-out/oracle
+
+      - name: Upload oracle
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle
+          path: zig-out/oracle
+          retention-days: 1
+
+  # Each differential suite of verify.yml over more calls, from a first seed that moves with each run, so
+  # each run compares calls that no run has made. A rerun makes the same calls again. The suites damage
+  # part of their input, so they also fuzz the parsers that have no fuzz test of their own: patches,
+  # tool input, MCP frames and results, Code Mode's pragma, and digests.
+  differential:
+    name: Differential · ${{ matrix.name }}
+    needs: [libraries, oracle]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: engine, calls: 20000, suites: engine }
+          - { name: claude_code hand inbox mcp, calls: 500000, suites: claude_code hand inbox mcp }
+          - { name: hand_server remote voice, calls: 500000, suites: hand_server remote voice }
+          - { name: tree, calls: 3000000, suites: tree }
+          - { name: workspace, calls: 500000, suites: workspace }
+          - { name: cores cells, calls: 100000, suites: probe_cores probe_cells }
+          - { name: claude codex, calls: 200000, suites: probe_claude probe_codex }
+          - { name: protocol reply schema, calls: 100000, suites: probe_protocol probe_reply probe_schema }
+    timeout-minutes: 20
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          blood: 'true'
+          cache: differential
+
+      - name: Restore modules
+        uses: ./.github/actions/outputs
+        with:
+          names: wasm-*
+
+      - name: Download oracle
+        uses: actions/download-artifact@v4
+        with:
+          name: oracle
+          path: zig-out/oracle
+
+      - name: Compare calls
+        run: |
+          first=$(( GITHUB_RUN_NUMBER * 1000000 ))
+          echo "Repeat with: tools/differential/suites.sh calls DIR ${{ matrix.calls }} $first ${{ matrix.suites }}" >> "$GITHUB_STEP_SUMMARY"
+          tools/differential/suites.sh calls zig-out/oracle ${{ matrix.calls }} $first ${{ matrix.suites }}
+
+  # The recorded bugs of each differential suite, planted one at a time in a copy of the sources. Each
+  # must make the suite's calls differ. `mutants` below plants the engine's.
+  plants:
+    name: Planted bugs · ${{ matrix.name }}
+    needs: oracle
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: claude_code hand, shard: 0/1, suites: claude_code hand }
+          - { name: inbox mcp remote, shard: 0/1, suites: inbox mcp remote }
+          - { name: hand_server voice, shard: 0/1, suites: hand_server voice }
+          - { name: tree, shard: 0/1, suites: tree }
+          - { name: workspace, shard: 0/1, suites: workspace }
+          - { name: cores cells, shard: 0/1, suites: probe_cores probe_cells }
+          - { name: claude codex, shard: 0/1, suites: probe_claude probe_codex }
+          - { name: protocol reply schema, shard: 0/1, suites: probe_protocol probe_reply probe_schema }
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          blood: 'true'
+          cache: plants
+
+      - name: Download oracle
+        uses: actions/download-artifact@v4
+        with:
+          name: oracle
+          path: zig-out/oracle
+
+      - name: Plant bugs
+        run: tools/differential/suites.sh plants zig-out/oracle ${{ matrix.shard }} ${{ matrix.suites }}
+
   # Zig line coverage under kcov, which Ubuntu 24.04 does not package, so the job runs in Debian.
   # The floor sits a point under the measured coverage (DECISIONS.md), since the lines that races and
   # retries reach vary. The TypeScript coverage job in verify.yml does the same for the package. A run
   # takes 38 minutes, since kcov stops the program at each new line.
   coverage:
     name: Coverage
+    needs: libraries
     # kcov calls `personality` to fix a program's addresses, which Docker's default profile refuses.
     container:
       image: debian:trixie
@@ -41,6 +211,11 @@ jobs:
           git config --global --add safe.directory '*'
           tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+
       - name: Measure coverage
         run: '"$ZIG" build coverage -Dcoverage-floor=90 && cat zig-out/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"'
 
@@ -57,6 +232,7 @@ jobs:
   # Linux alone runs them.
   deep:
     name: Models · ${{ matrix.rows }}
+    needs: libraries
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -92,7 +268,15 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
+          blood: 'true'
           cache: deep
+          tla: 'true'
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+          pin: 'false'
 
       - name: Check models
         run: '"$ZIG" build spec lab -Dfull -Drows=${{ matrix.rows }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
@@ -104,6 +288,7 @@ jobs:
   # outlast the limit. So it has a job of its own there, over the 60 seeds that catch each planted bug.
   sim:
     name: Simulation · ${{ matrix.platform }} ${{ matrix.group }}
+    needs: libraries
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -128,6 +313,11 @@ jobs:
         with:
           cache: sim
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: ${{ runner.os == 'macOS' && '{zembed,library}-macos' || '{zembed,library}-linux' }}
+
       - name: Simulate
         run: '"$ZIG" build sim -Dfull -Dsim=${{ matrix.sims }} --summary failures'
 
@@ -138,6 +328,7 @@ jobs:
   # macOS jobs at a time. The daily run and a dispatch add macOS.
   search:
     name: Seed search · ${{ matrix.os == 'macos-15' && 'macOS' || 'Linux' }} ${{ matrix.part.name }}
+    needs: libraries
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -219,6 +410,11 @@ jobs:
         with:
           cache: sim
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: ${{ runner.os == 'macOS' && '{zembed,library}-macos' || '{zembed,library}-linux' }}
+
       - name: Simulate
         run: |
           # The args are the simulation, its seeds, and the shard, as `tree 100000 0/3`.
@@ -231,6 +427,7 @@ jobs:
   # 16th crash from a first one that moves with each run, so four runs in a row take them all.
   sweep:
     name: Crash sweep · ${{ matrix.part }}
+    needs: libraries
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -247,6 +444,11 @@ jobs:
         with:
           cache: sweep
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+
       - name: Sweep
         run: |
           first=$(( (GITHUB_RUN_NUMBER * 4 + ${{ matrix.part }} - 1) % 16 ))
@@ -255,6 +457,7 @@ jobs:
   # The brain here and its hand in a Docker container, the hand killed mid-call, then the brain.
   container:
     name: Container
+    needs: libraries
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -263,40 +466,55 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        uses: ./.github/actions/tools
+        with:
+          cache: container
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
 
       - name: Kill processes
         run: '"$ZIG" build container --summary failures'
 
-  # zig build fuzz exits 0 when a fuzz test fails, so the job fails on the failure line it prints
-  # and keeps the saved input. The fuzzer runs one process per parser and draws a new seed each time,
-  # so a parser named twice searches different inputs. `sse`, `rules`, and `tools` run far
-  # slower than the others, so their jobs run fewer inputs. The counts keep each job under 7 minutes.
+  # The parsers of bytes from outside the process, over more inputs than their tests draw. Those of the
+  # kernel are the `fuzz:` tests of src, native over seeds that move with each run, or guided by coverage
+  # where a test takes a tape. A parser named twice searches different inputs. The differential suites
+  # above damage the input of the others. The counts keep each job under 7 minutes. `net` is the host's.
+  # zig build fuzz exits 0 when a fuzz test fails, so its job fails on the failure line that it prints.
   fuzz:
     name: Fuzzing · ${{ matrix.name }}
+    needs: libraries
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: sse 1, parsers: sse, runs: 700K }
-          - { name: sse 2, parsers: sse, runs: 700K }
-          - { name: sse 3, parsers: sse, runs: 700K }
-          - { name: openai_chat, parsers: openai_chat, runs: 4M }
-          - { name: openai_chat_details, parsers: openai_chat_details, runs: 1M }
-          - { name: gemini_interactions, parsers: gemini_interactions, runs: 1M }
-          - { name: anthropic_messages openai_responses, parsers: 'anthropic_messages,openai_responses', runs: 5M }
-          - { name: remote digest, parsers: 'remote,digest', runs: 2500K }
-          - { name: media, parsers: media, runs: 300K }
-          - { name: rules 1, parsers: rules, runs: 150K }
-          - { name: rules 2, parsers: rules, runs: 150K }
-          - { name: schema retry websocket, parsers: 'schema,retry,websocket', runs: 2500K }
-          - { name: json attachments codemode, parsers: 'json,attachments,codemode', runs: 1M }
-          - { name: declaration mcp mcp_result, parsers: 'declaration,mcp,mcp_result', runs: 1M }
-          - { name: apply_patch voice net, parsers: 'apply_patch,voice,net', runs: 1M }
-          - { name: tools, parsers: tools, runs: 500K }
+          - { name: sse 1, packages: src/core/sse, filter: 'fuzz:', search: 700000 }
+          - { name: sse 2, packages: src/core/sse, filter: 'fuzz:', search: 700000 }
+          - { name: sse 3, packages: src/core/sse, filter: 'fuzz:', search: 700000 }
+          - { name: messages responses, packages: src/core/protocol, filter: 'es stream ends', search: 60000 }
+          - { name: chat, packages: src/core/protocol, filter: 'a Chat stream', search: 100000 }
+          - { name: chat details, packages: src/core/protocol, filter: 'any fragments of reasoning', search: 5000 }
+          - { name: interactions, packages: src/core/protocol, filter: 'an Interactions stream', search: 200000 }
+          - { name: text deltas, packages: src/core/protocol, filter: 'a text delta reads', search: 100000 }
+          - { name: remote inbox, packages: src/remote src/inbox, filter: '', search: 50000 }
+          - { name: tree, packages: src/tree, filter: '', search: 45000 }
+          - { name: media, packages: src/workspace/media, filter: 'fuzz:', search: 1000000 }
+          - { name: rules 1, packages: src/workspace/rules, filter: 'fuzz:', search: 30000 }
+          - { name: rules 2, packages: src/workspace/rules, filter: 'fuzz:', search: 30000 }
+          - { name: schema, packages: src/schema, filter: '', search: 12000 }
+          - { name: websocket, packages: src/core/websocket, filter: 'fuzz:', search: 300000 }
+          - { name: json, packages: src/core/json, filter: 'fuzz:', search: 400000 }
+          - { name: declaration, packages: src/core/declaration, filter: 'fuzz:', search: 1500000 }
+          - { name: tapes, packages: src/core/retry src/core/price src/core/attachments src/core/journal src/core/hooks, filter: 'fuzz:', search: 50s }
+          - { name: voice, packages: src/voice, filter: 'fuzz:', search: 60000 }
+          - { name: cells, packages: src/cells, filter: 'fuzz:', search: 250000 }
+          - { name: reply, packages: src/reply, filter: 'fuzz:', search: 100000 }
+          - { name: engine, packages: src/engine, filter: 'fuzz:', search: 7000 }
+          - { name: apply_patch claude_code, packages: src/workspace/apply_patch src/claude_code, filter: 'fuzz:', search: 60000 }
+          - { name: net }
     timeout-minutes: 20
 
     steps:
@@ -304,18 +522,43 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        uses: ./.github/actions/tools
+        with:
+          blood: ${{ matrix.packages && 'true' || 'false' }}
+          cache: fuzz
 
-      - name: Fuzz
+      - name: Fuzz kernel
+        if: matrix.packages
+        env:
+          FILTER: ${{ matrix.filter }}
+          SEARCH: ${{ matrix.search }}
+        run: |
+          # A count draws its seeds from a first one that no other run or job of this one takes.
+          first=$(( (GITHUB_RUN_NUMBER * 100 + ${{ strategy.job-index }}) * 10000000 ))
+          case $SEARCH in
+          *s) search=(--fuzz "$SEARCH") ;;
+          *) search=(--release --seeds "$first:$SEARCH") ;;
+          esac
+          for package in ${{ matrix.packages }}; do
+            echo "blood test $package -k '$FILTER' ${search[*]}" >> "$GITHUB_STEP_SUMMARY"
+            blood test "$package" ${FILTER:+-k "$FILTER"} "${search[@]}"
+          done
+
+      - name: Restore libraries
+        if: matrix.name == 'net'
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+
+      - name: Fuzz host
+        if: matrix.name == 'net'
         run: |
           set -o pipefail
-          "$ZIG" build fuzz -Dfuzz-only=${{ matrix.parsers }} --fuzz=${{ matrix.runs }} 2>&1 | tee fuzz.log
+          "$ZIG" build fuzz --fuzz=1M 2>&1 | tee fuzz.log
           if grep -q 'failed with error' fuzz.log; then exit 1; fi
 
       - name: Upload crash
-        if: failure()
+        if: failure() && matrix.name == 'net'
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crash-${{ matrix.name }}
@@ -327,6 +570,7 @@ jobs:
   # before a user meets it. No model is called. The recordings' pin is oracle.lock's claude-code.
   claude-code:
     name: Claude Code
+    needs: libraries
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -335,9 +579,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        uses: ./.github/actions/tools
+        with:
+          cache: claude-code
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
 
       - name: Install Claude Code
         run: |
@@ -355,6 +604,7 @@ jobs:
   # The shipped ReleaseSafe zeptos on each platform. bench also runs it on Linux in verify.yml.
   release-build:
     name: Release build · ${{ matrix.platform }}
+    needs: libraries
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -374,6 +624,11 @@ jobs:
         with:
           cache: release-build
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: ${{ runner.os == 'macOS' && '{zembed,library}-macos' || '{zembed,library}-linux-musl' }}
+
       # The asset alone, since `zig build` also builds each installed test program ReleaseSafe.
       - name: Run zeptos
         env:
@@ -390,6 +645,7 @@ jobs:
   # tests/traces/mutations.json, which only the trace check catches, so the job has Java for TLC.
   mutants:
     name: Mutants · ${{ matrix.name }}
+    needs: libraries
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -443,7 +699,16 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
+          blood: 'true'
           cache: mutants
+          tla: 'true'
+
+      # A planted bug changes the sources, so each build looks at them.
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-linux'
+          pin: 'false'
 
       - name: Plant bugs
         run: '"$ZIG" build mutants -Dpackets=${{ matrix.packet }} -Dmutate-shard=${{ matrix.shard }} --summary failures'

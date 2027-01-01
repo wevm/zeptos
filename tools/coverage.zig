@@ -1,4 +1,4 @@
-//! Line coverage of `src` under kcov, for `zig build coverage`.
+//! Line coverage of `bindings/zig` under kcov, for `zig build coverage`.
 //!
 //! kcov reads DWARF line tables, which the LLVM backend writes and the self-hosted x86 backend
 //! does not in a form kcov 43 parses, so every binary measured here is built with `use_llvm`.
@@ -342,7 +342,7 @@ fn report(
     }
     const total = percent(hit, lines);
     try w.print(
-        "# Zig line coverage of src\n\n{d} of {d} lines, {d:.2}%, kcov over every run in " ++
+        "# Zig line coverage of bindings/zig\n\n{d} of {d} lines, {d:.2}%, kcov over every run in " ++
             "`{s}`.\n\n",
         .{ hit, lines, total, runs_path },
     );

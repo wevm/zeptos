@@ -281,8 +281,8 @@ pub fn build(b: *std.Build) void {
     const families = parseFamilies(b, b.option([]const u8, "families", "Protocol families to link: anthropic, openai, chat, gemini, or several comma-separated (default all)") orelse "anthropic,openai,chat,gemini");
 
     libraries = .{
-        .zeptos = b.option([]const u8, "library", "The absolute path of a C library that tools/library.sh built for this target, in place of a build"),
-        .zembed = b.option(std.Build.LazyPath, "zembed-libraries", "Directory of Zembed's C libraries, in place of a build of the pinned commit"),
+        .zeptos = b.option([]const u8, "library", "The absolute path of a C library that tools/library.sh built for this target, in place of a build or a release's"),
+        .zembed = b.option(std.Build.LazyPath, "zembed-libraries", "Directory of Zembed's C libraries, in place of a build of the pinned commit or a release's"),
     };
 
     // The Zig binding over the C library, and the native host on it.
@@ -302,14 +302,6 @@ pub fn build(b: *std.Build) void {
     const zeptos_sandbox = modules.sandbox(.esnext);
     const zeptos = zeptosWith(b, "zeptos", modules, strip, zeptos_sandbox, false);
     b.installArtifact(zeptos);
-    // A `zeptos` whose task ids are counted, for goldens and fixtures that name counted ids, and which
-    // parks every idle agent: replay and the TypeScript workspace test run it, as they run
-    // `zeptos-mock`. The shipped `zeptos` has no switch.
-    const zeptos_counted = zeptosWith(b, "zeptos-counted", modules, strip, zeptos_sandbox, true);
-    b.installArtifact(zeptos_counted);
-
-    const check = b.step("check", "Compile everything without running it");
-    check.dependOn(&zeptos.step);
 
     // The SDK: clients and sessions over the engine and the native host, as the TypeScript
     // package offers them.
@@ -326,6 +318,28 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "zeptos", .module = sdk }},
     });
     sqlite3.linkSystemLibrary("sqlite3", .{});
+
+    // zeptos-mock: the model provider stand-in that tests, replay, and bench run. zeptos-sim: the
+    // same source with forward mode and the queue, a local model provider for free runs.
+    const mock = mockFor(b, "zeptos-mock", target, optimize, strip);
+    b.installArtifact(mock);
+    const zeptos_sim = mockFor(b, "zeptos-sim", target, optimize, strip);
+    b.installArtifact(zeptos_sim);
+
+    // A consumer's build needs no more. The rest reads files that the package leaves out (`.paths` in
+    // build.zig.zon).
+    if (!checkout(b)) return;
+
+    // A `zeptos` whose task ids are counted, for goldens and fixtures that name counted ids, and which
+    // parks every idle agent: replay and the TypeScript workspace test run it, as they run
+    // `zeptos-mock`. The shipped `zeptos` has no switch.
+    const zeptos_counted = zeptosWith(b, "zeptos-counted", modules, strip, zeptos_sandbox, true);
+    b.installArtifact(zeptos_counted);
+
+    const check = b.step("check", "Compile everything without running it");
+    check.dependOn(&zeptos.step);
+    check.dependOn(&mock.step);
+    check.dependOn(&zeptos_sim.step);
 
     // A session on a SQLite file that a test kills and resumes, from either binding.
     const store_session = b.addExecutable(.{
@@ -368,15 +382,6 @@ pub fn build(b: *std.Build) void {
     for (example_names, example_exes) |name, exe|
         if (std.mem.eql(u8, name, "server")) b.installArtifact(exe);
 
-    // zeptos-mock: the model provider stand-in that tests, replay, and bench run. zeptos-sim: the
-    // same source with forward mode and the queue, a local model provider for free runs.
-    const mock = mockFor(b, "zeptos-mock", target, optimize, strip);
-    b.installArtifact(mock);
-    check.dependOn(&mock.step);
-    const zeptos_sim = mockFor(b, "zeptos-sim", target, optimize, strip);
-    b.installArtifact(zeptos_sim);
-    check.dependOn(&zeptos_sim.step);
-
     // Unit tests.
     const test_step = b.step("test", "Run unit tests");
     const unit_roots = [_][]const u8{ "bindings/zig/core/core.zig", "tools/graph.zig", "tools/tlc.zig", "bindings/zig/sim/io.zig" };
@@ -407,7 +412,6 @@ pub fn build(b: *std.Build) void {
     kernel_tests.setCwd(b.path("."));
     const kernel_step = b.step("kernel", "Run the tests of src with Blood");
     kernel_step.dependOn(&kernel_tests.step);
-    test_step.dependOn(kernel_step);
 
     // The engine through its boundary, on a library that also holds the probes of tests/engine.
     const moved_step = b.step("engine-tests", "Run the engine's tests through the C library");
@@ -932,7 +936,14 @@ pub fn build(b: *std.Build) void {
     b.step("record-mcp", "Record the reference MCP servers into tests/fixtures/mcp").dependOn(&record_mcp_run.step);
 
     // The SDK's tests drive its public module against zeptos-mock, as the TypeScript suites do.
-    const sdk_tests = suites.sdk;
+    // Their sweep fails each allocation of the kernel too, so they link a library that a test can make fail.
+    const swept_target = libraryTarget(target.result);
+    const swept: Modules = .init(b, target, optimize, families, scripted(b, b.fmt("library swept {s}", .{swept_target}), &.{ "tools/built.sh", "swept", swept_target }, "libzeptos-swept.a"));
+    const swept_sdk = swept.sdk(swept.sandbox(.web));
+    const swept_sqlite3 = b.createModule(.{ .root_source_file = b.path("bindings/zig/sdk/sqlite3.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zeptos", .module = swept_sdk }} });
+    swept_sqlite3.linkSystemLibrary("sqlite3", .{});
+    const swept_suites: Suites = .init(b, swept, .{ .sdk = swept_sdk, .sqlite3 = swept_sqlite3, .midnight = midnight, .mock = mock, .zeptos = zeptos, .counted = zeptos_counted, .claude_code = claude_code });
+    const sdk_tests = swept_suites.sdk;
     sdk_tests.filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain one of these texts, split at each |")) |f| sdkFilters(b, f) else &.{};
     const sdk_run = b.addRunArtifact(sdk_tests);
     test_step.dependOn(&sdk_run.step);
@@ -1062,7 +1073,9 @@ pub fn build(b: *std.Build) void {
     const release_files = b.addWriteFiles();
     for ([_][]const u8{ "x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos" }) |triple| {
         if (!selected(release_assets, triple)) continue;
-        var query = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch unreachable;
+        // Linux programs are static, so one asset runs on every distribution.
+        const linux = std.mem.endsWith(u8, triple, "linux");
+        var query = std.Target.Query.parse(.{ .arch_os_abi = if (linux) b.fmt("{s}-musl", .{triple}) else triple }) catch unreachable;
         query.cpu_model = .baseline;
         _ = release_files.addCopyFile(zeptosFor(b, b.resolveTargetQuery(query), .ReleaseSafe, all_families).getEmittedBin(), b.fmt("zeptos-{s}", .{triple}));
     }
@@ -1083,7 +1096,7 @@ pub fn build(b: *std.Build) void {
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
     const verify = b.step("verify", "Compile everything and run the integration checks, in under 5 minutes");
-    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, kernel_step, moved_step, test_step, tidy, trace, sim_step, wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples }) |s| verify.dependOn(s);
 
     // Line coverage of `bindings/zig` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
     // replay, and the scenarios, each built with LLVM, and every `zeptos` and `zeptos-counted` they
@@ -1779,11 +1792,40 @@ fn appleLibrary(b: *std.Build, name: []const u8) std.Build.LazyPath {
 /// The libraries that `-Dlibrary` and `-Dzembed-libraries` name.
 var libraries: struct { zeptos: ?[]const u8 = null, zembed: ?std.Build.LazyPath = null } = .{};
 
-/// Zeptos's C library for `target` with `families`: the one of `-Dlibrary`, or a build of `src`.
+/// Whether this is the repository, which holds what builds the C libraries, and no fetched package.
+fn checkout(b: *std.Build) bool {
+    const script = b.root.joinString(b.allocator, "tools/built.sh") catch @panic("OOM");
+    std.Io.Dir.cwd().access(b.graph.io, script, .{}) catch return false;
+    return true;
+}
+
+/// The archive that build.zig.zon pins as `name` and a release holds (tools/zigpins.zig), or null where
+/// none is pinned. `file` is the file or directory to take of it.
+fn pinned(b: *std.Build, name: []const u8, file: []const u8) ?std.Build.LazyPath {
+    for (b.available_deps) |dep| {
+        if (!std.mem.eql(u8, dep[0], name)) continue;
+        // Null while the build runner still has to fetch the archive, after which it runs again.
+        const archive = b.lazyDependency(name, .{}) orelse return b.path("build.zig.zon");
+        return archive.path(file);
+    }
+    return null;
+}
+
+/// Zeptos's C library for `target` with `families`: the one of `-Dlibrary`, a release's, or a build of `src`.
 fn zeptosLibrary(b: *std.Build, target: std.Build.ResolvedTarget, families: Families) std.Build.LazyPath {
     const every = std.meta.eql(families, all_families);
     const native = target.result.os.tag == b.graph.host.result.os.tag and target.result.cpu.arch == b.graph.host.result.cpu.arch and target.result.abi == b.graph.host.result.abi;
-    if (every and native) if (libraries.zeptos) |path| return .{ .cwd_relative = path };
+    if (every and (native or !checkout(b))) if (libraries.zeptos) |path| return .{ .cwd_relative = path };
+    if (!checkout(b)) {
+        // A release's library holds every family, and `families` picks those that the binding offers.
+        const archive = b.fmt("libzeptos-{s}", .{libraryTarget(target.result)});
+        if (pinned(b, archive, "libzeptos.a")) |file| return file;
+        // A module cannot fail alone, so the missing file does when a program links it.
+        const missing = b.addFail(b.fmt("no release library {s} is pinned: depend on a tagged release, for a target that it ships, or pass -Dlibrary", .{archive}));
+        const absent = b.addWriteFiles();
+        absent.step.dependOn(&missing.step);
+        return absent.add("missing.a", "");
+    }
     var name: []const u8 = libraryTarget(target.result);
     if (!every) inline for (@typeInfo(Families).@"struct".field_names) |family| {
         if (@field(families, family)) name = b.fmt("{s}+{s}", .{ name, family });
@@ -1791,13 +1833,20 @@ fn zeptosLibrary(b: *std.Build, target: std.Build.ResolvedTarget, families: Fami
     return scripted(b, b.fmt("library {s}", .{name}), &.{ "tools/built.sh", "library", name }, "libzeptos.a");
 }
 
+/// The files of `scripted`, by name. Two steps with one command write one path, and a program that links it while the
+/// second writes reads half a library.
+var scripted_files: std.StringHashMapUnmanaged(std.Build.LazyPath) = .empty;
+
 /// The file that `command` writes, whose script builds only what changed, so it runs every time.
 fn scripted(b: *std.Build, name: []const u8, command: []const []const u8, file: []const u8) std.Build.LazyPath {
+    const known = scripted_files.getOrPut(b.allocator, name) catch @panic("OOM");
+    if (known.found_existing) return known.value_ptr.*;
     const run = b.addSystemCommand(command);
     run.setName(name);
     run.setCwd(b.path("."));
     run.has_side_effects = true;
-    return run.addOutputFileArg(file);
+    known.value_ptr.* = run.addOutputFileArg(file);
+    return known.value_ptr.*;
 }
 
 /// `zeptos` on the given modules. With `counted_task_ids` its task ids are `b11111111`,
@@ -1829,12 +1878,14 @@ fn zeptosWith(b: *std.Build, name: []const u8, modules: Modules, strip: bool, sa
     });
 }
 
-/// The name that tools/library.sh has for `target`.
+/// The name that tools/library.sh has for `target`, or the system's for one that it lacks.
 fn libraryTarget(target: std.Target) []const u8 {
     const arm = target.cpu.arch == .aarch64;
+    if (!arm and target.cpu.arch != .x86_64) return @tagName(target.cpu.arch);
     return switch (target.os.tag) {
         .macos => if (arm) "macos-arm64" else "macos-x86_64",
-        else => if (target.abi.isMusl()) (if (arm) "aarch64-linux-musl" else "x86_64-linux-musl") else if (arm) "aarch64-linux-gnu" else "x86_64-linux-gnu",
+        .linux => if (target.abi.isMusl()) (if (arm) "aarch64-linux-musl" else "x86_64-linux-musl") else if (arm) "aarch64-linux-gnu" else "x86_64-linux-gnu",
+        else => @tagName(target.os.tag),
     };
 }
 
@@ -2042,15 +2093,22 @@ const Image = enum { esnext, web };
 
 /// Zembed's Zig binding, over its C library for `target` with the image `image`.
 fn zembedModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, image: Image) *std.Build.Module {
+    const name = rustTarget(target.result);
     const directory = libraries.zembed orelse directory: {
+        // Until Zembed's pin is a release, which pins its own libraries, a release of zeptos holds them.
+        if (!checkout(b)) break :directory pinned(b, b.fmt("zembedcore-{s}-{t}", .{ name, image }), "") orelse
+            return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = image }).module("sdk");
         // The pinned commit has no release, so the checkout builds its library.
+        const step = b.fmt("zembed {s}", .{name});
+        const known = scripted_files.getOrPut(b.allocator, step) catch @panic("OOM");
+        if (known.found_existing) break :directory known.value_ptr.*;
         const run = b.addSystemCommand(&.{"tools/zembed.sh"});
-        run.setName(b.fmt("zembed {s}", .{libraryTarget(target.result)}));
+        run.setName(step);
         run.setCwd(b.path("."));
         run.has_side_effects = true;
-        const out = run.addOutputDirectoryArg("zembed");
-        run.addArg(rustTarget(target.result));
-        break :directory out;
+        known.value_ptr.* = run.addOutputDirectoryArg("zembed");
+        run.addArg(name);
+        break :directory known.value_ptr.*;
     };
     return b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = image, .libraries = directory }).module("sdk");
 }
