@@ -196,7 +196,7 @@ pub fn probe_reply(handle: u64, protocol: u32, max_bytes: u32, max_results: u32,
     out.clear()
     r.reset(protocol_of(protocol), core.protocol.chat.tag_of(b"p", b"m"))
     run_reply(mut out, mut r, protocol, body, results) catch {
-        core.sse.EventTooLarge { .. } => {},
+        core.sse.EventTooLarge { .. } => push_failure(mut out, "too large"),
         reply.Corrupt { .. } => { return 0 },
         e => push_failure(mut out, "${e}"),
     }

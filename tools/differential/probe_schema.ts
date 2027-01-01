@@ -26,7 +26,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
 
   // Schemas, and values near them.
   const names = ['a', 'b', 'c/d', 'e~f', 'long'.repeat(25), 'é'] as const
-  const number = () => random.pick(['0', '1', '2', '-1', '1.5', '2.0', '1e2', '100', '0.1e1', '1e21', '1e-7', '123456789012345678901234', '-0', '1e400', '0.000001', '1.25e30', '5E+3'])
+  const number = () => random.pick(['0', '1', '2', '-1', '1.5', '2.0', '1e2', '100', '0.1e1', '1e20', '1e21', '1e-7', '123456789012345678901234', '-0', '1e400', '0.000001', '1.25e30', '5E+3'])
   const limit = () => (random.chance(15) ? random.pick(['-1', '1.5', '"1"', '1e30']) : `${random.below(4)}`)
   const plain = (depth: number): string => {
     const kind = random.below(depth === 0 ? 5 : 7)
