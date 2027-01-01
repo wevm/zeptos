@@ -309,6 +309,16 @@ pub fn Workspace.stall_notice(w: Workspace, id: [u8]) -> Option<Vec<u8>> needs {
     if tasks.is_prompt(text) { .Some(tasks.stall(id, b, text)) } else { .None }
 }
 
+/// The stall notice of background task `id`, whose task file ends at the prompt `tail`.
+pub fn Workspace.stalled_notice(w: Workspace, id: [u8], tail: [u8]) -> Option<Vec<u8>> {
+    let i = w.tasks.find_background(id)?
+    let .Some(b) = w.tasks.tasks[i].background else { return .None }
+    .Some(tasks.stall(id, b, tail))
+}
+
+/// Whether a background task runs or has an end that no notice reported.
+pub fn Workspace.busy(w: Workspace) -> bool { w.tasks.tasks.any { t => t.background is .Some(_) && !t.reported } }
+
 pub enum Stop {
     Reply(Reply)
     /// A running background task, which the host stops.

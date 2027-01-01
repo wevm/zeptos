@@ -1,7 +1,7 @@
 //! The classes of failures in `src/core/retry.zig`. A script holds one cause.
 const std = @import("std");
 const retry = @import("core").retry;
-const cores = @import("cores.zig");
+const cores = @import("probe_cores.zig");
 
 export fn probe_classify(ptr: ?[*]const u8, len: u32) ?*anyopaque {
     return cores.run(ptr, len, body);

@@ -11,7 +11,7 @@
 //!
 //! The dial carries a bearer header, the first frame is an `ack` with no ids, and the turn ends
 //! with `CancelTurn`, as zeptos's recorded frames in `tests/golden/hand-direct-exec` show. The
-//! frames are `core.remote`'s and `core.hands`'s. While a cell's request waits, the brain runs
+//! frames are the library's (`bindings/zig/hand.zig`). While a cell's request waits, the brain runs
 //! each host tool a `callback` frame names and answers with `callback_result`, and skips a
 //! `callback_cancel`, since its host tools run to their end on this thread.
 //!
@@ -24,7 +24,7 @@
 //! longer one drops the connection. One 40 s deadline covers TLS, the upgrade, and the catalog,
 //! and the name lookup and the TCP connect before them are bounded by the system.
 //!
-//! `core.hands` (`specs/011-hands`, H1 to H6 and H9) decides each move of a request. Requests to a
+//! `protocol.Ledger` (`specs/011-hands`, H1 to H6 and H9) decides each move of a request. Requests to a
 //! hand whose catalog says `resumable` set `resumable`. An ack frees the reply on the hand.
 //! A socket that drops is dialed again every 500 ms for at most 30 s, and the
 //! request is resumed there: the hand sends the reply it kept, answers when a running call ends,
@@ -53,11 +53,9 @@
 const std = @import("std");
 const dialer = @import("dialer.zig");
 const spawnPlain = @import("spawn.zig").plain;
-const core = @import("core");
+const protocol = @import("hand");
 const tls = std.crypto.tls;
-const ws = core.websocket;
-const remote = core.remote;
-const json = core.json;
+const Socket = protocol.Socket;
 
 /// The brain's host tools a cell on the hand calls: their names, which an `Execute` or `Wait`
 /// sends, and the function that runs one call and returns its text, allocated in `arena`.
@@ -106,8 +104,8 @@ pub const Error = error{
 /// How long the upgrade and the catalog may take together: 40 s.
 pub const handshake_ms: u64 = 40_000;
 
-/// The `max_frame_bytes` request flag: 64 MiB.
-pub const max_frame_bytes: u64 = 64 << 20;
+/// The longest message that a hand may send.
+const max_message_bytes = 1 << 20;
 
 /// How long a brain whose connection dropped dials the hand again before the call's outcome is
 /// unknown: 30 s, a dial every `redial_ms`.
@@ -382,7 +380,8 @@ pub const Hand = struct {
     lines: Lines = .{ .buffer = &.{} },
     /// Set by the deadline's task when it ends a handshake that ran too long.
     timed_out: std.atomic.Value(bool) = .init(false),
-    reader: ws.Reader,
+    reader: Socket,
+    /// The line being read on the stdio transport.
     buffer: []u8,
     /// The catalog's name, workspace, and tool count, owned.
     name: []u8,
@@ -430,10 +429,9 @@ pub const Hand = struct {
     in_turn: bool = false,
     /// The task that parks the hand, which only the session's thread starts and cancels.
     idle: ?std.Io.Future(void) = null,
-    /// The ledger of the requests, which `core.hands` decides for. A request's slot is its call in
-    /// the ledger, and its frames carry the id in its flight.
-    ledger: core.hands.State = .{ .calls = &.{} },
-    calls: [max_requests]core.hands.Call = @splat(.{}),
+    /// The ledger of the requests. A request's slot there is its flight, and its frames carry the id
+    /// in its flight.
+    ledger: protocol.Ledger,
     flights: [max_requests]Flight = @splat(.{}),
     /// Guards whole frames out, and which connection takes them. An ack goes out under it alone,
     /// so no caller's wait holds one back.
@@ -458,7 +456,7 @@ pub const Hand = struct {
         id: u64 = 0,
         /// The caller's, which waits, so the reader may put the reply there.
         arena: ?std.mem.Allocator = null,
-        result: ?remote.Result = null,
+        result: ?protocol.Result = null,
         ack: ?Ack = null,
     };
 
@@ -536,7 +534,9 @@ pub const Hand = struct {
             break :wire .{ .secure = s };
         };
         errdefer self.hangUp();
-        self.reader = ws.Reader.init(.client, self.buffer);
+        const reader: Socket = try .open(.client, max_message_bytes);
+        self.reader.deinit();
+        self.reader = reader;
         self.pending = &.{};
         self.timed_out.store(false, .release);
         // The connector sets TCP_NODELAY. Without it, the request after the first `ack`, which
@@ -624,20 +624,23 @@ pub const Hand = struct {
     fn create(gpa: std.mem.Allocator, io: std.Io) error{OutOfMemory}!*Hand {
         const self = try gpa.create(Hand);
         errdefer gpa.destroy(self);
-        const buffer = try gpa.alloc(u8, 1 << 20);
+        const buffer = try gpa.alloc(u8, max_message_bytes);
+        errdefer gpa.free(buffer);
+        var reader: Socket = try .open(.client, max_message_bytes);
+        errdefer reader.deinit();
         self.* = .{
             .gpa = gpa,
             .io = io,
             .addresses = .init(gpa),
             .wire = .down,
             .lines = .{ .buffer = buffer },
-            .reader = ws.Reader.init(.client, buffer),
+            .reader = reader,
+            .ledger = try .open(max_requests),
             .buffer = buffer,
             .name = &.{},
             .workspace = null,
             .tools = 0,
         };
-        self.ledger.calls = &self.calls;
         self.next_id = firstId(io);
         self.cell_run = firstId(io);
         return self;
@@ -709,7 +712,9 @@ pub const Hand = struct {
         if (self.wire == .secure) try self.wire.secure.greet(self, socket.?.host);
         if (socket) |target| try self.upgrade(target);
         // The brain opens with an `ack` of nothing, as a brain with no replies to settle.
-        try self.send("{\"type\":\"ack\",\"ids\":[]}");
+        const ack = try protocol.ack(&.{});
+        defer ack.deinit();
+        try self.send(ack.bytes());
         try self.readCatalog();
     }
 
@@ -735,6 +740,8 @@ pub const Hand = struct {
         // A close with no payload.
         if (self.wire != .down and self.reader.sendClose()) self.writeFrame(.close, "") catch {};
         self.hangUp();
+        self.reader.deinit();
+        self.ledger.close();
         self.addresses.deinit();
         self.trusted.deinit(self.gpa);
         if (self.command) |command| self.gpa.free(command);
@@ -779,7 +786,7 @@ pub const Hand = struct {
         }
         const text = response[0..n];
         if (!std.mem.startsWith(u8, text, "HTTP/1.1 101")) return error.Refused;
-        const accept = ws.acceptKey(&key);
+        const accept = try Socket.acceptKey(&key);
         var lines = std.mem.splitSequence(u8, text, "\r\n");
         while (lines.next()) |line| {
             const sep = std.mem.indexOfScalar(u8, line, ':') orelse continue;
@@ -797,12 +804,6 @@ pub const Hand = struct {
             .catalog => |c| c,
             else => return error.BadFrame,
         };
-        const T = []const json.Raw;
-        const defs = json.parse(
-            T,
-            arena.allocator(),
-            catalog.definitions,
-        ) catch return error.BadFrame;
         if (self.is_lazy) {
             if (self.elsewhere) |path| self.gpa.free(path);
             self.elsewhere = null;
@@ -813,19 +814,19 @@ pub const Hand = struct {
             }
         }
         // A hand that starts anew may offer other tools, since the prompt names none of them.
-        if (self.name.len > 0 and !self.parked and (self.tools != defs.len or self.cells == catalog.tools_only or
+        if (self.name.len > 0 and !self.parked and (self.tools != catalog.tools or self.cells != catalog.cells or
             !std.mem.eql(u8, self.workspace orelse "", catalog.workspace orelse "")))
             return error.Refused;
-        self.tools = @intCast(defs.len);
+        self.tools = catalog.tools;
         self.resumable = catalog.resumable;
         // H3: a catalog without a runtime id cannot show that the hand restarted.
         const runtime_id = catalog.runtime_id orelse return error.BadFrame;
         const runtime = std.hash.Wyhash.hash(0, runtime_id);
         self.mutex.lockUncancelable(self.io);
-        _ = core.hands.step(&self.ledger, .{ .connected = runtime });
+        self.ledger.connected(runtime);
         self.restarted = self.restarted or runtime != (self.first_runtime orelse runtime);
         self.first_runtime = self.first_runtime orelse runtime;
-        const link = self.ledger.conn;
+        const link = self.ledger.link;
         self.mutex.unlock(self.io);
         self.writer.lockUncancelable(self.io);
         self.runtime = runtime;
@@ -834,7 +835,7 @@ pub const Hand = struct {
         // A dialed-again hand keeps the catalog it named first: the session's requests already
         // name it.
         if (self.name.len > 0) return;
-        self.cells = !catalog.tools_only;
+        self.cells = catalog.cells;
         self.name = try self.gpa.dupe(u8, catalog.name orelse "hand");
         if (self.is_lazy) return;
         if (catalog.workspace) |w| self.workspace = try self.gpa.dupe(u8, w);
@@ -850,7 +851,7 @@ pub const Hand = struct {
         defer arena.deinit();
         _ = self.request(
             arena.allocator(),
-            .{ .cancel_turn = .{ .session_id = session_id } },
+            .{ .cancel_turn = session_id },
             .{},
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -912,7 +913,7 @@ pub const Hand = struct {
             if (self.next_id != seen or self.active > 0 or self.busy) continue;
             // A request that comes meanwhile waits for `busy`, then reaches the hand again.
             self.busy = true;
-            _ = core.hands.step(&self.ledger, .dropped);
+            self.ledger.dropped();
             self.mutex.unlock(self.io);
             if (self.reader.sendClose()) self.writeFrame(.close, "") catch {};
             self.disconnect();
@@ -928,11 +929,10 @@ pub const Hand = struct {
     pub fn call(
         self: *Hand,
         arena: std.mem.Allocator,
-        operation: remote.Operation,
+        operation: protocol.Operation,
         options: Options,
-    ) Error!remote.Output {
-        const value = try self.request(arena, operation, options);
-        return remote.outputFromWire(arena, value) catch error.BadFrame;
+    ) Error!protocol.Output {
+        return protocol.Output.read(arena, try self.request(arena, operation, options));
     }
 
     pub const Ack = struct {
@@ -945,58 +945,48 @@ pub const Hand = struct {
             h.writer.lockUncancelable(h.io);
             defer h.writer.unlock(h.io);
             if (h.runtime != ack.runtime) return;
-            var small: [64]u8 = undefined;
-            var w: json.Out = .init(&small);
-            core.hands.writeAck(&w, &.{ack.id}) catch unreachable;
-            h.writeLocked(.text, w.written()) catch {};
+            const frame = protocol.ack(&.{ack.id}) catch return;
+            defer frame.deinit();
+            h.writeLocked(.text, frame.bytes()) catch {};
         }
     };
 
     /// Sends one request and returns its `Ok` value, in `arena`. An `Err` reply is
-    /// `error.Refused`. `core.hands` decides each move: a reply is acked once read, and a
+    /// `error.Refused`. `protocol.Ledger` decides each move: a reply is acked once read, and a
     /// connection that drops is dialed again for `reconnect_ms` and each request resumed there, so
     /// a call runs at most once. A hand that restarted, or one reached by stdio, leaves the outcome
     /// unknown, `error.Dropped`.
     pub fn request(
         self: *Hand,
         arena: std.mem.Allocator,
-        operation: remote.Operation,
+        operation: protocol.Operation,
         options: Options,
     ) Error![]const u8 {
-        const operation_text = try arena.alloc(u8, remote.operationSize(operation));
-        var op: json.Out = .init(operation_text);
-        remote.writeOperation(&op, operation) catch return error.OutOfMemory;
-        const frame = try arena.alloc(u8, op.written().len + 512);
         const x = try self.enter(arena, options.alone);
         defer self.leave(x);
-        return self.run(x, .{ .buffer = frame, .operation = op.written() }, options);
+        return self.run(x, operation, options);
     }
 
     /// Whether a connection to the hand stands now.
     pub fn attached(self: *Hand) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.ledger.up;
+        return self.ledger.link != 0;
     }
 
     /// Sends one request and waits for nothing: its reply names no flight, so the reader drops it. A
     /// hand that is out of reach does not hear it.
-    pub fn tell(self: *Hand, operation: remote.Operation) void {
-        // `operationSize` bounds an operation without a payload at 4096 bytes.
-        std.debug.assert(remote.operationSize(operation) <= 4096);
-        var buffer: [3 * 4096]u8 = undefined;
-        var op: json.Out = .init(buffer[0..4096]);
-        remote.writeOperation(&op, operation) catch return;
+    pub fn tell(self: *Hand, operation: protocol.Operation) void {
         self.mutex.lockUncancelable(self.io);
         const id = self.next_id;
         self.next_id += 1;
         self.mutex.unlock(self.io);
-        var out: json.Out = .init(buffer[4096..]);
-        core.hands.writeRequest(&out, id, op.written(), .{}) catch return;
+        const frame = operation.frame(id, .{}) catch return;
+        defer frame.deinit();
         self.writer.lockUncancelable(self.io);
         defer self.writer.unlock(self.io);
         if (self.runtime == null) return;
-        self.writeLocked(.text, out.written()) catch {};
+        self.writeLocked(.text, frame.bytes()) catch {};
     }
 
     /// Takes a slot for a request, once no request that runs alone is in the way.
@@ -1018,9 +1008,9 @@ pub const Hand = struct {
         } else unreachable;
         self.flights[x] = .{ .id = self.next_id, .arena = arena };
         self.next_id += 1;
-        self.calls[x] = .{};
+        self.ledger.clear(x);
         // The hand is attached before the session's first request, which names it.
-        _ = core.hands.step(&self.ledger, .{ .admit = x });
+        self.ledger.admit(x);
         return x;
     }
 
@@ -1031,28 +1021,23 @@ pub const Hand = struct {
         std.debug.assert(self.active > 0);
         std.debug.assert(self.flights[x].id != 0);
         self.flights[x] = .{};
-        self.calls[x] = .{};
+        self.ledger.clear(x);
         self.active -= 1;
         self.alone = false;
         self.held = .empty;
         self.changed.broadcast(self.io);
     }
 
-    /// A request's operation, and the buffer its frame is written to.
-    const Outgoing = struct { buffer: []u8, operation: []const u8 };
-
-    fn run(self: *Hand, x: u32, outgoing: Outgoing, options: Options) Error![]const u8 {
+    fn run(self: *Hand, x: u32, operation: protocol.Operation, options: Options) Error![]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const c = &self.calls[x];
         const gave_up = self.gave_up;
         while (true) {
-            const before = c.phase;
-            const link = self.ledger.conn;
-            switch (core.hands.act(&self.ledger, x)) {
+            const link = self.ledger.link;
+            switch (self.ledger.act(x)) {
                 // H4: the journal holds the call's intent before its tool operation reaches the
                 // host (J3), and the request row is the brain's own, in memory.
-                .record => _ = core.hands.step(&self.ledger, .{ .recorded = x }),
+                .record => self.ledger.recorded(x),
                 .send => {
                     try self.io.checkCancel();
                     if (options.lease) |lease| {
@@ -1063,24 +1048,25 @@ pub const Hand = struct {
                             return error.Refused;
                         }
                     }
-                    self.sendUnlocked(link, writeRequest(outgoing, .{
-                        .id = self.flights[x].id,
+                    const frame = try operation.frame(self.flights[x].id, .{
                         .resumable = self.resumable,
                         .fresh = options.fresh and !self.restarted,
-                    }));
+                    });
+                    defer frame.deinit();
+                    self.sendUnlocked(link, frame.bytes());
                 },
                 .resume_call => {
-                    var small: [64]u8 = undefined;
-                    var w: json.Out = .init(&small);
-                    core.hands.writeResume(&w, &.{self.flights[x].id}) catch unreachable;
-                    self.sendUnlocked(link, w.written());
+                    const frame = try protocol.resumeFrame(&.{self.flights[x].id});
+                    defer frame.deinit();
+                    self.sendUnlocked(link, frame.bytes());
                 },
                 // `deliver` takes the ack with the reply, while the connection still stands.
                 .ack, .store => unreachable,
-                .commit => |commit| return self.outcome(x, commit.outcome, options),
-                // A move with no plan, such as an outcome found unknown, asks again.
-                .none => if (c.phase == before) {
-                    if (!self.ledger.up and self.gave_up != gave_up) {
+                .value, .not_dispatched, .unknown => |outcome_| return self.outcome(x, outcome_, options),
+                // The outcome was found unknown, which the next move commits.
+                .again => {},
+                .none => {
+                    if (self.ledger.link == 0 and self.gave_up != gave_up) {
                         const path = self.elsewhere orelse return error.NotDispatched;
                         if (options.message) |m| m.* = try self.flights[x].arena.?.print(
                             "The hand works in {s}, not in {s}, so this call did not run.",
@@ -1090,7 +1076,7 @@ pub const Hand = struct {
                     }
                     if (self.busy)
                         try self.changed.wait(self.io, &self.mutex)
-                    else if (self.ledger.up)
+                    else if (self.ledger.link != 0)
                         try self.readOne(x, options)
                     else
                         try self.reconnect();
@@ -1099,29 +1085,11 @@ pub const Hand = struct {
         }
     }
 
-    fn writeRequest(
-        outgoing: Outgoing,
-        options: struct { id: u64, resumable: bool, fresh: bool },
-    ) []const u8 {
-        var out: json.Out = .init(outgoing.buffer);
-        core.hands.writeRequest(&out, options.id, outgoing.operation, .{
-            .max_frame_bytes = max_frame_bytes,
-            .compact = true,
-            .output_prefix = true,
-            .resumable = options.resumable,
-            .answers = true,
-            .asks = true,
-            .shared_images = true,
-            .fresh = options.fresh,
-        }) catch unreachable;
-        return out.written();
-    }
-
     /// What request `x` returns, with its reply acked or the ack given to the caller.
     fn outcome(
         self: *Hand,
         x: u32,
-        committed: core.hands.Outcome,
+        committed: protocol.Ledger.Move,
         options: Options,
     ) Error![]const u8 {
         const flight = &self.flights[x];
@@ -1145,6 +1113,7 @@ pub const Hand = struct {
             },
             .not_dispatched => return error.NotDispatched,
             .unknown => return error.Dropped,
+            else => unreachable,
         }
     }
 
@@ -1164,7 +1133,7 @@ pub const Hand = struct {
     /// caller reads, and only a request that runs alone gets callbacks.
     fn readOne(self: *Hand, x: u32, options: Options) Error!void {
         std.debug.assert(!self.busy);
-        std.debug.assert(self.ledger.up);
+        std.debug.assert(self.ledger.link != 0);
         self.busy = true;
         self.mutex.unlock(self.io);
         var scratch: std.heap.ArenaAllocator = .init(self.gpa);
@@ -1188,32 +1157,28 @@ pub const Hand = struct {
             else => return err,
         };
         try answered;
-        if (frame == .reply) self.deliver(frame.reply.id, frame.reply.result) catch |err| {
+        if (frame == .reply) self.deliver(frame.reply) catch |err| {
             self.forget();
             return err;
         };
     }
 
     /// Gives a reply to the request it names, and takes its ack (H5, H9).
-    fn deliver(self: *Hand, id: u64, result: remote.Result) error{OutOfMemory}!void {
+    fn deliver(self: *Hand, reply: @FieldType(protocol.Frame, "reply")) error{OutOfMemory}!void {
+        const id = reply.id;
         std.debug.assert(id != 0);
         const x: u32 = for (self.flights, 0..) |f, i| {
             if (f.id == id) break @intCast(i);
         } else return;
         const flight = &self.flights[x];
-        const kind: core.hands.Reply = switch (result) {
-            .err => |e| if (std.mem.eql(u8, e, core.hands.not_received)) .not_received else .value,
-            .ok => .value,
-        };
-        const held: remote.Result = switch (result) {
+        const held: protocol.Result = switch (reply.result) {
             .ok => |value| .{ .ok = try flight.arena.?.dupe(u8, value) },
             .err => |message| .{ .err = try flight.arena.?.dupe(u8, message) },
         };
-        const reply: core.hands.Event = .{ .reply = .{ .id = core.hands.id(x), .reply = kind } };
-        if (core.hands.step(&self.ledger, reply) == .none) return;
+        if (!self.ledger.reply(x, reply.received)) return;
         flight.result = held;
-        _ = core.hands.step(&self.ledger, .{ .stored = x });
-        if (core.hands.act(&self.ledger, x) == .ack)
+        self.ledger.stored(x);
+        if (self.ledger.act(x) == .ack)
             flight.ack = .{ .hand = self, .runtime = self.ledger.runtime, .id = id };
         std.debug.assert(flight.ack != null);
     }
@@ -1221,7 +1186,7 @@ pub const Hand = struct {
     /// Leaves the outcome of every request the hand holds unknown.
     fn forget(self: *Hand) void {
         for (0..max_requests) |x|
-            _ = core.hands.step(&self.ledger, .{ .deadline = @intCast(x) });
+            self.ledger.deadline(@intCast(x));
     }
 
     /// Runs the host tool a `callback` frame names and sends its `callback_result`. A name the
@@ -1231,13 +1196,10 @@ pub const Hand = struct {
     fn answerCallback(
         self: *Hand,
         arena: std.mem.Allocator,
-        callback: @FieldType(remote.Frame, "callback"),
+        callback: protocol.Frame.Callback,
         options: Options,
     ) Error!void {
         const name = callback.name;
-        const Context = struct { call_id: json.String = .{ .value = "" } };
-        const context = json.parse(Context, arena, callback.context) catch Context{};
-        const call_id = context.call_id.value;
         var kept_arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer kept_arena.deinit();
         var kept: std.ArrayList([]const u8) = .empty;
@@ -1255,7 +1217,7 @@ pub const Hand = struct {
                 arena,
                 name,
                 callback.input,
-                call_id,
+                callback.call_id,
             );
             break :run .{
                 .text = try arena.print("the brain has no host tool named `{s}`", .{name}),
@@ -1270,7 +1232,7 @@ pub const Hand = struct {
             // The frames past the bound are still unread, so the connection goes, and the call
             // in flight is unknown.
             self.mutex.lockUncancelable(self.io);
-            _ = core.hands.step(&self.ledger, .dropped);
+            self.ledger.dropped();
             self.forget();
             self.mutex.unlock(self.io);
             self.disconnect();
@@ -1279,9 +1241,9 @@ pub const Hand = struct {
         self.held = .empty;
         try self.held.ensureTotalCapacity(arena, kept.items.len);
         for (kept.items) |text| self.held.appendAssumeCapacity(try arena.dupe(u8, text));
-        var out: json.Out = .init(try arena.alloc(u8, result.text.len * 6 + 96));
-        remote.writeCallbackResult(&out, callback.id, result.failed, result.text) catch unreachable;
-        self.send(out.written()) catch {};
+        const answer = try protocol.callbackResult(callback.id, result.failed, result.text);
+        defer answer.deinit();
+        self.send(answer.bytes()) catch {};
     }
 
     /// Reads frames until canceled, answering pings, and keeps each text frame in `kept`, in
@@ -1303,14 +1265,14 @@ pub const Hand = struct {
     }
 
     /// After the connection dropped: dials the hand again every `redial_ms` until it answers or
-    /// `reconnect_ms` passes, then `core.hands` compares its runtime. Cannot reach a hand on the
+    /// `reconnect_ms` passes, then the ledger compares its runtime. Cannot reach a hand on the
     /// stdio transport, one that keeps no replies, or one past the grace, which leaves the outcome
     /// of the requests it holds unknown. The lock is released while it dials. A lazy hand that
     /// is out of reach parks, so the next request reaches for it anew.
     fn reconnect(self: *Hand) Error!void {
         std.debug.assert(!self.busy);
         self.busy = true;
-        _ = core.hands.step(&self.ledger, .dropped);
+        self.ledger.dropped();
         self.mutex.unlock(self.io);
         const reached = self.redialed();
         self.mutex.lockUncancelable(self.io);
@@ -1360,14 +1322,14 @@ pub const Hand = struct {
         try self.writeFrame(.text, text);
     }
 
-    fn writeFrame(self: *Hand, opcode: ws.Opcode, payload: []const u8) Error!void {
+    fn writeFrame(self: *Hand, opcode: Socket.Opcode, payload: []const u8) Error!void {
         self.writer.lockUncancelable(self.io);
         defer self.writer.unlock(self.io);
         try self.writeLocked(opcode, payload);
     }
 
-    /// Writes one masked frame. The payload is masked in a copy, a piece at a time.
-    fn writeLocked(self: *Hand, opcode: ws.Opcode, payload: []const u8) Error!void {
+    /// Writes one masked frame.
+    fn writeLocked(self: *Hand, opcode: Socket.Opcode, payload: []const u8) Error!void {
         // The stdio transport carries text frames only, one a line. JSON escapes every newline
         // inside a frame, so a newline ends one.
         if (self.wire == .lines) {
@@ -1379,27 +1341,14 @@ pub const Hand = struct {
         defer _ = self.io.swapCancelProtection(protection);
         var key: [4]u8 = undefined;
         self.io.random(&key);
-        var head: [ws.max_header]u8 = undefined;
-        // The header goes out with the first piece, in one write.
-        var first = ws.header(&head, opcode, true, payload.len, key);
-        var piece: [4096]u8 = undefined;
-        // A byte offset into the payload, which may exceed a `u32` in principle.
-        var at: u64 = 0;
-        while (true) {
-            const n = @min(piece.len, payload.len - at);
-            @memcpy(piece[0..n], payload[at..][0..n]);
-            ws.mask(piece[0..n], key, at);
-            self.wire.writeFrame(self.io, first, piece[0..n]) catch return error.Dropped;
-            first = "";
-            at += n;
-            std.debug.assert(at <= payload.len);
-            if (at == payload.len) break;
-        }
+        const frame = try Socket.frame(opcode, payload, key);
+        defer frame.deinit();
+        try self.wire.writeAll(self.io, frame.bytes());
     }
 
     /// Reads until a text message decodes as a frame, answering pings and closes on the way.
-    pub fn readFrame(self: *Hand, arena: std.mem.Allocator) Error!remote.Frame {
-        return remote.decode(arena, try self.readText(arena), max_frame_bytes) catch error.BadFrame;
+    pub fn readFrame(self: *Hand, arena: std.mem.Allocator) Error!protocol.Frame {
+        return protocol.Frame.read(arena, try self.readText(arena));
     }
 
     /// Reads until a text message, in `arena`, answering pings and closes on the way.
@@ -1415,13 +1364,13 @@ pub const Hand = struct {
                 continue;
             }
             if (self.pending.len > 0) self.pending = self.pending[self.reader.push(self.pending)..];
-            const message = self.reader.next() catch return error.Dropped;
-            if (self.reader.reply) |reply| {
-                self.reader.reply = null;
-                try self.writeFrame(reply.opcode, reply.bytes());
-            }
-            if (message) |m| switch (m) {
-                .text => |t| return arena.dupe(u8, t),
+            const message = self.reader.next() catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Broken => error.Dropped,
+            };
+            if (message.owed) |owed| try self.writeFrame(owed.opcode, owed.payload);
+            if (message.kind) |kind| switch (kind) {
+                .text => return arena.dupe(u8, message.bytes),
                 .close => return error.Dropped,
                 else => continue,
             };
@@ -1474,24 +1423,25 @@ const Peer = struct {
         try w.interface.print(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: " ++
                 "Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n",
-            .{&ws.acceptKey(key)},
+            .{&try Socket.acceptKey(key)},
         );
         try send(&w.interface, peer.catalog);
-        const frames = try gpa.alloc(u8, 1 << 20);
-        defer gpa.free(frames);
-        var reader: ws.Reader = .init(.server, frames);
+        var reader: Socket = try .open(.server, max_message_bytes);
+        defer reader.deinit();
         var input: [4096]u8 = undefined;
         var replied: u32 = 0;
         while (true) {
-            const message = try reader.next() orelse {
+            const message = try reader.next();
+            const kind = message.kind orelse {
                 var into = [_][]u8{&input};
                 const got = try stream.read(io, &into);
                 if (got == 0) return;
                 std.debug.assert(reader.push(input[0..got]) == got);
                 continue;
             };
-            switch (message) {
-                .text => |text| {
+            switch (kind) {
+                .text => {
+                    const text = message.bytes;
                     try peer.brain.append(gpa, try gpa.dupe(u8, text));
                     const at = std.mem.indexOf(u8, text, "\"id\":") orelse continue;
                     if (!std.mem.startsWith(u8, text, "{\"type\":\"request\"")) continue;
@@ -1509,8 +1459,9 @@ const Peer = struct {
                 },
                 .close => {
                     peer.closed = true;
-                    var h: [ws.max_header]u8 = undefined;
-                    try w.interface.writeAll(ws.header(&h, .close, true, 0, null));
+                    const frame = try Socket.frame(.close, "", null);
+                    defer frame.deinit();
+                    try w.interface.writeAll(frame.bytes());
                     return w.interface.flush();
                 },
                 else => {},
@@ -1519,9 +1470,9 @@ const Peer = struct {
     }
 
     fn send(w: *std.Io.Writer, text: []const u8) !void {
-        var h: [ws.max_header]u8 = undefined;
-        try w.writeAll(ws.header(&h, .text, true, text.len, null));
-        try w.writeAll(text);
+        const frame = try Socket.frame(.text, text, null);
+        defer frame.deinit();
+        try w.writeAll(frame.bytes());
         try w.flush();
     }
 };
@@ -1586,14 +1537,7 @@ test "a call runs on a hand that plays the recorded frames, and the brain sends 
     try testing.expectEqualStrings("h1", hand.name);
     try testing.expectEqual(@as(u32, 12), hand.tools);
     const session = "01a1f816-d94e-7000-91ed-b64012a98ba9";
-    const output = try hand.call(arena, .{ .call = .{ .name = "exec_command", .input = "{\"cmd\":\"echo hi\"}", .context = .{
-        .model = "custom-gpt",
-        .session_id = session,
-        .call_id = "call_zcEcho",
-        .turn_id = session ++ ":1",
-        .output_token_budget = 2500,
-        .host_context = "01a1f816-d950-7001-b85f-9b95aeccf0c5",
-    } } }, .{});
+    const output = try hand.call(arena, .{ .call = .{ .name = "exec_command", .input = "{\"cmd\":\"echo hi\"}", .model = "custom-gpt", .session_id = session, .call_id = "call_zcEcho", .host_context = "01a1f816-d950-7001-b85f-9b95aeccf0c5" } }, .{});
     // The recorded reply's prefix joined with its structured output, as the model read it.
     try testing.expectEqualStrings(
         "Chunk ID: <chunk>\nWall time: <seconds> seconds\nProcess exited with code 0\nOriginal " ++
@@ -1603,7 +1547,7 @@ test "a call runs on a hand that plays the recorded frames, and the brain sends 
     try testing.expect(output.success);
     try testing.expectEqualStrings(
         "null",
-        try hand.request(arena, .{ .cancel_turn = .{ .session_id = session } }, .{}),
+        try hand.request(arena, .{ .cancel_turn = session }, .{}),
     );
     hand.close();
     try future.await(io);

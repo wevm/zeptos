@@ -18,8 +18,8 @@ const Session = @import("session.zig").Session;
 const Shared = @import("shared.zig").Shared;
 const Store = @import("store.zig").Store;
 const inboxes = @import("inbox.zig");
+const offload = host.protocol.offload;
 const hooks = @import("hooks.zig");
-const offload = @import("core").offload;
 
 pub const Client = struct {
     gpa: std.mem.Allocator,

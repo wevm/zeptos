@@ -105,6 +105,8 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
         } else if (std.mem.eql(u8, arg, "--strip-all") or std.mem.eql(u8, arg, "--compress-relocations")) {
             // `wasm-opt` strips the names after `ZEPTOS_RAW` keeps a copy with them. `wasm-ld`
             // compresses relocations only in a module without names.
+        } else if (std.mem.eql(u8, arg, "--export-if-defined=__wasm_call_ctors")) {
+            // No C or Blood file here has a constructor, so no host calls one.
         } else if (try isBitcode(tools, arg)) {
             try bitcode.append(tools.arena, arg);
         } else try rest.append(tools.arena, arg);

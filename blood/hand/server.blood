@@ -48,6 +48,10 @@ pub struct Options {
     pub pricing: Option<Vec<u8>>
     /// The host runs Code Mode cells, so the catalog leaves out `tools_only`.
     pub cells: bool
+    /// The host runs the operations of cells whose engine the brain runs (`Call.cell`).
+    pub steps: bool = false
+    /// The most bytes of kept replies.
+    pub kept_bytes: u64 = MAX_KEPT_BYTES
 }
 
 /// Reads the options of a server.
@@ -65,6 +69,8 @@ pub fn read_options(text: [u8]) -> Options fails { core.json.Malformed } {
         runtime_id: required(d, top, "runtime_id")?.to_vec(),
         pricing: if pricing is .Some(rules) { .Some(rules.to_vec()) } else { .None },
         cells: d.flag(top, "cells")?,
+        steps: d.flag(top, "steps")?,
+        kept_bytes: d.uint(top, "kept_bytes", std.u64.MAX)? ?? MAX_KEPT_BYTES,
     }
 }
 
@@ -102,7 +108,8 @@ pub struct Server {
 pub fn Server.new(move options: Options) -> Server fails { BadPricing } {
     let meter: Option<Meter> = .None
     if options.pricing is .Some(text) { meter = .Some(Meter.new(Pricing.parse(text)?, options.workspace)) }
-    Server { options, memory: Memory.new(Bounds {}), meter }
+    let memory = Memory.new(Bounds { kept_bytes: options.kept_bytes })
+    Server { options, memory, meter }
 }
 
 /// The `catalog` frame, which the hand sends first on each connection. `definitions` lists the hand's tools.
@@ -243,6 +250,7 @@ pub fn Server.finish(mut s: Server, call: Call, ran: Ran) -> Vec<u8> {
     for i in 0..s.calls.len() { if s.calls[i].id == call.id && s.calls[i].session == call.session { s.calls[i].done = true } }
     let value: Vec<u8> = match ran {
         .Cancelled => { return s.kept(key, .Refused(CALL_CANCELLED), call.flags) },
+        .Cell(answer) => { return s.kept(key, answer.result(), call.flags) },
         .Notices { notices, busy } => {
             let out: Vec<u8> = std.bytes.of_str(if busy { "{\"busy\":true,\"notices\":[" } else { "{\"busy\":false,\"notices\":[" })
             push_texts(mut out, notices)
@@ -322,7 +330,10 @@ fn Server.answer(mut s: Server, d: core.json.Doc, id: u64, op: u32, flags: core.
         if s.cells.request(mut step, id, flags, call, wait) is .Some(reason) { return s.answered(key, .Refused(reason), flags) }
         return s.carried(move step)
     }
-    if name.starts_with(b"Cell") && is_cell_step(d, op) { return s.answered(key, .Refused(NO_STEPS), flags) }
+    if name.starts_with(b"Cell") && (try read_cell_step(d, op)) is .Ok((session, cell)) {
+        if !s.options.steps { return s.answered(key, .Refused(NO_STEPS), flags) }
+        return s.started(Call { id, session: session.to_vec(), cell: .Some(move cell), flags })
+    }
     if name == b"Execute" { return s.answered(key, .Refused(NO_SCRIPTS), flags) }
     if name == b"Wait" { return s.answered(key, .Refused(NO_CELLS), flags) }
     if name == b"HostInfo" { return s.answered(key, .Refused("this hand reports no host information"), flags) }

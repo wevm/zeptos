@@ -1,12 +1,12 @@
 {
-  "about": "Planted bugs in src/engine.zig that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, a tool report the turn core never asked for, and a summary asked another way than the core decided. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the trace build runs without assertions, as zeptos.wasm does, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
-  "file": "src/engine.zig",
+  "about": "Planted bugs in blood/engine that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, a tool report the turn core never asked for, and a summary asked another way than the core decided. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the traced library holds no engine assertion, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
+  "file": "blood/engine/compact.blood",
   "code": [
     {
       "id": "round_notice_uncounted",
       "breaks": "C3",
-      "find": "                try claude.writeRoundNotices(&out, parts, self.notices.items);\n                try self.appendSegment(out.written());\n                self.appended(1, estimateTokens(out.written()));\n",
-      "replace": "                try claude.writeRoundNotices(&out, parts, self.notices.items);\n                try self.appendSegment(out.written());\n",
+      "find": "    core.harness.claude.push_round_notices(mut segment, if e.on(.Claude) { parts } else { \"\" }, notices)\n    e.append_message(move segment)\n",
+      "replace": "    core.harness.claude.push_round_notices(mut segment, if e.on(.Claude) { parts } else { \"\" }, notices)\n    e.push_segment(move segment)\n",
       "check": [
         "traces",
         "-Dpackets=compaction"
@@ -15,28 +15,30 @@
     {
       "id": "stop_feedback_uncounted",
       "breaks": "C3",
-      "find": "            try self.writeHookMessages(&out, .stop, text.written(), 0);\n        }\n        try self.appendSegment(out.written());\n        self.appended(1, estimateTokens(out.written()));\n",
-      "replace": "            try self.writeHookMessages(&out, .stop, text.written(), 0);\n        }\n        try self.appendSegment(out.written());\n",
+      "find": "                e.push_hook_messages(mut segment, true, part, 0)\n            }\n            e.append_message(move segment)\n",
+      "replace": "                e.push_hook_messages(mut segment, true, part, 0)\n            }\n            e.push_segment(move segment)\n",
       "check": [
         "traces",
         "-Dpackets=compaction"
-      ]
+      ],
+      "file": "blood/engine/hooks.blood"
     },
     {
       "id": "batch_reported_twice",
       "breaks": "L3",
-      "find": "        for (0..n) |_| plan = self.tstep(.tool_done);\n",
-      "replace": "        for (0..n) |_| plan = self.tstep(.tool_done);\n        if (n > 1) _ = self.tstep(.tool_done);\n",
+      "find": "    for _ in 0..count { plan = e.turn_step(.ToolDone) }\n",
+      "replace": "    for _ in 0..count { plan = e.turn_step(.ToolDone) }\n    if count > 1 { let _ = e.turn_step(.ToolDone) }\n",
       "check": [
         "traces",
         "-Dpackets=turn"
-      ]
+      ],
+      "file": "blood/engine/calls.blood"
     },
     {
       "id": "asks_without_event",
       "breaks": "C16",
-      "find": "        if (logged == .compact) self.cstate.provider = self.providerCompacts();\n",
-      "replace": "        if (logged == .compact) self.cstate.provider = self.providerCompacts();\n        if (logged == .compact) self.cstate.asking =\n            if (self.cstate.provider) .provider else .local;\n",
+      "find": "    if logged == .Compact { e.comp.state.provider = e.provider_compacts() }\n",
+      "replace": "    if logged == .Compact { e.comp.state.provider = e.provider_compacts() }\n    if logged == .Compact { e.comp.state.asking = if e.comp.state.provider { .Provider } else { .Local } }\n",
       "check": [
         "traces",
         "-Dpackets=compaction"

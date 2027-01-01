@@ -137,3 +137,26 @@ test "fuzz: validate refuses the damaged schemas that check refuses" (seed: u64)
         }
     }
 }
+
+/// The fuzz corpus of src/schema.zig at 1ae7751b, and whether each is JSON.
+const CORPUS: [(str, bool); 5] = [
+    ("{\"city\": \"Paris\", \"population\": 2100000}", true),
+    ("[1, 2.5e3, -0, \"\\u00e9\", true, null, {\"a\": [[]]}]", true),
+    ("{\"a\": 1, \"a\": 2}", true),
+    ("{\"a\": ", false),
+    ("\"\\ud800\"", false),
+]
+
+test "the empty schema holds for each value of the corpus that is JSON" {
+    for (value, is_json) in CORPUS {
+        assert errors_of(b"{}", std.bytes.of_str(value)) == if is_json { .Some([]) } else { .None }
+    }
+}
+
+test "fuzz: the empty schema holds for a damaged value exactly when it is JSON" (seed: u64) {
+    verify.property(seed: seed, trials: 4000) { mut t =>
+        let value = std.bytes.of_str(CORPUS[t.pick(CORPUS.len())].0)
+        for _ in 0..t.pick(4) { value[t.pick(value.len())] = if t.pick(2) == 0 { t.draw<u8>() } else { b"{}[]\",:\\ 0e."[t.pick(12)] } }
+        errors_of(b"{}", value) == if core.json.valid(value) { .Some([]) } else { .None }
+    }
+}

@@ -707,6 +707,7 @@ fn Engine.yield_at(mut e: Engine, k: u32) {
         return
     }
     e.run.turn = turn
+    e.trace_turn(.Yield)
     e.out.event(e.run.id, .RunYielded { call_index: e.run.call_index })
     e.close_stream()
     e.run.waiting = 0

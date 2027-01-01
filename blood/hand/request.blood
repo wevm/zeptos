@@ -120,22 +120,32 @@ fn permits(names: [u8], name: [u8]) -> bool {
     false
 }
 
-/// Whether `op` is a sound `CellStep`, `CellRead` or `CellDrop`, which drive a cell of the brain's engine.
-fn is_cell_step(d: core.json.Doc, op: u32) -> bool { (try read_cell_step(d, op)).ok() ?? false }
-
-fn read_cell_step(d: core.json.Doc, op: u32) -> bool fails { core.json.Malformed } {
-    let found: Option<bool> = .None
-    for name in ["CellStep", "CellRead", "CellDrop"] {
-        if variant(d, op, name)? is .Some(at) {
-            required(d, at, "session_id")?
-            if d.present(at, "run")? is .None { fail core.json.Malformed {} }
-            d.uint(at, "run", std.u64.MAX)?
-            let step = d.uint(at, "op", std.u64.MAX)?
-            for number in ["at", "max_checks", "memory_bytes"] { plain_uint(d, at, number, std.u64.MAX)? }
-            if d.member(at, "data")? is .Some(data) && d.kind(data) != .String { fail core.json.Malformed {} }
-            d.flag(at, "more")?
-            if found is .None { found = .Some(name == "CellDrop" || step.is_some()) }
+/// The session and the operation of a `CellStep`, `CellRead` or `CellDrop`, which drive a cell of the brain's
+/// engine.
+fn read_cell_step(d: core.json.Doc, op: u32) -> ([u8], CellOp) from { d } fails { core.json.Malformed } {
+    let found: Option<([u8], CellOp)> = .None
+    for (name, kind) in [("CellStep", CellKind.Step), ("CellRead", CellKind.Read), ("CellDrop", CellKind.Drop)] {
+        let .Some(at) = variant(d, op, name)? else { continue }
+        let session = required(d, at, "session_id")?
+        let .Some(run) = d.uint(at, "run", std.u64.MAX)? else { fail core.json.Malformed {} }
+        let cell = CellOp {
+            kind,
+            run,
+            op: d.uint(at, "op", std.u64.MAX)?,
+            at: plain_uint(d, at, "at", std.u64.MAX)?,
+            data: [],
+            more: d.flag(at, "more")?,
+            max_checks: plain_uint(d, at, "max_checks", std.u64.MAX)?,
+            memory_bytes: plain_uint(d, at, "memory_bytes", std.u64.MAX)?,
         }
+        if d.member(at, "data")? is .Some(data) {
+            if d.kind(data) != .String { fail core.json.Malformed {} }
+            cell.data = d.text(data).to_vec()
+        }
+        if found is .None { found = .Some((session, move cell)) }
     }
-    found ?? false
+    match move found {
+        .Some((session, cell)) if cell.kind == .Drop || cell.op.is_some() => (session, cell),
+        _ => fail core.json.Malformed {},
+    }
 }

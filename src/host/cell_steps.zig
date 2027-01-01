@@ -11,7 +11,6 @@
 //! the brain's own cells. A step with another `run` comes from a brain that restarted, so the
 //! session's old cells go, and that brain thaws its own from the journal.
 const std = @import("std");
-const core = @import("core");
 const decide = @import("hand");
 const Cells = @import("cell.zig").Cells;
 
@@ -23,7 +22,7 @@ pub const piece_bytes: u32 = 512 << 10;
 /// at 32 MiB together, inside JSON strings.
 pub const max_transfer_bytes: u64 = 64 << 20;
 
-const missing: core.remote.Result = .{
+const missing: decide.Result = .{
     .err = "a piece of this cell operation is missing; nothing ran",
 };
 
@@ -32,6 +31,9 @@ const max_sessions: u32 = 64;
 
 /// The drops that wait for a session's running operations: one for each request a brain can have open.
 const max_dropped: u32 = 64;
+
+/// The cells that a turn holds at once, as the engine bounds them (C8).
+pub const max_cells: u32 = 8;
 
 const encoder = std.base64.standard.Encoder;
 const decoder = std.base64.standard.Decoder;
@@ -149,7 +151,7 @@ pub const Steps = struct {
         arena: std.mem.Allocator,
         s: *Session,
         does: @FieldType(decide.CellOp, "does"),
-    ) error{OutOfMemory}!core.remote.Result {
+    ) error{OutOfMemory}!decide.Result {
         s.mutex.lockUncancelable(self.io);
         defer s.mutex.unlock(self.io);
         switch (does) {
@@ -163,7 +165,7 @@ pub const Steps = struct {
                 const i = find(s, step.op) orelse added: {
                     if (step.at != 0) return missing;
                     // Each cell has one operation at a time, so the oldest of more is abandoned.
-                    if (s.transfers.items.len == core.cells.max_cells) self.remove(s, 0);
+                    if (s.transfers.items.len == max_cells) self.remove(s, 0);
                     try s.transfers.append(self.gpa, .{ .op = step.op });
                     break :added s.transfers.items.len - 1;
                 };
@@ -203,7 +205,7 @@ pub const Steps = struct {
         }
     }
 
-    fn unreadable(self: *Steps, s: *Session, i: usize) core.remote.Result {
+    fn unreadable(self: *Steps, s: *Session, i: usize) decide.Result {
         self.remove(s, i);
         return .{ .err = "the hand could not read this cell operation; nothing ran" };
     }
@@ -215,7 +217,7 @@ pub const Steps = struct {
         s: *Session,
         i: usize,
         at: u64,
-    ) error{OutOfMemory}!core.remote.Result {
+    ) error{OutOfMemory}!decide.Result {
         const t = &s.transfers.items[i];
         if (at >= t.report.len) return .{ .err = "the cell operation's report ends before this" };
         const end = @min(t.report.len, at + piece_bytes);
