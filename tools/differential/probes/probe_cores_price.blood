@@ -1,0 +1,19 @@
+// The prices.
+namespace capi
+
+@export("zeptos_blood_probe_price")
+pub fn probe_price(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let text = s.text()
+    let out: Vec<u8> = []
+    core.price.push_dollars(mut out, s.int(8))
+    let .Some(p) = core.price.parse(text) else {
+        out.push_bytes(" none")
+        return Shim.give(reply, out)
+    }
+    while s.more() {
+        let usage = core.price.Usage { input: s.int(8), output: s.int(8), cache_read: s.int(8), cache_write: s.int(8) }
+        out.push_bytes(" ${p.cost(usage)}")
+    }
+    Shim.give(reply, out)
+}

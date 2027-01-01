@@ -1,0 +1,88 @@
+// The list of providers, blood/core/catalog/providers.inc, which tools/providers/write.zig writes from
+// src/core/providers.zig.
+//
+// One line for each provider comes first, with these fields between tabs: id, name, docs, base URL, the
+// word of its protocol, its other endpoints, the harness of its Responses API, its key variables, its base
+// URL variable, how far it is checked, and how many bytes of model lines it has. A list inside a field
+// has spaces. An empty line ends them. The model lines follow, in the order of the providers.
+namespace core.catalog
+
+/// The definition of `id` in `list`, whose model lines it borrows. The lookup reads one line for each
+/// provider and none of the models.
+pub fn find(list: [u8], id: [u8]) -> Option<Definition> from { list } {
+    let at = Cursor.new(list)
+    while at.next_line(list) is .Some((line, lines)) {
+        let (name, _) = core.text.cut(line, '\t')
+        if name == id { return read_definition(line, lines) }
+    }
+    .None
+}
+
+/// Every id of `list`, in its order.
+pub fn ids(list: [u8]) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = []
+    let at = Cursor.new(list)
+    while at.next_line(list) is .Some((line, _)) {
+        let (id, _) = core.text.cut(line, '\t')
+        found.push(id.to_vec())
+    }
+    found
+}
+
+/// Where a walk over the list stands.
+struct Cursor {
+    line: u64 = 0
+    models: u64
+}
+
+fn Cursor.new(list: [u8]) -> Cursor { Cursor { models: std.bytes.find(list, 0, list.len(), b"\n\n") + 2 } }
+
+/// The next provider's line and its model lines.
+fn Cursor.next_line(mut c: Cursor, list: [u8]) -> Option<([u8], [u8])> from { list } {
+    if c.line + 2 > list.len() || list[c.line] == '\n' { return .None }
+    let end = std.bytes.find_byte(list, c.line, list.len(), '\n')
+    let line = list[c.line..end]
+    let digits = end
+    while list[digits - 1] != '\t' { digits -= 1 }
+    let count = core.json.plain_uint(list[digits..end], list.len())?
+    let from = c.models
+    c.line = end + 1
+    // A line break follows the models of a provider that has any.
+    if count > 0 { c.models += count + 1 }
+    .Some((line, list[from..from + count]))
+}
+
+/// The fields of a provider's line. The line is zeptos's own, so a malformed one is a bug.
+fn read_definition(line: [u8], lines: [u8]) -> Option<Definition> from { lines } {
+    let fields: Vec<Vec<u8>> = split(line, '\t')
+    assert fields.len() == 11
+    let d = Definition {
+        id: fields[0].clone(),
+        name: fields[1].clone(),
+        docs: fields[2].clone(),
+        base_url: fields[3].clone(),
+        protocol: protocol_of(fields[4])?,
+        responses_harness: parse_harness(fields[6])?,
+        key_env: split(fields[7], ' '),
+        base_url_env: fields[8].clone(),
+        checked: if fields[9] == b"turn" { .Turn } else if fields[9] == b"replies" { .Replies } else { .Listed },
+        model_lines: lines,
+    }
+    let endpoints = split(fields[5], ' ')
+    for i in 0..endpoints.len() / 2 {
+        d.endpoints.push(Endpoint { protocol: protocol_of(endpoints[2 * i])?, base_url: endpoints[2 * i + 1].clone() })
+    }
+    .Some(d)
+}
+
+/// The parts of `text` between `mark`, and none for an empty text.
+fn split(text: [u8], mark: u8) -> Vec<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = []
+    let rest: Option<[u8]> = if text.is_empty() { .None } else { .Some(text) }
+    while rest is .Some(t) {
+        let (part, after) = core.text.cut(t, mark)
+        parts.push(part.to_vec())
+        rest = after
+    }
+    parts
+}

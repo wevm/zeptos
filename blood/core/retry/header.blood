@@ -1,0 +1,104 @@
+// The headers of a failed response that ask a client to wait.
+namespace core.retry
+
+/// The wait that the server asks for in milliseconds: `retry-after-ms` first, else the whole seconds of
+/// `retry-after`. A date reads as absent, since its delay needs the time. Each host turns a date into
+/// `retry-after-ms` before the engine reads the headers.
+fn retry_after(after_ms: Option<[u8]>, after: Option<[u8]>) -> Option<u64> {
+    if after_ms is .Some(raw) && header_text(raw) is .Some(text) && read_millis(text) is .Some(ms) { return .Some(ms) }
+    let text = header_text(after?)?
+    if text.is_empty() { return .None }
+    let seconds: u64 = 0
+    for c in text {
+        if !core.json.is_digit(c) { return .None }
+        seconds = seconds.saturating_mul(10).saturating_add((c - '0').to_u64())
+    }
+    .Some(seconds.saturating_mul(1000))
+}
+
+/// A header's value without the spaces and tabs around it, or none when it holds more than visible ASCII,
+/// spaces and tabs.
+fn header_text(raw: [u8]) -> Option<[u8]> {
+    for c in raw { if c != '\t' && (c < 32 || c >= 127) { return .None } }
+    .Some(core.text.trim(raw, b" \t"))
+}
+
+/// The digits that `read_millis` keeps. No value it returns needs more.
+const KEPT: u64 = 23
+/// Exponents past this one all read the same.
+const MAX_EXPONENT: i64 = 1 << 40
+
+/// The value of `retry-after-ms`: a decimal number with an optional sign, point and exponent, without its
+/// part below a millisecond. A negative value, or one past `u64::MAX` seconds, reads as none.
+fn read_millis(text: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    let negative = !text.is_empty() && text[0] == '-'
+    if negative || !text.is_empty() && text[0] == '+' { i = 1 }
+    // The digits from the first one that is not 0, and how many the text holds of them.
+    let digits: [u8; 23] = [0; 23]
+    let count: u64 = 0
+    // The power of ten after the last digit read.
+    let power: i64 = 0
+    let any = false
+    let point = false
+    while i < text.len() && (core.json.is_digit(text[i]) || text[i] == '.' && !point) {
+        if text[i] == '.' {
+            point = true
+        } else {
+            any = true
+            if point { power -= 1 }
+            if count > 0 || text[i] != '0' {
+                if count < KEPT { digits[count] = text[i] - '0' }
+                count += 1
+            }
+        }
+        i += 1
+    }
+    if !any { return .None }
+    if i < text.len() && (text[i] == 'e' || text[i] == 'E') {
+        let (exponent, to) = read_exponent(text, i + 1)?
+        power += exponent
+        i = to
+    }
+    if i != text.len() { return .None }
+    if count == 0 { return .Some(0) }
+    // The digits before the point, once the exponent moved it.
+    let whole = count.to_i64() + power
+    if negative {
+        // A value above -2^-1075 (2.4703282292062327e-324) rounds to -0 as a double.
+        if whole != -323 { return if whole < -323 { .Some(0) } else { .None } }
+        let most: u64 = 24703282292062327
+        return if number(digits, 0, 17) is .Some(n) && n <= most { .Some(0) } else { .None }
+    }
+    if whole <= 0 { return .Some(0) }
+    if whole > KEPT.to_i64() { return .None }
+    let to = whole.to_u64()
+    let split = to.saturating_sub(3)
+    let seconds = number(digits, 0, split)?
+    .Some(seconds.saturating_mul(1000).saturating_add(number(digits, split, to) ?? 0))
+}
+
+/// The number that `digits[from..to]` holds, or none past `u64::MAX`.
+fn number(digits: [u8; 23], from: u64, to: u64) -> Option<u64> {
+    let n: u64 = 0
+    for i in from..to {
+        let digit = digits[i].to_u64()
+        if n > (std.u64.MAX - digit) / 10 { return .None }
+        n = n * 10 + digit
+    }
+    .Some(n)
+}
+
+/// The exponent at `from`, and the index after it.
+fn read_exponent(text: [u8], from: u64) -> Option<(i64, u64)> {
+    let i = from
+    let negative = i < text.len() && text[i] == '-'
+    if negative || i < text.len() && text[i] == '+' { i += 1 }
+    let start = i
+    let n: i64 = 0
+    while i < text.len() && core.json.is_digit(text[i]) {
+        n = std.num.min(n * 10 + (text[i] - '0').to_i64(), MAX_EXPONENT)
+        i += 1
+    }
+    if i == start { .None } else { .Some((if negative { -n } else { n }, i)) }
+}

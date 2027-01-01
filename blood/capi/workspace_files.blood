@@ -70,7 +70,7 @@ fn number(b: [u8], at: u64, count: u64) -> u64 {
     v
 }
 
-layer Host: workspace.fs.Files needs { HostFiles } {
+layer Disk: workspace.fs.Files needs { HostFiles } {
     fn real_path(path: [u8]) -> Vec<u8> fails { workspace.fs.Problem } { ask(.RealPath, path)? }
 
     fn stat(path: [u8], follow: bool) -> workspace.fs.Stat fails { workspace.fs.Problem } {

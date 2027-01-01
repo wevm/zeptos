@@ -1,0 +1,221 @@
+// One request's agent loop. The engine reports an event, `step` answers with a `Plan`, and the engine
+// carries out the plan. The loop sends, waits for every tool call, sends again, and ends on a reply
+// without tool calls or on a cancel. Ports src/core/turn.zig at 1ae7751b.
+//
+// Model: specs/001-turn. Each rule below names its law (L1 to L11). The retries of a failed model call
+// belong to `core.retry`, so `ModelFailed` means that the call has given up. A reply without tool calls
+// first holds the turn: the host answers whether it has notices to report. The cap of 8 blocks by Stop
+// hooks is the default of Claude Code 2.1.337, `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`. The cap on model calls
+// is zeptos's own.
+namespace core.turn
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Queued
+    Calling
+    Holding
+    Stopping
+    Tools
+    Completed
+    Failed
+    Cancelled
+    /// The turn stopped before a planned model call acted, and stays open for a restart (L11).
+    Yielded
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum FailReason {
+    None
+    Model
+    CutOff
+    /// The turn planned a model call past `max_calls` (L4).
+    ModelCalls
+}
+
+/// The most calls Stop hooks send in one turn by blocking its stop.
+pub const MAX_CONTINUES: u8 = 8
+
+/// The default cap on a turn's model calls.
+pub const DEFAULT_CALLS: u32 = 500
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct State {
+    pub phase: Phase = .Queued
+    /// The tool calls of the last reply that have not reported.
+    pub pending: u16 = 0
+    /// The model calls sent.
+    pub sent: u32 = 0
+    pub reason: FailReason = .None
+    /// The turn asks for structured output.
+    pub schema: bool = false
+    /// A tool call reported a valid structured output.
+    pub output: bool = false
+    /// The turn sent its one enforcement message.
+    pub enforced: bool = false
+    /// The turn asks the Stop hooks before it completes.
+    pub stop: bool = false
+    /// The model calls that Stop hooks sent.
+    pub continues: u8 = 0
+    /// The most calls that Stop hooks may send.
+    pub max_continues: u8 = MAX_CONTINUES
+    /// The most model calls the turn sends, from 1.
+    pub max_calls: u32 = DEFAULT_CALLS
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    /// The host starts the turn. `stop` says that the host may have Stop hooks when it would complete.
+    Start { schema: bool, stop: bool }
+    /// A complete reply with this many tool calls.
+    Reply { calls: u16 }
+    /// The output limit cut off the reply.
+    CutOff
+    /// The model call failed, and its retries ended.
+    ModelFailed
+    /// One tool call of the last reply reported.
+    ToolDone
+    /// A pending tool call is a valid structured output. It comes before that call's `ToolDone`.
+    Output
+    /// The host answered the hold, and `notices` says that it queued some for the model.
+    Held { notices: bool }
+    /// The Stop hooks answered, and `blocked` says that one keeps the turn going.
+    Stopped { blocked: bool }
+    Cancel
+    /// The journal stopped the turn at a safe point, before the planned model call acted.
+    Yield
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Plan {
+    None
+    /// Send the next model call. With `enforce` it carries the message that asks for the structured
+    /// output.
+    Send { enforce: bool }
+    /// Run the reply's tool calls.
+    RunTools { calls: u16 }
+    /// Ask the host whether it has notices before the turn ends.
+    Hold
+    /// Ask the Stop hooks before the turn completes.
+    Stop
+    /// The turn reached a terminal phase in this step. Report its end once.
+    Finished
+    /// The turn yielded. Report it, and no end.
+    Yielded
+}
+
+pub fn State.terminal(s: State) -> bool {
+    match s.phase {
+        .Completed | .Failed | .Cancelled => true,
+        .Queued | .Calling | .Holding | .Stopping | .Tools | .Yielded => false,
+    }
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    // L11: a yielded turn sends nothing and reports no end in this process.
+    if s.phase == .Yielded { return .None }
+    // L1: a terminal phase absorbs each event. A late tool result only lowers the count.
+    if s.terminal() {
+        if event == .ToolDone && s.pending > 0 { s.pending -= 1 }
+        return .None
+    }
+    assert !s.output || s.schema
+    assert !s.enforced || s.schema
+    assert s.continues == 0 || s.stop
+    assert s.continues <= s.max_continues
+    assert s.sent <= s.max_calls
+    match event {
+        .Start { schema, stop } => {
+            if s.phase != .Queued { return .None }
+            s.schema = schema
+            s.stop = stop
+            send_next(mut s, false)
+        },
+        .Reply(calls) => {
+            if s.phase != .Calling { return .None }
+            // L6: a reply without tool calls holds the turn until the host answers.
+            if calls == 0 { return hold(mut s) }
+            s.phase = .Tools
+            s.pending = calls
+            .RunTools(calls)
+        },
+        .CutOff => {
+            if s.phase != .Calling { return .None }
+            finish(mut s, .Failed, .CutOff)
+        },
+        .ModelFailed => {
+            if s.phase != .Calling { return .None }
+            finish(mut s, .Failed, .Model)
+        },
+        .Held(notices) => {
+            if s.phase != .Holding { return .None }
+            // L6: only an empty answer completes the turn. A notice needs another call.
+            if notices { return send_next(mut s, false) }
+            // L8: an empty answer to a turn that still lacks its output sends one enforcement message,
+            // and the next empty answer completes the turn without one.
+            if s.schema && !s.output && !s.enforced {
+                s.enforced = true
+                return send_next(mut s, true)
+            }
+            // L9: a turn with Stop hooks asks them first.
+            if !s.stop { return finish(mut s, .Completed, .None) }
+            s.phase = .Stopping
+            .Stop
+        },
+        .Stopped(blocked) => {
+            // L9: only the answer of the Stop hooks completes a turn that has them.
+            if s.phase != .Stopping { return .None }
+            // L10: a blocked stop sends the next call up to the cap. The block past it completes the
+            // turn, as in Claude Code.
+            if blocked && s.continues < s.max_continues {
+                s.continues += 1
+                return send_next(mut s, false)
+            }
+            finish(mut s, .Completed, .None)
+        },
+        .ToolDone => {
+            if s.phase != .Tools || s.pending == 0 { return .None }
+            s.pending -= 1
+            if s.pending != 0 { return .None }
+            // L7: with its structured output, the round holds instead of a call.
+            // L3: the next call goes only after the last pending tool reports.
+            if s.output { hold(mut s) } else { send_next(mut s, false) }
+        },
+        .Output => {
+            // L7: only a pending call of a turn that asks for an output reports one.
+            if s.phase == .Tools && s.pending != 0 && s.schema { s.output = true }
+            .None
+        },
+        // L2: a cancel ends the turn, and the tool results after it send nothing.
+        .Cancel => finish(mut s, .Cancelled, .None),
+        .Yield => {
+            // L11: only a planned model call after the turn's first yields, with nothing pending.
+            if s.phase != .Calling || s.sent < 2 { return .None }
+            assert s.pending == 0
+            s.phase = .Yielded
+            .Yielded
+        },
+    }
+}
+
+fn hold(mut s: State) -> Plan {
+    s.phase = .Holding
+    .Hold
+}
+
+/// The one place that sends a model call.
+fn send_next(mut s: State, enforce: bool) -> Plan {
+    assert s.max_calls > 0
+    // L4: the call past the cap fails the turn and does not go out.
+    if s.sent >= s.max_calls { return finish(mut s, .Failed, .ModelCalls) }
+    s.phase = .Calling
+    s.sent += 1
+    .Send(enforce)
+}
+
+fn finish(mut s: State, phase: Phase, reason: FailReason) -> Plan {
+    s.phase = phase
+    s.reason = reason
+    // A cancelled turn keeps its count, so it absorbs the late results (L1, L2).
+    if phase != .Cancelled { s.pending = 0 }
+    .Finished
+}

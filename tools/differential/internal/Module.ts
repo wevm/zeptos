@@ -71,6 +71,8 @@ export type Suite = {
    * length for one that has no `_len`. Without them a result has one, `_result_ptr` and `_result_len`.
    */
   texts?: readonly (readonly [string, number?])[] | undefined
+  /** The words of a result to count, such as the names of plans. */
+  words?: RegExp | undefined
 }
 
 type Exports = Record<string, (...values: (bigint | number)[]) => number | bigint | undefined> & {

@@ -91,30 +91,21 @@ pub fn decoded_len(data: [u8]) -> u64 {
     data.len() / 4 * 3 - padding(data)
 }
 
-/// The base64 characters that one block of `digest` decodes.
-const BLOCK: u64 = 1024
-
-/// The SHA-256 of the bytes that `data` encodes, which must be valid base64. It decodes a block at a
-/// time, so a large file needs no second buffer of its size.
+/// The SHA-256 of the bytes that `data` encodes, which must be valid base64. It reads them as it decodes,
+/// so a large file needs no second buffer of its size.
 pub fn digest(data: [u8]) -> [u8; 32] {
     assert valid_base64(data)
-    let hash = std.crypto.Sha256.new()
-    let bytes: [u8; 768] = [0; 768]
-    let at: u64 = 0
-    while at < data.len() {
-        let end = std.num.min(at + BLOCK, data.len())
-        let len: u64 = 0
-        for i in 0..(end - at) / 4 {
-            let from = at + i * 4
-            // A `=` has no value, and `decoded_len` drops the bytes it stands for.
-            let bits = value(data[from]) << 18 | value(data[from + 1]) << 12 | value(data[from + 2]) << 6 | value(data[from + 3])
-            bytes[len] = (bits >> 16).to_u8()
-            bytes[len + 1] = (bits >> 8).to_u8()
-            bytes[len + 2] = bits.to_u8()
-            len += 3
+    let hash = core.digest.Sha256 {}
+    let left = decoded_len(data)
+    for i in 0..data.len() / 4 {
+        let at = i * 4
+        // A `=` has no value, and `left` drops the bytes it stands for.
+        let bits = value(data[at]) << 18 | value(data[at + 1]) << 12 | value(data[at + 2]) << 6 | value(data[at + 3])
+        for byte in [(bits >> 16).to_u8(), (bits >> 8).to_u8(), bits.to_u8()] {
+            if left == 0 { break }
+            hash.push(byte)
+            left -= 1
         }
-        hash.update(bytes[..decoded_len(data[at..end])])
-        at = end
     }
     hash.finish()
 }

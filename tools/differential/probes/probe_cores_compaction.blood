@@ -1,0 +1,85 @@
+// A session's compaction under a script of events, with a history of numbers, and its threshold.
+namespace capi
+
+@export("zeptos_blood_probe_compaction")
+pub fn probe_compaction(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let rule: core.compaction.Rule = match s.below(3) {
+        0 => .Claude,
+        1 => .Codex,
+        _ => .Generic,
+    }
+    let window = s.int(8).saturating_add(1)
+    let most = core.compaction.threshold(window, if s.flag() { .Some(s.int(8)) } else { .None }, rule)
+    out.push_bytes("${most}\n")
+    let history: Vec<u32> = []
+    let held = s.below(6)
+    for i in 0..held { history.push(i.to_u32()) }
+    let summary = s.flag() && held > 0
+    let state = core.compaction.State {
+        threshold: if s.flag() { .Some(most) } else { .None },
+        provider: s.flag(),
+        summary,
+        len: held.to_u32(),
+        anchor: s.below(held + 1).to_u32(),
+    }
+    let next: u32 = 100
+    while s.more() {
+        let kind = s.below(13)
+        let tokens = s.int(2)
+        let count = s.below(4).to_u8()
+        if kind == 11 {
+            while state.stored < state.made { let _ = core.compaction.step(mut state, .Stored) }
+            continue
+        }
+        let .Some(event) = compaction_event(state, kind, tokens, count) else { continue }
+        let plan = core.compaction.step(mut state, event)
+        if plan is .Commit { cut, .. } {
+            if cut > 0 { core.compaction.pack(mut history, cut, 7) } else { let _ = try history.insert(0, 7) }
+        }
+        // The engine appends what the core counts.
+        while history.len() < state.len {
+            history.push(next)
+            next += 1
+        }
+        out.push_bytes("${plan} ${state}${history}\n")
+    }
+    Shim.give(reply, out)
+}
+
+/// The event that `kind` names, or none when its precondition does not hold.
+fn compaction_event(s: core.compaction.State, kind: u64, tokens: u64, count: u8) -> Option<core.compaction.Event> {
+    let fits = match kind {
+        0 => s.phase == .Idle,
+        1 => s.phase == .Call && s.stored == s.made,
+        2 => s.phase == .Tools && s.open > 0,
+        3 => s.phase == .Tools && s.open == 0,
+        // A log holds a summary only where one could start.
+        5 => tokens % 2 == 0 || s.anchor > if s.summary && !s.foreign { 1 } else { 0 },
+        6 => s.phase == .Call,
+        10 => s.phase == .Tools || s.phase == .Call,
+        12 => s.phase == .Idle && (count % 2 == 0 || s.summary),
+        _ => true,
+    }
+    if !fits { return .None }
+    .Some(match kind {
+        0 => .Prompt(tokens),
+        1 => .Reply { calls: count, tokens, message: count > 0 || tokens % 2 == 0 },
+        2 => .Result(tokens),
+        3 => .Appended { messages: count, tokens },
+        4 => .Boundary { steers: count, tokens, logged: .None },
+        5 => .Boundary { steers: count, tokens, logged: if tokens % 2 == 0 { .Call } else { .Compact } },
+        6 => .Overflow,
+        7 => .Summarized(core.compaction.Summary {
+            tokens,
+            summary: tokens,
+            replaced: count.to_u64() * 20_000,
+            held: count.to_u64(),
+        }),
+        8 => if tokens % 2 == 0 { .Failed } else { .Cancelled },
+        9 => .Compact,
+        10 => .End,
+        _ => .Switched(count % 2 == 1),
+    })
+}

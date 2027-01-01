@@ -1,0 +1,266 @@
+// The attempts of one model call: when a failed attempt goes again, how long the engine waits first, and
+// when the call gives up. The engine reports an event, `step` answers with a `Plan`, and the engine
+// carries it out. A wait is a host timer, so the core reads no clock. Ports src/core/retry.zig at
+// 1ae7751b.
+//
+// Model: specs/003-retry. Each rule below names its law (R1 to R13). `classify` (classify.blood) turns
+// what went wrong into the `Failure` that `step` reads, so the engine decides no retry policy. Every
+// provider's failures take the backoff, the budget and the patience of Claude Code's loop.
+//
+// Time is whole milliseconds. The jitter takes a seed that the host draws for each session, so sessions
+// that fail together do not retry together.
+namespace core.retry
+
+const BASE_MS: u64 = 500
+/// The longest backoff, `BASE_MS` doubled six times.
+const CAP_MS: u64 = 32_000
+const JITTER_PERCENT: u64 = 25
+const THROTTLED_ATTEMPTS: u8 = 10
+const THROTTLED_WAIT_MS: u64 = 180_000
+const PATIENCE_MS: u64 = 600_000
+const LONGEST_WAIT_MS: u64 = 60_000
+/// How long one call waits for a network in all (R13).
+const OFFLINE_LIMIT_MS: u32 = 3_600_000
+const ATTEMPTS_TOOLS_ON: u8 = 11
+const ATTEMPTS_TOOLS_OFF: u8 = 3
+
+/// What failed, as `step` needs it.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Kind {
+    /// Not transient: the call fails at once.
+    Rejected
+    /// Transient, neither patient nor throttled.
+    Server
+    /// HTTP 502, 503 or 504: patient before the stream opened.
+    Unavailable
+    /// HTTP 429 or 529: patient before the stream opened, and throttled.
+    Throttled
+    /// A stream event that names a rate limit or an overload: throttled.
+    StreamThrottled
+    /// A timeout of a request that left. After the stream opened it is a stall.
+    Timeout
+    /// The machine has no network, so the request never left and no attempt is used up.
+    Offline
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Failure {
+    pub kind: Kind
+    /// The server's Retry-After in milliseconds, or none when it sent none.
+    pub retry_after_ms: Option<u64> = .None
+    /// The response stream had opened.
+    pub opened: bool = false
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    /// Send the call's first attempt.
+    Start
+    /// The attempt in flight returned a complete message.
+    Succeeded
+    /// The attempt in flight failed.
+    Failed { failure: Failure }
+    /// The wait's timer fired.
+    TimerFired
+    Cancel
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase { Idle, Sending, Waiting, Completed, Failed, Cancelled }
+
+/// Why a call failed.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Reason {
+    None
+    Rejected
+    Attempts
+    WaitTooLong
+    ThrottledWait
+    Patience
+    /// Two attempts timed out. The engine adds ", twice in a row" to the error's detail.
+    StalledTwice
+    Offline
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct State {
+    /// Tools are off: 3 attempts, and nothing is patient or throttled.
+    pub tools_off: bool = false
+    /// The call's index in the turn, from 0. It seeds the jitter.
+    pub index: u32 = 0
+    /// The session's seed, from the host's entropy. It spreads the jitter across sessions.
+    pub seed: u32 = 0
+    pub phase: Phase = .Idle
+    /// The attempt in flight or just failed, from 1. An offline wait takes the attempt back, so it is 0
+    /// again when the first one never left the machine.
+    pub attempt: u8 = 0
+    /// The offline waits so far, which set the backoff and the jitter of the next one.
+    pub offline_waits: u8 = 0
+    /// The milliseconds of offline waits so far, which `waited_ms` leaves out.
+    pub offline_ms: u32 = 0
+    /// The milliseconds of retry waits so far. Each counts when it starts.
+    pub waited_ms: u64 = 0
+    /// An earlier attempt of this call timed out.
+    pub stalled: bool = false
+    pub reason: Reason = .None
+}
+
+/// The data of a `model.attempt.retrying` event. After an offline failure `next_attempt` is `attempt`,
+/// since the attempt never left the machine.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Retrying {
+    pub attempt: u8
+    pub next_attempt: u8
+    pub max_attempts: u8
+    pub delay_ms: u64
+    pub server_requested_delay: bool
+    pub throttled: bool
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Plan {
+    None
+    /// Send this attempt, from 1.
+    Send { attempt: u8 }
+    /// Emit the retrying event, then start a timer for `delay_ms`.
+    Wait { retrying: Retrying }
+    /// The call ended in this step. Report the outcome once.
+    End { phase: Phase, reason: Reason }
+}
+
+pub fn State.terminal(s: State) -> bool {
+    match s.phase {
+        .Completed | .Failed | .Cancelled => true,
+        .Idle | .Sending | .Waiting => false,
+    }
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    // R8: an ended call stays ended, and late outcomes and timers change nothing.
+    if s.terminal() { return .None }
+    match event {
+        .Start => if s.phase == .Idle { send(mut s) } else { .None },
+        .Succeeded => if s.phase == .Sending { finish(mut s, .Completed, .None) } else { .None },
+        .Failed(failure) => if s.phase == .Sending { fail_attempt(mut s, failure) } else { .None },
+        // R9: a fired timer always sends the next attempt, so every wait ends.
+        .TimerFired => if s.phase == .Waiting { send(mut s) } else { .None },
+        // R5: a cancel ends a wait or an attempt at once, and an idle call never sends.
+        .Cancel => finish(mut s, .Cancelled, .None),
+    }
+}
+
+fn State.max_attempts(s: State) -> u8 { if s.tools_off { ATTEMPTS_TOOLS_OFF } else { ATTEMPTS_TOOLS_ON } }
+
+fn send(mut s: State) -> Plan {
+    s.attempt += 1
+    // R1: a wait starts only below the attempt budget, so the next attempt stays within it.
+    assert s.attempt <= s.max_attempts()
+    s.phase = .Sending
+    .Send(s.attempt)
+}
+
+fn fail_attempt(mut s: State, failure: Failure) -> Plan {
+    let n = s.attempt
+    assert n >= 1
+    assert n <= s.max_attempts()
+    if failure.kind == .Offline { return fail_offline(mut s) }
+    // A call is patient only before the stream opened, and only with tools on.
+    let patient = !failure.opened && !s.tools_off && (failure.kind == .Unavailable || failure.kind == .Throttled)
+    let throttled = !s.tools_off && (failure.kind == .Throttled || failure.kind == .StreamThrottled)
+    let attempts = if throttled { THROTTLED_ATTEMPTS } else { s.max_attempts() }
+    // R3: the jitter is a function of the session's seed, the call and the attempt. A longer Retry-After
+    // replaces the backoff, with the same jitter above it.
+    let jitter = s.jitter_percent(n)
+    let delay = backoff_ms(n) * jitter / 100
+    if failure.retry_after_ms is .Some(after) { delay = std.num.max(hinted(after, jitter, patient), delay) }
+    // R3: a patient wait takes at least its share of the patience left, halved for each attempt still to
+    // come. The jitter keeps the sessions of a 429 storm apart.
+    if patient {
+        let to_come = if attempts > n { attempts - n } else { 0 }
+        let left = (PATIENCE_MS - std.num.min(s.waited_ms, PATIENCE_MS)) >> to_come.to_u32()
+        delay = std.num.max(delay, left * jitter / 100)
+    }
+    // R7: the second timeout anywhere in the call ends it, whatever failed between. The deadline of an
+    // attempt is a timeout too (R10).
+    let stalled_twice = failure.kind == .Timeout && s.stalled
+    if failure.kind == .Timeout { s.stalled = true }
+    let waited = s.waited_ms.saturating_add(delay)
+    // R2: a failure that is not transient ends the call at once. R1, R4, R7: the budget of attempts, the
+    // budget of waits, and the second stall.
+    let reason: Reason = if failure.kind == .Rejected {
+        .Rejected
+    } else if stalled_twice {
+        .StalledTwice
+    } else if n >= attempts {
+        .Attempts
+    } else if patient {
+        if waited > PATIENCE_MS { .Patience } else { .None }
+    } else if delay > LONGEST_WAIT_MS {
+        .WaitTooLong
+    } else if throttled && waited > THROTTLED_WAIT_MS {
+        .ThrottledWait
+    } else {
+        .None
+    }
+    if reason != .None { return finish(mut s, .Failed, reason) }
+    // R6: the plan that starts the wait carries the retrying event, so the host sees it first.
+    s.waited_ms = waited
+    s.phase = .Waiting
+    .Wait(Retrying {
+        attempt: n,
+        next_attempt: n + 1,
+        max_attempts: attempts,
+        delay_ms: delay,
+        server_requested_delay: failure.retry_after_ms.is_some(),
+        throttled,
+    })
+}
+
+/// R13: the request never left the machine, so the attempt does not count. The call sends it again after
+/// its own backoff, until its offline waits total an hour.
+fn fail_offline(mut s: State) -> Plan {
+    let left = (OFFLINE_LIMIT_MS - s.offline_ms).to_u64()
+    if left == 0 { return finish(mut s, .Failed, .Offline) }
+    let n = s.attempt
+    let waits = s.offline_waits + 1
+    let delay = std.num.min(backoff_ms(waits) * s.jitter_percent(waits) / 100, left)
+    assert delay > 0
+    s.offline_waits = waits
+    s.offline_ms += delay.to_u32()
+    s.attempt = n - 1
+    s.phase = .Waiting
+    .Wait(Retrying {
+        attempt: n,
+        next_attempt: n,
+        max_attempts: s.max_attempts(),
+        delay_ms: delay,
+        server_requested_delay: false,
+        throttled: false,
+    })
+}
+
+/// The backoff after `n` failures, before its jitter.
+fn backoff_ms(n: u8) -> u64 {
+    assert n >= 1
+    std.num.min(BASE_MS << std.num.min(n - 1, 6).to_u32(), CAP_MS)
+}
+
+/// R3: the percentage that spreads the wait after failure `n`, from 100 to 125.
+fn State.jitter_percent(s: State, n: u8) -> u64 {
+    100 + (s.seed.to_u64() + s.index.to_u64() * 31 + n.to_u64() * 17) % (JITTER_PERCENT + 1)
+}
+
+/// A Retry-After with the jitter above it. A plain wait's jitter stops at the longest wait, or at the
+/// server's own value past it, so the jitter alone never ends a call (R4).
+fn hinted(after_ms: u64, jitter: u64, patient: bool) -> u64 {
+    let spread = (after_ms / 100).saturating_mul(jitter).saturating_add(after_ms % 100 * jitter / 100)
+    if patient { spread } else { std.num.min(spread, std.num.max(after_ms, LONGEST_WAIT_MS)) }
+}
+
+fn finish(mut s: State, phase: Phase, reason: Reason) -> Plan {
+    assert !s.terminal()
+    assert (phase == .Failed) == (reason != .None)
+    s.phase = phase
+    s.reason = reason
+    .End { phase, reason }
+}

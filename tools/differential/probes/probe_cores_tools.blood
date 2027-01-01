@@ -1,0 +1,22 @@
+// The tool calls of one reply under a script of events.
+namespace capi
+
+@export("zeptos_blood_probe_tools")
+pub fn probe_tools(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let parallel = s.flag()
+    let calls: Vec<core.tools.Call> = []
+    for _ in 0..s.below(8) + 1 { calls.push(core.tools.Call { gated: s.flag(), safe: s.flag() }) }
+    let state = core.tools.Reply.new(calls, parallel)
+    while s.more() {
+        let event: core.tools.Event = match s.below(6) {
+            0 => .Start,
+            1 | 2 => .Permitted { index: s.below(10).to_u16(), allowed: s.flag() },
+            3 | 4 => .Ran { index: s.below(10).to_u16(), ok: s.flag() },
+            _ => .Cancel,
+        }
+        out.push_bytes("${core.tools.step(mut state, event)} ${state}\n")
+    }
+    Shim.give(reply, out)
+}
