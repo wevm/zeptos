@@ -170,14 +170,69 @@ pub fn inbox_look(reply: u64, log: u64) -> u32 needs { Shim } {
     let _ = with_log(log) { l =>
         until = l.until()
         length = l.length
-        role = match l.role() {
-            .Idle => 0,
-            .Waiting => 1,
-            .Owning => 2,
-            .Done => 3,
-        }
+        role = role_number(l.role())
         1
     }
     Shim.mark(reply, role, length, 0, until)
     1
+}
+
+/// Gives event `event` to the core of a process whose inbox is files, and fills the result behind `reply` with the
+/// core's new state and the number of its plan, as inbox.c numbers them. `flags` holds the role in its low two bits,
+/// then `served` and `lost`.
+@export("zeptos_blood_inbox_step")
+pub fn inbox_step(reply: u64, limit: u32, active: u32, flags: u32, event: u32, a: u32, b: u32, seqs: [u64]) -> u32 needs { Shim } {
+    let role: core.inbox.Role = match flags & 3 {
+        0 => .Idle,
+        1 => .Waiting,
+        2 => .Owning,
+        _ => .Done,
+    }
+    let s = core.inbox.State { role, limit, active, served: flags & 4 != 0, lost: flags & 8 != 0 }
+    assert s.is_valid()
+    let plan = match event {
+        0 => core.inbox.step(mut s, .Lease { acquired: a == 1, mine: if b == 1 { .Claimed } else { .Queued } }),
+        1 => core.inbox.step(mut s, .Held(a)),
+        2 => core.inbox.step(mut s, .Poll(a == 1)),
+        3 => core.inbox.step(mut s, .Stranded),
+        4 => core.inbox.step(mut s, .Listed(seqs)),
+        5 => core.inbox.step(mut s, .Handle { own: a == 1, known: b == 1 }),
+        6 => core.inbox.step(mut s, .Answered),
+        7 => core.inbox.step(mut s, .Quiet(a)),
+        8 => core.inbox.step(mut s, .Stopped),
+        _ => { return 0 },
+    }
+    assert s.is_valid()
+    let claimed: u64 = if plan is .Claim(seq) { seq } else { 0 }
+    let after = role_number(s.role) | if s.served { 4 } else { 0 } | if s.lost { 8 } else { 0 }
+    Shim.mark(reply, plan_number(plan), s.active, after, claimed)
+    1
+}
+
+fn role_number(role: core.inbox.Role) -> u32 {
+    match role {
+        .Idle => 0,
+        .Waiting => 1,
+        .Owning => 2,
+        .Done => 3,
+    }
+}
+
+fn plan_number(plan: core.inbox.Plan) -> u32 {
+    match plan {
+        .None => 0,
+        .Own => 1,
+        .Withdraw => 2,
+        .Lost => 3,
+        .Enqueue => 4,
+        .InboxFull => 5,
+        .TryLease => 6,
+        .Again => 7,
+        .Done => 8,
+        .Claim(_) => 9,
+        .Admit => 10,
+        .Existing => 11,
+        .Release => 12,
+        .Stop => 13,
+    }
 }
