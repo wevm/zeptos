@@ -21,9 +21,10 @@
 //! `build.zig` counts the same way.
 //!
 //! `run` runs the commands with bug NUMBER, which is row INDEX of the table, until one fails, and fails when none does.
-//! With `--lab` a row that names an integration check in `check` may pass, and a row of another file than the table's is
-//! left to that check, unless `--linked` says that the lab links the library. With `--model` a row with an `unmodeled` is left out. With `--test` the program is a Zig test
-//! program, and the test whose name holds TEXT must fail. `clean` requires the commands to pass without a bug.
+//! With `--lab` a row that names an integration check in `check` may pass. A row of another module than the table's is
+//! left to that check, unless `--linked` says that the lab links the library. With `--model` a row with an `unmodeled`
+//! is left out. With `--test` the program is a Zig test program, and the test whose name holds TEXT must fail. `clean`
+//! requires the commands to pass without a bug.
 //!
 //! The script `src/core/offload.sh` may hold bugs too, since the library embeds it. Bugs in Zig and Lean files are
 //! `tools/mutate.zig`'s.
@@ -75,6 +76,11 @@ fn readTable(arena: Allocator, io: std.Io, path: []const u8) !Table {
 
 fn fileOf(table: Table, row: Row) []const u8 {
     return if (row.file.len > 0) row.file else table.file;
+}
+
+/// Whether two files lie in one directory, which is a module of Blood.
+fn sameModule(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, std.fs.path.dirname(a) orelse "", std.fs.path.dirname(b) orelse "");
 }
 
 /// The script that the library embeds, and its copy beside the C file that does.
@@ -242,7 +248,7 @@ fn run(
     }
     const file = fileOf(table, row);
     const left = checks.lab and row.check.len > 0;
-    const other = !checks.linked and !std.mem.eql(u8, file, table.file);
+    const other = !checks.linked and !sameModule(file, table.file);
     if ((left or checks.model and row.check.len > 0) and other) {
         std.debug.print("ok   {s} ({s}) in {s}, left to zig build {s}\n", .{ row.id, row.breaks, file, named });
         return;
@@ -540,6 +546,21 @@ const Copier = struct {
         return self.fullType(item.namespace, self.arena.print(":{s}", .{path}) catch return null);
     }
 
+    /// The type of `name` in `let name = make(...)`, where `make` is a function of the same namespace.
+    fn returnedType(self: *Copier, item: Item, text: []const u8, name: []const u8) ?[]const u8 {
+        const mark = self.arena.print("let {s} = ", .{name}) catch return null;
+        const from = (std.mem.find(u8, text, mark) orelse return null) + mark.len;
+        const open = std.mem.findScalarPos(u8, text, from, '(') orelse return null;
+        for (self.items.items) |maker| {
+            if (maker.constant or !std.mem.eql(u8, maker.name, text[from..open])) continue;
+            if (!std.mem.eql(u8, maker.namespace, item.namespace)) continue;
+            const signature = self.files.items[maker.file].text[maker.signature..maker.body];
+            const arrow = std.mem.find(u8, signature, "-> ") orelse return null;
+            return self.fullType(maker.namespace, self.arena.print(":{s}", .{signature[arrow + 3 ..]}) catch return null);
+        }
+        return null;
+    }
+
     /// The type of a declaration in `namespace`, with the namespace that its text names or else its own.
     fn fullType(self: *Copier, namespace: []const u8, declared: []const u8) []const u8 {
         const path = pathOf(declared);
@@ -575,6 +596,14 @@ const Copier = struct {
             // What it took stands at `at`, and cannot be a local that took its own value.
             const from = self.arena.print("{s}.", .{text[at..end]}) catch return null;
             if (!std.mem.startsWith(u8, from, last)) kind = self.typeBefore(item, "", from);
+        }
+        if (kind == null) kind = self.returnedType(item, text, last);
+        // A box that an export leases holds the type that the lease names.
+        const leased = self.arena.print("Claimed((lease, {s}))", .{last}) catch return null;
+        if (kind == null and std.mem.find(u8, text, leased) != null) {
+            const mark = "try_box_lease<";
+            const at = (std.mem.find(u8, text, mark) orelse return null) + mark.len;
+            kind = pathOf(self.arena.print("box: {s}", .{text[at..]}) catch return null);
         }
         const local = kind == null;
         while (words.next()) |word| {
@@ -888,7 +917,7 @@ fn copy(
             if (index % shard[1] != shard[0]) continue;
             const file = fileOf(table, row);
             if (!isOurs(file)) continue;
-            if (form == .labs and !std.mem.eql(u8, file, table.file)) continue;
+            if (form == .labs and !sameModule(file, table.file)) continue;
             if (isBlood(file)) try copier.plant(number, row, file) else try script(&copier, io, dir, number, row);
             planted += 1;
         }
