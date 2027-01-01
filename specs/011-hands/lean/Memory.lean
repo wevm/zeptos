@@ -7,7 +7,7 @@ proof of the bounds: H2, H3 and H5 on the hand's side.
 `World` adds the calls that run and what a brain may still ask about. `runs_once` shows that a
 resumable request runs at most once until its ack, although the hand forgets replies, ids and exact
 ranges. `resume_is_honest` shows that the hand never reports a call that ran as not received.
-`tests/labs/memory_model_lab.zig` compares the model with the Zig code.
+`tests/labs/hands/memory.blood` compares the model with the Blood code.
 -/
 
 structure Key where
@@ -984,7 +984,7 @@ theorem runs_once {b : Bounds} (room : 0 < b.kept) (positive : 0 < b.dropped) (k
 /-! ## The executable model
 
 `lean --run Memory.lean CASES` reads one case per line: the three bounds, then the events. It
-prints each answer and the memory after each event, and `tests/labs/memory_model_lab.zig` compares
+prints each answer and the memory after each event, and `tests/labs/hands/memory.blood` compares
 them with the hand's. -/
 
 def last {α : Type} [Repr α] (x : α) : String := (reprStr x).splitOn "." |>.getLast!

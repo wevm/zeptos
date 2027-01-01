@@ -1,0 +1,171 @@
+// The brain's ledger of hand requests against specs/011-hands/tla/Hands.tla. The lab walks `core.hands` along every
+// edge of TLC's state graph and along seeded random walks. Each action of the brain is an `act` or a `step` whose plan
+// must be the one that the action takes. The hand, the connection and the log are the model's, read from the states on
+// either side of the edge.
+//
+// The lab also builds the frame of each request, resume and ack, and compares its bytes. So a frame that held more than
+// its id, its operation and its flags would show (H1).
+namespace hands_lab
+
+/// The most calls of a config (`S \in 1..2` and `C \in 1..3` in the model).
+const MAX_CALLS: u32 = 6
+
+pub fn walk(g: graph.Graph, _args: [str]) -> Result<str, str> {
+    assert g.initials.len() == 1
+    let (sessions, width) = shape_of(g.text(g.initials[0], b"step"))
+    assert sessions * width <= MAX_CALLS
+    g.conform(1000) { path => replay(g, path, sessions, width) }
+}
+
+/// The sessions and the calls of each, from the keys of `step`.
+fn shape_of(steps: [u8]) -> (u32, u32) {
+    let (sessions, width): (u32, u32) = (0, 0)
+    let at: u64 = 0
+    while at < steps.len() {
+        if steps[at..].starts_with(b"<<") {
+            let (session, call) = call_of(steps[at..])
+            sessions = std.num.max(sessions, session)
+            width = std.num.max(width, call)
+        }
+        at += 1
+    }
+    assert sessions > 0
+    assert width > 0
+    (sessions, width)
+}
+
+/// The call at the front of a text, as in `<<1, 2>>)`.
+fn call_of(text: [u8]) -> (u32, u32) {
+    let end = std.bytes.find(text, 0, text.len(), b">>") + 2
+    let pair = text[..end]
+    (graph.number_of(graph.element(pair, 0)), graph.number_of(graph.element(pair, 1)))
+}
+
+fn replay(g: graph.Graph, path: [u32], sessions: u32, width: u32) -> Option<graph.Mismatch> {
+    let count = (sessions * width).to_u64()
+    let s = core.hands.State { calls: Vec.filled(count, core.hands.Call {}) }
+    if differs(s, g, g.start_of(path), width) is .Some(field) {
+        return .Some(graph.Mismatch { at: 0, field, core: shown(s) })
+    }
+    for i in 0..path.len() {
+        let edge = g.edges[path[i].to_u64()]
+        let agrees = applies(mut s, g, g.label(path[i]), edge, width)
+        let wrong: Option<str> = if agrees { differs(s, g, edge.to, width) } else { .Some("plan") }
+        if wrong is .Some(field) { return .Some(graph.Mismatch { at: i + 1, field, core: shown(s) }) }
+    }
+    .None
+}
+
+/// Applies an action of the model. Returns false when a plan or a frame contradicts the action.
+fn applies(mut s: core.hands.State, g: graph.Graph, label: [u8], edge: graph.Edge, width: u32) -> bool {
+    let (name, args) = core.text.cut(label, '(')
+    if name == b"Idle" || name == b"Finish" || name.starts_with(b"Hand") { return true }
+    if name == b"Connect" { return core.hands.step(mut s, .Connected(g.number(edge.to, b"hrt").to_u64())) == .None }
+    if name == b"Drop" || name == b"Restart" { return core.hands.step(mut s, .Dropped) == .None }
+    let at = call_of(args ?? b"")
+    let x = (at.0 - 1) * width + at.1 - 1
+    if name == b"Admit" { return core.hands.step(mut s, .Admit(x)) == .None }
+    if name == b"Record" {
+        let row: core.hands.Plan = .Record { call: x, runtime: g.number(edge.from, b"hrt").to_u64() }
+        return core.hands.act(mut s, x) == row && core.hands.step(mut s, .Recorded(x)) == .None
+    }
+    if name == b"Send" { return core.hands.act(mut s, x) == .Send(x) && frames_request(x) }
+    if name == b"Recover" {
+        let plan = core.hands.act(mut s, x)
+        if value_at(g.text(edge.to, b"bpc"), at) == b"sent" { return plan == .Resume(x) && frames_resume(x) }
+        return plan == .None
+    }
+    if name == b"Receive" {
+        let reply = reply_of(value_at(g.text(edge.to, b"got"), at))
+        return core.hands.step(mut s, .Reply { id: core.hands.request_id(x), reply }) == .Store { call: x, reply }
+    }
+    if name == b"Store" { return core.hands.step(mut s, .Stored(x)) == .None }
+    if name == b"Ack" { return core.hands.act(mut s, x) == .Ack(x) && frames_ack(x) }
+    if name == b"Commit" {
+        let outcome = outcome_of(value_at(g.text(edge.to, b"outcome"), at))
+        return core.hands.act(mut s, x) == .Commit { call: x, outcome }
+    }
+    assert name == b"Deadline"
+    core.hands.step(mut s, .Deadline(x)) == .None
+}
+
+fn frames_request(x: u32) -> bool {
+    let out: Vec<u8> = []
+    core.hands.push_request(mut out, core.hands.request_id(x), b"{}", core.hands.Flags { resumable: true })
+    std.text.from_utf8_lossy(out) == "{\"type\":\"request\",\"id\":${x + 1},\"operation\":{},\"resumable\":true}"
+}
+
+fn frames_resume(x: u32) -> bool {
+    let out: Vec<u8> = []
+    core.hands.push_resume(mut out, [core.hands.request_id(x)])
+    std.text.from_utf8_lossy(out) == "{\"type\":\"resume\",\"pending\":[${x + 1}]}"
+}
+
+fn frames_ack(x: u32) -> bool {
+    let out: Vec<u8> = []
+    core.hands.push_ack(mut out, [core.hands.request_id(x)])
+    std.text.from_utf8_lossy(out) == "{\"type\":\"ack\",\"ids\":[${x + 1}]}"
+}
+
+/// A function's value at a call, from TLC's `(<<1, 1>> :> v @@ <<1, 2>> :> w)`, and a string without its quotes.
+fn value_at(function: [u8], call: (u32, u32)) -> [u8] from { function } {
+    let key = "<<${call.0}, ${call.1}>> :> "
+    let start = std.bytes.find(function, 0, function.len(), key) + key.len()
+    assert start < function.len()
+    let end = std.bytes.find(function, start, function.len(), b" @@")
+    // The last value ends at the bracket that closes the function.
+    if end == function.len() { end -= 1 }
+    while end > start && function[end - 1] == ' ' { end -= 1 }
+    let value = function[start..end]
+    if value.starts_with(b"\\\"") && value.ends_with(b"\\\"") { value[2..value.len() - 2] } else { value }
+}
+
+/// The model's `NR` is the record whose `rt` is 98.
+fn reply_of(value: [u8]) -> core.hands.Reply {
+    if std.bytes.find(value, 0, value.len(), b"rt |-> 98") < value.len() { .NotReceived } else { .Value }
+}
+
+fn outcome_of(name: [u8]) -> core.hands.Outcome {
+    if name == b"value" { return .Value }
+    if name == b"not_dispatched" { .NotDispatched } else { .Unknown }
+}
+
+/// The first variable of the model that the ledger does not have: the phase of each call, and for a request in flight
+/// whether its connection is the live one and which runtime its row names.
+fn differs(s: core.hands.State, g: graph.Graph, n: u32, width: u32) -> Option<str> {
+    if s.up != g.flag(n, b"up") { return .Some("up") }
+    if s.up && s.runtime != g.number(n, b"hrt").to_u64() { return .Some("hrt") }
+    for x in 0..s.calls.len().to_u32() {
+        let at = (x / width + 1, x % width + 1)
+        let c = s.calls[x.to_u64()]
+        if value_at(g.text(n, b"bpc"), at) != phase_name(c.phase) { return .Some("bpc") }
+        if c.phase != .Recorded && c.phase != .Sent { continue }
+        // Which connection a request belongs to matters only while one is up.
+        let live = graph.number_of(value_at(g.text(n, b"recConn"), at)) == g.number(n, b"conn")
+        if s.up && (c.conn == s.conn) != live { return .Some("recConn") }
+        if c.runtime != graph.number_of(value_at(g.text(n, b"rowRt"), at)).to_u64() { return .Some("rowRt") }
+    }
+    .None
+}
+
+fn shown(s: core.hands.State) -> str {
+    let out = "up=${s.up} conn=${s.conn} runtime=${s.runtime}"
+    for c in s.calls { out.push("\n  call: $c") }
+    out
+}
+
+/// The name that both models have for a phase.
+fn phase_name(phase: core.hands.Phase) -> [u8] {
+    match phase {
+        .New => b"new",
+        .Admitted => b"admitted",
+        .Recording => b"recording",
+        .Recorded => b"recorded",
+        .Sent => b"sent",
+        .Replied => b"replied",
+        .Stored => b"stored",
+        .Acked => b"acked",
+        .Unknown => b"unknown",
+        .Done => b"done",
+    }
+}

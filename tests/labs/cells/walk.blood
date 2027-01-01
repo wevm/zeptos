@@ -1,0 +1,249 @@
+// The cells core against specs/007-cells/tla/Cells.tla. The lab walks `core.cells.step` along every edge of TLC's
+// state graph and along seeded random walks, and compares the core's state with the model's after each step. At every
+// state it also sends a `wait` for a cell that never lived to a copy, which must find nothing and change nothing.
+namespace cells_lab
+
+/// The most cells and calls of a config. `cells-deep.cfg` has K = 3 and M = 6.
+const MAX_K: u64 = 3
+const MAX_M: u64 = 6
+
+/// What became of a call.
+@derive(Copy, Eq)
+enum Status { None, Open, Queued, Done, Cut }
+
+/// What the lab keeps beside the core: the world of the model, rebuilt from the events and the plans alone, since the
+/// engine acts on plans and nothing else. Index 0 is cell or call 1.
+struct World {
+    s: core.cells.State
+    /// The cell operations in flight, as the engine counts the ones it sent.
+    busy: [u32; 3] = [0; 3]
+    issued: [u32; 3] = [0; 3]
+    takes: [u32; 3] = [0; 3]
+    call: [Status; 6] = [.None; 6]
+    bad_yield: bool = false
+    /// An exec was refused while a slot was free or an observed cell ran (C11).
+    bad_refuse: bool = false
+    /// The latest call that started a cell.
+    last_start: u16 = 0
+    /// The waiting exec calls, oldest first, as the engine keeps them.
+    waiting: Vec<u16> = []
+    next_call: u16 = 1
+    turn_on: bool = true
+}
+
+/// The argument is the config's `Cap`.
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 1 { return .Err("usage: labs cells GRAPH CAP") }
+    let cap = graph.number_of(args[0]).to_u8()
+    assert g.initials.len() == 1
+    assert graph.tuple_len(g.text(g.initials[0], b"phase")) <= MAX_K
+    assert graph.tuple_len(g.text(g.initials[0], b"call")) <= MAX_M
+    g.conform(1000) { path => replay(g, path, cap) }
+}
+
+fn replay(g: graph.Graph, path: [u32], cap: u8) -> Option<graph.Mismatch> {
+    let w = World { s: core.cells.State { limit: cap } }
+    if differs(w, g, g.start_of(path)) is .Some(field) { return .Some(graph.Mismatch { at: 0, field, core: "${w.s}" }) }
+    for i in 0..path.len() {
+        let to = g.edges[path[i].to_u64()].to
+        if wrong_after(mut w, g, g.label(path[i]), to) is .Some(field) {
+            return .Some(graph.Mismatch { at: i + 1, field, core: "${w.s}" })
+        }
+    }
+    .None
+}
+
+fn wrong_after(mut w: World, g: graph.Graph, label: [u8], to: u32) -> Option<str> {
+    if !applies(mut w, g, label, to) { return .Some("plan") }
+    if differs(w, g, to) is .Some(field) { return .Some(field) }
+    for id in [0u32, w.s.next_id] {
+        let copy = w.s
+        let plan = core.cells.step(mut copy, .Wait { call: 9, id, terminate: false })
+        if plan.answer != .NotFound || plan.call != .Some(9) { return .Some("wait") }
+        if copy != w.s { return .Some("wait changed state") }
+    }
+    .None
+}
+
+/// Applies an action of the model that leads to state `to`. Returns false when a plan contradicts it.
+fn applies(mut w: World, g: graph.Graph, label: [u8], to: u32) -> bool {
+    let (name, rest) = core.text.cut(label, '(')
+    if name == b"Idle" { return true }
+    if name == b"Exec" { return exec(mut w) }
+    if name == b"Pump" { return pump(mut w) }
+    if name == b"Thaw" {
+        // The engine thaws the cell under the id that its snapshot names, the next one here.
+        let id = w.s.next_id
+        let plan = core.cells.step(mut w.s, .Thaw(id))
+        w.busy[id.to_u64() - 1] = 1
+        return plan.start && plan.timer == .None && plan.call == .None
+    }
+    if name == b"EndTurn" {
+        let _ = core.cells.step(mut w.s, .End)
+        for k in 0..w.call.len() { if w.call[k] == .Open || w.call[k] == .Queued { w.call[k] = .Cut } }
+        w.waiting.clear()
+        w.busy = [0; 3]
+        w.turn_on = false
+        return true
+    }
+    let inside = rest ?? b")"
+    let args = inside[..inside.len() - 1]
+    let c = graph.number_of(argument(args, 0))
+    if name == b"Wait" { return wait(mut w, c, graph.flag_of(argument(args, 1))) }
+    let .Some(at) = slot_of(w.s, c) else { return false }
+    let before = w.s.slots[at]
+    let slot = at.to_u8()
+    if name == b"Report" {
+        let ended = graph.flag_of(argument(args, 1))
+        let calls = graph.number_of(argument(args, 2)).to_u16()
+        let output = graph.flag_of(argument(args, 3))
+        w.busy[c.to_u64() - 1] -= 1
+        if !ended { w.issued[c.to_u64() - 1] += calls.to_u32() }
+        let plan = core.cells.step(mut w.s, .Report { slot, ended, calls, output })
+        return carried_out(mut w, plan, slot, before)
+    }
+    if name == b"Settle" {
+        let plan = core.cells.step(mut w.s, .Settled(slot))
+        return carried_out(mut w, plan, slot, before)
+    }
+    assert name == b"Fire"
+    // The model picks the hold or the yield, and the next state says which.
+    let quiet = flag_at(g, to, b"holding", c.to_u64() - 1)
+    let plan = core.cells.step(mut w.s, .Fired { slot, quiet })
+    carried_out(mut w, plan, slot, before)
+}
+
+fn exec(mut w: World) -> bool {
+    let k = next_call(mut w)
+    let watched = w.s.slots.any(|slot| slot.id != 0 && slot.observer.is_some())
+    let plan = core.cells.step(mut w.s, .Exec(k))
+    if plan.start { return started(mut w, k, plan) }
+    if plan.call != .Some(k) { return false }
+    if plan.answer == .Queued {
+        w.waiting.push(k)
+        w.call[k.to_u64() - 1] = .Queued
+        return true
+    }
+    w.call[k.to_u64() - 1] = .Done
+    w.bad_refuse = w.bad_refuse || watched
+    plan.answer == .Full
+}
+
+fn pump(mut w: World) -> bool {
+    if w.waiting.is_empty() { return false }
+    let k = w.waiting[0]
+    let plan = core.cells.step(mut w.s, .Next(k))
+    if !plan.start && plan.answer != .Full { return false }
+    w.waiting.drop_front(1)
+    if plan.start { return started(mut w, k, plan) }
+    w.call[k.to_u64() - 1] = .Done
+    plan.call == .Some(k)
+}
+
+fn wait(mut w: World, c: u32, terminate: bool) -> bool {
+    let k = next_call(mut w)
+    let before = slot_of(w.s, c)
+    let runs = if before is .Some(at) { !w.s.slots[at].ended } else { false }
+    let plan = core.cells.step(mut w.s, .Wait { call: k, id: c, terminate })
+    if plan.answer == .None {
+        w.call[k.to_u64() - 1] = .Open
+        return plan.timer == .Yield
+    }
+    if plan.call != .Some(k) { return false }
+    w.call[k.to_u64() - 1] = .Done
+    if plan.answer == .Ended || plan.answer == .Terminated || plan.answer == .Yielded { w.takes[c.to_u64() - 1] += 1 }
+    if plan.answer == .Yielded { w.bad_yield = w.bad_yield || !runs }
+    if plan.stop { w.busy[c.to_u64() - 1] = 0 }
+    true
+}
+
+fn next_call(mut w: World) -> u16 {
+    w.next_call += 1
+    w.next_call - 1
+}
+
+/// Call `k` started the cell that `plan` names, observed, with its first operation and timer.
+fn started(mut w: World, k: u16, plan: core.cells.Plan) -> bool {
+    let slot = w.s.slots[plan.slot.to_u64()]
+    if plan.timer != .Yield || slot.observer != .Some(k) { return false }
+    w.call[k.to_u64() - 1] = .Open
+    w.busy[slot.id.to_u64() - 1] = 1
+    w.last_start = k
+    true
+}
+
+/// Carries out the plan of an event that named `slot`, which held `before`.
+fn carried_out(mut w: World, plan: core.cells.Plan, slot: u8, before: core.cells.Slot) -> bool {
+    if plan.slot != slot { return false }
+    let c = before.id.to_u64() - 1
+    if plan.resolve { w.busy[c] += 1 }
+    if plan.answer == .None { return true }
+    if plan.answer != .Yielded && plan.answer != .Ended { return false }
+    let .Some(k) = plan.call else { return false }
+    if w.call[k.to_u64() - 1] != .Open { return false }
+    w.call[k.to_u64() - 1] = .Done
+    if plan.answer == .Ended { w.takes[c] += 1 } else { w.bad_yield = w.bad_yield || before.ended }
+    true
+}
+
+fn slot_of(s: core.cells.State, id: u32) -> Option<u64> {
+    for i in 0..s.slots.len() { if s.slots[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Argument `k` of a label such as `Report(1,TRUE,0,FALSE)`.
+fn argument(args: [u8], k: u64) -> [u8] from { args } {
+    let start: u64 = 0
+    for _ in 0..k { start = std.bytes.find_byte(args, start, args.len(), ',') + 1 }
+    assert start < args.len()
+    args[start..std.bytes.find_byte(args, start, args.len(), ',')]
+}
+
+fn number_at(g: graph.Graph, n: u32, name: [u8], i: u64) -> u32 { graph.number_of(graph.element(g.text(n, name), i)) }
+
+fn flag_at(g: graph.Graph, n: u32, name: [u8], i: u64) -> bool { graph.flag_of(graph.element(g.text(n, name), i)) }
+
+/// The first variable of the model that the core and the world do not have. `obs`, `timer`, `holding`, `nested`,
+/// `settled` and `nextCell` are the core's own fields, and `phase` follows from its slots. The events and the plans
+/// rebuild the others.
+fn differs(w: World, g: graph.Graph, n: u32) -> Option<str> {
+    for i in 0..graph.tuple_len(g.text(n, b"phase")) {
+        let id = i.to_u32() + 1
+        let found = slot_of(w.s, id)
+        let slot = if found is .Some(at) { w.s.slots[at] } else { core.cells.Slot {} }
+        let gone: [u8] = if id < w.s.next_id { b"closed" } else { b"none" }
+        let live: [u8] = if slot.ended { b"ended" } else { b"running" }
+        let phase = if found.is_some() { live } else { gone }
+        if graph.element(g.text(n, b"phase"), i) != phase { return .Some("phase") }
+        if number_at(g, n, b"obs", i) != (slot.observer ?? 0).to_u32() { return .Some("obs") }
+        if number_at(g, n, b"busy", i) != w.busy[i] { return .Some("busy") }
+        if flag_at(g, n, b"timer", i) != slot.timer { return .Some("timer") }
+        if flag_at(g, n, b"holding", i) != slot.holding { return .Some("holding") }
+        if number_at(g, n, b"nested", i) != slot.nested.to_u32() { return .Some("nested") }
+        if number_at(g, n, b"settled", i) != slot.settled.to_u32() { return .Some("settled") }
+        if number_at(g, n, b"issued", i) != w.issued[i] { return .Some("issued") }
+        if number_at(g, n, b"takes", i) != w.takes[i] { return .Some("takes") }
+        // The core's busy flag is the engine's count of operations in flight.
+        if slot.busy != (w.busy[i] > 0) { return .Some("busy flag") }
+    }
+    for k in 0..graph.tuple_len(g.text(n, b"call")) {
+        if graph.element(g.text(n, b"call"), k) != status_name(w.call[k]) { return .Some("call") }
+    }
+    if g.flag(n, b"badYield") != w.bad_yield { return .Some("badYield") }
+    if g.flag(n, b"badRefuse") != w.bad_refuse { return .Some("badRefuse") }
+    if g.number(n, b"lastStart") != w.last_start.to_u32() { return .Some("lastStart") }
+    if g.number(n, b"nextCell") != w.s.next_id { return .Some("nextCell") }
+    if g.number(n, b"nextCall") != w.next_call.to_u32() { return .Some("nextCall") }
+    if (g.text(n, b"turn") == b"on") != w.turn_on { return .Some("turn") }
+    .None
+}
+
+fn status_name(status: Status) -> [u8] {
+    match status {
+        .None => b"none",
+        .Open => b"open",
+        .Queued => b"queued",
+        .Done => b"done",
+        .Cut => b"cut",
+    }
+}

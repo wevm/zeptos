@@ -7,7 +7,7 @@ hand and the frames between them. A drop loses every frame in flight, and a rest
 hand held. The hand here answers a call it ran with something other than `NOT_RECEIVED` until the
 ack, which `Memory.lean` proves of the real one for any bounds. `hands_are_honest` joins the laws:
 a call runs at most once, and what the brain commits is what happened.
-`tests/labs/hands_model_lab.zig` compares `step` and `act` with the Zig core.
+`tests/labs/hands/model.blood` compares `step` and `act` with the Blood core.
 -/
 
 inductive Phase where
@@ -587,8 +587,8 @@ theorem calls_never_stick (count : Nat) (ms : List Move) {x : Nat} (inside : x <
 /-! ## The executable model
 
 `lean --run Hands.lean CASES` reads one case per line: the number of calls, then the events and
-the moves. It prints each plan and the call it concerns, and `tests/labs/hands_model_lab.zig`
-compares them with the Zig core's. -/
+the moves. It prints each plan and the call it concerns, and `tests/labs/hands/model.blood`
+compares them with the Blood core's. -/
 
 def last {α : Type} [Repr α] (x : α) : String := (reprStr x).splitOn "." |>.getLast!
 

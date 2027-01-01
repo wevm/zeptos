@@ -1,0 +1,146 @@
+// The hand's memory of its requests against the executable model in specs/011-hands/lean/Memory.lean, whose laws hold
+// for every bound.
+//
+// The cases are 1,500 seeded runs of 120 events. A run draws its bounds from 1 to 5, so replies, ids and exact ranges
+// all overflow many times. Its ids come from a few short windows, one of them at the top of the 64-bit range, in three
+// sessions, so ranges touch, join and leave gaps.
+namespace hands_lab
+
+const EVENTS: u64 = 120
+
+/// A request that the hand still runs.
+@derive(Copy)
+struct Running {
+    key: hand.Key
+    resumable: bool
+}
+
+pub fn memory_cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    let rng = std.rand.seeded(20261225)
+    let seen: Vec<[u8]> = []
+    for _ in 0..1500 {
+        let bounds = hand.Bounds { kept: rng.below(5) + 1, dropped: rng.below(5) + 1, kept_bytes: rng.below(31) }
+        let m = hand.Memory.new(bounds)
+        let running: Vec<Running> = []
+        lines.cases.push_bytes("${bounds.kept} ${bounds.dropped} ${bounds.kept_bytes}")
+        for _ in 0..EVENTS {
+            let answer = play_memory(mut rng, mut lines.cases, mut m, mut running)
+            lines.answers.push_bytes(answer)
+            push_memory(mut lines.answers, m)
+            if !seen.any(|a| a == answer) { seen.push(answer) }
+        }
+        lines.end_case()
+    }
+    // The five answers of a recall, and `done`, `lost` and `ack`. A lab that never draws one would miss a bug in it.
+    assert seen.len() == 8
+    lines
+}
+
+fn any_id(mut rng: std.rand.Rng) -> u64 {
+    let windows = [1u64, 4, 30, std.u64.MAX - 12]
+    windows[rng.below(4)] + rng.below(12)
+}
+
+fn any_key(mut rng: std.rand.Rng) -> hand.Key {
+    let sessions = [0u64, 1, std.u64.MAX]
+    let session = sessions[rng.below(3)]
+    hand.Key { session, id: any_id(mut rng) }
+}
+
+/// Plays one event, writes it, and returns the name of its answer.
+fn play_memory(mut rng: std.rand.Rng, mut out: Vec<u8>, mut m: hand.Memory, mut running: Vec<Running>) -> [u8] {
+    let kind = rng.below(16)
+    if kind < 7 {
+        let key = any_key(mut rng)
+        let resumable = rng.below(6) != 0
+        let runs = running.any(|c| c.key == key)
+        let found = m.repeated(key, runs)
+        out.push_bytes(" request,${key.session},${key.id},${bit(resumable)}")
+        if found == .Fresh { running.push(Running { key, resumable }) }
+        return recall_name(found)
+    }
+    if kind < 13 { return end_call(mut rng, mut out, mut m, mut running) }
+    if kind == 13 {
+        let ids: Vec<u64> = []
+        for _ in 0..rng.below(3) { ids.push(any_id(mut rng)) }
+        out.push_bytes(" ack")
+        for id in ids { out.push_bytes(",$id") }
+        m.acked(ids)
+        return b"ack"
+    }
+    let id = any_id(mut rng)
+    out.push_bytes(" resume,$id")
+    recall_name(m.resumed(id, running.any(|c| c.key.id == id)))
+}
+
+/// One of the calls that run ends, or a call that never ran, which changes nothing. One in eight ends without a reply,
+/// as when its connection ends before the hand has written it.
+fn end_call(mut rng: std.rand.Rng, mut out: Vec<u8>, mut m: hand.Memory, mut running: Vec<Running>) -> [u8] {
+    let size = rng.below(10)
+    let lost = rng.below(8) == 0
+    let call: Option<Running> = .None
+    if !running.is_empty() {
+        let at = rng.below(running.len())
+        call = .Some(running[at])
+        let _ = running.try_remove(at)
+    }
+    let key = if call is .Some(c) { c.key } else { any_key(mut rng) }
+    if lost {
+        out.push_bytes(" lost,${key.session},${key.id}")
+        if call is .Some(c) { m.drop(key, c.resumable) }
+        return b"lost"
+    }
+    out.push_bytes(" done,${key.session},${key.id},$size")
+    if call is .Some(c) { m.keep(key, b"123456789"[..size], c.resumable) }
+    b"done"
+}
+
+/// Writes the whole memory in the model's form, whose ranges name a key as one number of 128 bits.
+fn push_memory(mut out: Vec<u8>, m: hand.Memory) {
+    let bytes: u64 = 0
+    out.push('[')
+    for kept in m.kept {
+        bytes += kept.text.len()
+        out.push_bytes(" ${kept.key.session}/${kept.key.id}=${kept.text.len()}")
+    }
+    assert bytes == m.kept_bytes
+    out.push('|')
+    for d in m.dropped { out.push_bytes(" ${d.key.session}/${d.key.id}${if d.resumable { "+" } else { "-" }}") }
+    out.push_bytes("| ${m.forgotten}|")
+    for range in m.expired {
+        out.push(' ')
+        push_wide(mut out, range.first)
+        out.push_bytes("..")
+        push_wide(mut out, range.last)
+    }
+    out.push_bytes("];")
+}
+
+/// Writes `session * 2^64 + id` in decimal, by long division of its four parts of 32 bits.
+fn push_wide(mut out: Vec<u8>, key: hand.Key) {
+    let parts = [key.session >> 32, key.session & 0xFFFF_FFFF, key.id >> 32, key.id & 0xFFFF_FFFF]
+    let digits: Vec<u8> = []
+    while digits.is_empty() || parts.any(|p| p != 0) {
+        let left: u64 = 0
+        for i in 0..4 {
+            let part = (left << 32) + parts[i]
+            parts[i] = part / 10
+            left = part % 10
+        }
+        digits.push('0' + left.to_u8())
+        assert digits.len() <= 39
+    }
+    digits.reverse()
+    out.push_bytes(digits)
+}
+
+fn recall_name(answer: hand.Recall) -> [u8] {
+    match answer {
+        .Reply(_) => b"reply",
+        .Runs => b"runs",
+        .NotKept => b"not_kept",
+        .NotResumable => b"not_resumable",
+        .Fresh => b"fresh",
+    }
+}

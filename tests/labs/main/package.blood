@@ -4,7 +4,9 @@ Package {
     entry: "labs.main"
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
+        Dep { name: "cells_lab" },
         Dep { name: "graph" },
+        Dep { name: "hands_lab" },
         Dep { name: "lean" },
         Dep { name: "turn_lab" },
     ]

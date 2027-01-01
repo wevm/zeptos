@@ -23,7 +23,7 @@ that nobody watches. Live scripts hold memory, so their number needs a limit tha
 An `exec` call starts a cell and becomes its **observer**, the one call that receives what the cell
 reports next. A `wait` call names a cell by its id and becomes the observer of a cell without one.
 
-The [core](../../src/core/cells.zig) keeps one slot per **live** cell. A cell is live from its start until a
+The [core](../../src/core/cells/cells.blood) keeps one slot per **live** cell. A cell is live from its start until a
 call takes its end or the turn ends. It runs, or it has ended and its result waits.
 
 ```mermaid
@@ -233,7 +233,7 @@ from a steer or `yield_control()` is therefore one of the modeled timers.
 No config violates a law. The verdict table has 19 rows: these 3, 13 planted faults and 3 witnesses. The
 witnesses show that an ended cell waits, a `wait` holds and an `exec` stands in the line.
 
-The [lab](../../tests/labs/cells_lab.zig) drives the core along every edge of the `cells` and `cells-wide`
+The [lab](../../tests/labs/cells/walk.blood) drives the core along every edge of the `cells` and `cells-wide`
 graphs, plus 1,000 random walks each. At each state it also sends a `wait` for a cell that never lived and
 requires a refusal without a change.
 
@@ -249,7 +249,7 @@ the line, and the calls that leave it are the oldest (`no_overtaking`, `line_in_
 calls are out, each one gets its result (`every_call_answered`). The proof asks one thing of the host: a
 timer that runs fires, unless it stops first. It holds for any number of cells, calls and slots.
 
-The [differential lab](../../tests/labs/cells_model_lab.zig) gives 60,122 cases to the Lean copy of `step`
+The [differential lab](../../tests/labs/cells/model.blood) gives 60,122 cases to the Lean copy of `step`
 and to the core, and requires equal plans and states. All 11 bugs of the core fail it, and 19 planted
 faults in the proof each break it. The lab does not compare the line, which the cell loop keeps in
 `pump`. `claude-cells-queue` checks that.
@@ -277,10 +277,10 @@ zig build scenarios -Dscenario=claude-cells-queue
 
 ## References
 
-- [Core](../../src/core/cells.zig): `Slot`, `State`, `Event`, `Plan`, `step`, `max_cells`
-- [Cell loop](../../src/cells/cells.zig): `Loop`, which the engine and a [hand](../011-hands/README.md) share
-- [Result texts](../../src/core/codemode.zig): `Observation`, `parseSource`, `parseWait`, `max_output_bytes`
-- [Sandbox host](../../src/host/cell.zig): `Cells.Limits`, `Runtime`
+- [Core](../../src/core/cells/cells.blood): `Slot`, `State`, `Event`, `Plan`, `step`, `MAX_CELLS`
+- [Cell loop](../../src/cells/cells.blood): `Cells`, which the engine and a [hand](../011-hands/README.md) share
+- [Result texts](../../src/cells/observation.blood) and [arguments](../../src/cells/arguments.blood): `Observation`, `parse_source`, `parse_wait`, `MAX_OUTPUT_BYTES`
+- [Sandbox host](../../bindings/zig/host/cell.zig): `Cells.Limits`, `Runtime`
 - [Journal](../006-journal/README.md), [turns](../001-turn/README.md) and [tool calls](../002-tools/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 

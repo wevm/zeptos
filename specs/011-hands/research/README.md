@@ -119,7 +119,7 @@ theorem `resume_is_honest` is Proposition 1, for any limits above zero and any o
 results, acks and broken connections.
 
 The theorem `runs_once` adds that a request sent twice runs at most once until its ack. A
-[lab](../../../tests/labs/memory_model_lab.zig) compares the model with the code on random runs.
+[lab](../../../tests/labs/hands/memory.blood) compares the model with the code on random runs.
 
 ### Colliding IDs
 
@@ -137,7 +137,7 @@ IDs. As a control, a lower ID that the hand never received still runs.
 
 ### Cut connections
 
-The [simulation](../../../src/sim/hands.zig) cuts the connection between a real brain and a real
+The [simulation](../../../bindings/zig/sim/hands.zig) cuts the connection between a real brain and a real
 hand at random bytes. It fails if a command ran twice, or if a command ran although the brain read
 "not received". On 2026-12-23, all 2,000 seeds passed, with up to four callers on one connection.
 
