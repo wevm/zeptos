@@ -1,60 +1,60 @@
 {
-  "about": "Planted bugs in src/workspace. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
-  "file": "src/workspace",
+  "about": "Planted bugs in src/workspace/delegate/record.blood. Each must fail the comparison with the Lean model. One build holds them all (tools/plant.zig).",
+  "file": "src/workspace/delegate/record.blood",
   "code": [
     {
       "id": "forget_deletions",
       "breaks": "G6",
-      "find": "    try deleted.appendSlice(arena, base.deleted);\n",
-      "replace": ""
+      "find": "Changes { deleted: base.deleted.clone(), version",
+      "replace": "Changes { version"
     },
     {
       "id": "show_mount_again",
       "breaks": "G6",
-      "find": "return kind != .directory;",
-      "replace": "return false;"
+      "find": ".None => kind != .Folder }",
+      "replace": ".None => false }"
     },
     {
       "id": "delete_directory",
       "breaks": "G6",
-      "find": "return kind != .directory;",
-      "replace": "return true;"
+      "find": ".None => kind != .Folder }",
+      "replace": ".None => true }"
     },
     {
       "id": "skip_mounted",
       "breaks": "G6",
-      "find": "    for (mounted.keys()) |path| if (!made.contains(path) and dropped(.directory, now.get(path)))\n        try deleted.append(arena, path);\n",
+      "find": "    mounted.for_each { path, _ =>\n        if kind_at(made, path) is .None && is_dropped(.Folder, kind_at(now, path)) { out.deleted.push(path.clone()) }\n    }\n",
       "replace": ""
     },
     {
       "id": "mount_as_made",
       "breaks": "G6",
-      "find": "        if (!mounted.contains(path) or made.contains(path)) try directories.append(arena, path);",
-      "replace": "        try directories.append(arena, path);"
+      "find": "        if kind_at(mounted, path) is .None || kind_at(made, path) is .Some(_) { out.directories.push(path.clone()) }\n",
+      "replace": "        out.directories.push(path.clone())\n"
     },
     {
       "id": "keep_dead_move",
       "breaks": "G6",
-      "find": "if (now.get(move.to) == .directory) try moved.append(arena, move);",
-      "replace": "try moved.append(arena, move);"
+      "find": "for m in base.moved { if kind_at(now, m.to) == .Some(Kind.Folder) { out.moved.push(m.clone()) } }",
+      "replace": "for m in base.moved { out.moved.push(m.clone()) }"
     },
     {
       "id": "keep_dead_mode",
       "breaks": "G6",
-      "find": "        if (!removed) try modes.append(arena, mode);",
-      "replace": "        _ = removed;\n        try modes.append(arena, mode);"
+      "find": "        if kind_at(made, m.path) is .None || kind_at(now, m.path) == .Some(Kind.Folder) { out.modes.push(m.clone()) }\n",
+      "replace": "        out.modes.push(m.clone())\n"
     },
     {
       "id": "forget_file_modes",
       "breaks": "G6",
-      "find": "            file.mode = was.mode;\n",
-      "replace": ""
+      "find": "f.mode = modes.get_cloned(f.path) ?? NEW_FILE",
+      "replace": "f.mode = NEW_FILE"
     },
     {
       "id": "nearest_only",
       "breaks": "G6",
-      "find": "        if (at == 0) return;\n        try kinds.put(arena, path[0..at], .directory);\n",
-      "replace": "        if (at == 0) return;\n        if (end == path.len) try kinds.put(arena, path[0..at], .directory);\n"
+      "find": "    while end > 0 {\n        kinds.insert(path[..end].to_vec(), .Folder)\n        end = std.bytes.rfind_byte(path[..end], '/') ?? 0\n    }\n",
+      "replace": "    if end > 0 { kinds.insert(path[..end].to_vec(), .Folder) }\n"
     }
   ]
 }

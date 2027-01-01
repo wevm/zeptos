@@ -1,0 +1,263 @@
+// The tree core against the executable model in specs/010-tree/lean/Tree.lean, whose laws hold for every shape,
+// policy and limit.
+//
+// The cases are 2,000 seeded runs of 80 events. A run draws its limits, its policy and its budget, and one in eight
+// budgets is the largest u64. The runs reach depth 6, tables of 12 nodes, and every plan and refusal. Half of the
+// callers are agents, and the ids reach past the table.
+namespace tree_lab
+
+const MAX_NODES: u64 = 12
+const PLANS: [str; 12] = ["none", "refused", "created", "admit", "existing", "take", "route", "interrupt", "close", "stop", "dropped", "parked"]
+
+/// What an event is drawn from: the table as it stands before the event.
+struct Run { rng: std.rand.Rng, tree: core.tree.State }
+
+/// What the core answers, and the names of the plans and refusals that the runs reached.
+struct Log { lines: lean.Lines = lean.Lines {}, seen: Vec<str> = [] }
+
+pub fn cases() -> lean.Lines {
+    let none = core.tree.State.new(1, core.tree.Limits {}, core.tree.Policy {}, 0)
+    let r = Run { rng: std.rand.seeded(20261225), tree: none }
+    let log = Log {}
+    for _ in 0..2000 {
+        draw_tree(mut r, mut log.lines.cases)
+        for _ in 0..80 {
+            let tree = r.tree.clone()
+            if below(mut r, 20) == 0 { park(mut r, mut tree, mut log) } else { ask_model(mut r, mut tree, mut log) }
+            r.tree = tree
+        }
+        log.lines.end_case()
+    }
+    // Runs that never draw a refusal would not notice one that the core dropped.
+    for plan in PLANS { assert log.seen.contains(plan) }
+    for why in REFUSALS { assert log.seen.contains(refusal_name(why)) }
+    log.lines
+}
+
+fn below(mut r: Run, end: u64) -> u64 { r.rng.below(end) }
+
+/// Starts a run, and writes the limits, the slots, the budget and the policy.
+fn draw_tree(mut r: Run, mut out: Vec<u8>) {
+    let slots = below(mut r, MAX_NODES).to_u32() + 1
+    let limits = core.tree.Limits {
+        max_depth: below(mut r, 7).to_u8(),
+        unread: below(mut r, 4).to_u32(),
+        max_concurrent: below(mut r, 5).to_u32() + 1,
+    }
+    let budget = if below(mut r, 8) == 0 { std.u64.MAX } else { below(mut r, 101) }
+    let policy = core.tree.Policy { delegate: rule(mut r), interrupt: rule(mut r), close: rule(mut r), budget: rule(mut r) }
+    r.tree = core.tree.State.new(slots, limits, policy, budget)
+    out.push_bytes("${limits.max_depth} ${limits.unread} ${limits.max_concurrent} $slots $budget")
+    for it in [policy.delegate, policy.interrupt, policy.close, policy.budget] {
+        out.push_bytes(" ${it.max_up} ${it.max_down}")
+    }
+}
+
+fn rule(mut r: Run) -> core.tree.Rule {
+    match below(mut r, 4) {
+        0 | 1 => core.tree.Rule {},
+        2 => core.tree.Rule { max_up: 255 },
+        _ => core.tree.Rule { max_up: below(mut r, 4).to_u8(), max_down: below(mut r, 4).to_u8() },
+    }
+}
+
+/// An id of the table, or the one past it.
+fn any_id(mut r: Run) -> u32 { below(mut r, r.tree.count().to_u64() + 1).to_u32() }
+
+fn any_caller(mut r: Run) -> u32 { if below(mut r, 2) == 0 { core.tree.HOST } else { any_id(mut r) } }
+
+/// An amount near what node `of` has left, zero, or the most there is.
+fn units(mut r: Run, of: u32) -> u64 {
+    if !r.tree.has(of) { return 1 }
+    let n = r.tree.node(of)
+    let left = n.grant - n.spent - n.held
+    match below(mut r, 8) {
+        0 => std.u64.MAX,
+        1 => if left == std.u64.MAX { left } else { left + 1 },
+        2 => left,
+        3 => 0,
+        _ => left / (1 + below(mut r, 4)),
+    }
+}
+
+/// A node in one of `statuses`, or any id.
+fn find(mut r: Run, statuses: [core.tree.Status]) -> u32 {
+    let count = r.tree.count().to_u64()
+    let start = below(mut r, count)
+    for k in 0..count {
+        let id = ((start + k) % count).to_u32()
+        if statuses.any(|s| s == r.tree.node(id).status) { return id }
+    }
+    any_id(mut r)
+}
+
+const STARTED: [core.tree.Status; 4] = [.Running, .Completed, .Interrupted, .Failed]
+
+/// Gives the core and the model an event.
+fn ask_model(mut r: Run, mut tree: core.tree.State, mut log: Log) {
+    let kind = below(mut r, 24)
+    if kind == 9 || kind == 10 {
+        let node = any_id(mut r)
+        let pending: Vec<u64> = []
+        for _ in 0..below(mut r, 4) { pending.push(below(mut r, 9)) }
+        return answer(mut tree, mut log, .Read { node, pending })
+    }
+    answer(mut tree, mut log, draw_event(mut r, kind))
+}
+
+fn draw_event(mut r: Run, kind: u64) -> core.tree.Event {
+    if kind < 4 {
+        let parent = find(mut r, STARTED)
+        let caller = if below(mut r, 4) == 0 { any_caller(mut r) } else { parent }
+        return .Spawn { caller, parent, grant: units(mut r, parent) }
+    }
+    if kind < 7 { return .Start { node: find(mut r, [.Pending]) } }
+    if kind < 9 { return .Message { source: any_caller(mut r), target: any_id(mut r) } }
+    if kind < 13 {
+        let outcomes: [core.tree.Outcome; 3] = [.Completed, .Interrupted, .Failed]
+        return .Finish { node: find(mut r, [.Running]), outcome: outcomes[below(mut r, 3)] }
+    }
+    match kind {
+        13 => .Deliver { node: find(mut r, [.Completed, .Failed, .Interrupted]), known: below(mut r, 2) == 0 },
+        14 => .Routed { node: find(mut r, STARTED), revision: below(mut r, 5).to_u32() },
+        15 => .Recover { node: any_id(mut r) },
+        16 => {
+            let node = find(mut r, [.Running])
+            .Spend { node, units: units(mut r, node) }
+        },
+        17 | 18 => {
+            let node = any_id(mut r)
+            let parent = if r.tree.has(node) { r.tree.node(node).parent } else { node }
+            let of = if below(mut r, 2) == 0 { node } else { parent }
+            .Budget { caller: any_caller(mut r), node, grant: units(mut r, of) }
+        },
+        19 => .Interrupt { caller: any_caller(mut r), node: any_id(mut r) },
+        20 => {
+            // A close of the root ends the run, so most closes name another node.
+            let least = below(mut r, 2).to_u32()
+            let id = any_id(mut r)
+            .Close { caller: any_caller(mut r), node: if id < least { least } else { id } }
+        },
+        21 | 22 => .Stopped { node: find(mut r, [.Closing]) },
+        _ => .StopNext,
+    }
+}
+
+/// Steps the core, and writes the event, the plan and each node that changed.
+fn answer(mut tree: core.tree.State, mut log: Log, event: core.tree.Event) {
+    write_event(mut log.lines.cases, event)
+    let before = tree.nodes.clone()
+    let plan = step(mut tree, event)
+    see(mut log, plan_name(plan))
+    if plan is .Refused(why) { see(mut log, refusal_name(why)) }
+    write_plan(mut log.lines.answers, plan)
+    for i in 0..tree.nodes.len() {
+        if i < before.len() && tree.nodes[i] == before[i] { continue }
+        push_node(mut log.lines.answers, i, tree.nodes[i])
+    }
+    log.lines.answers.push(';')
+}
+
+/// Writes node `i` in the model's form.
+fn push_node(mut out: Vec<u8>, i: u64, n: core.tree.Node) {
+    let parent = if n.parent == core.tree.NONE { 0 } else { n.parent }
+    out.push_bytes(" $i:$parent,${n.depth},")
+    out.push_bytes(status_name(n.status))
+    for count in [n.unread.to_u64(), n.live.to_u64(), n.grant, n.spent, n.held, n.revision.to_u64(), n.routed.to_u64()] {
+        out.push_bytes(",$count")
+    }
+}
+
+/// The host parks a node and wakes it. `step` never does.
+fn park(mut r: Run, mut tree: core.tree.State, mut log: Log) {
+    let node = any_id(mut r)
+    let parked = below(mut r, 2) == 0
+    log.lines.cases.push_bytes(" park,$node,${bit(parked)}")
+    if tree.has(node) { tree.nodes[node.to_u64()].parked = parked }
+    see(mut log, "parked")
+    log.lines.answers.push_bytes("parked;")
+}
+
+fn see(mut log: Log, name: str) { if !log.seen.contains(name) { log.seen.push(name.clone()) } }
+
+fn write_event(mut out: Vec<u8>, event: core.tree.Event) {
+    out.push_bytes(match event {
+        .Spawn { caller, parent, grant } => " spawn,${caller_name(caller)},$parent,$grant",
+        .Start(node) => " start,$node",
+        .Message { source, target } => " message,${caller_name(source)},$target",
+        .Read { node, pending } => {
+            let places = ""
+            for seq in pending { places.push(",$seq") }
+            " read,$node$places"
+        },
+        .Finish { node, outcome } => {
+            let name = match outcome {
+                .Completed => "completed",
+                .Interrupted => "interrupted",
+                .Failed => "failed",
+            }
+            " $name,$node"
+        },
+        .Deliver { node, known } => " deliver,$node,${bit(known)}",
+        .Routed { node, revision } => " routed,$node,$revision",
+        .Recover(node) => " recover,$node",
+        .Spend { node, units } => " spend,$node,$units",
+        .Budget { caller, node, grant } => " budget,${caller_name(caller)},$node,$grant",
+        .Interrupt { caller, node } => " interrupt,${caller_name(caller)},$node",
+        .Close { caller, node } => " close,${caller_name(caller)},$node",
+        .StopNext => " stop",
+        .Stopped(node) => " stopped,$node",
+    })
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn caller_name(caller: u32) -> str { if caller == core.tree.HOST { "h" } else { "$caller" } }
+
+fn write_plan(mut out: Vec<u8>, plan: core.tree.Plan) {
+    out.push_bytes(plan_name(plan))
+    match plan {
+        .Refused(why) => out.push_bytes(" ${refusal_name(why)}"),
+        .Created(n) | .Stop(n) | .Route(n) | .Dropped(n) => out.push_bytes(" $n"),
+        .Take(seq) => out.push_bytes(" $seq"),
+        .Nothing | .Admit | .Existing | .Interrupt | .Close => {},
+    }
+}
+
+fn plan_name(plan: core.tree.Plan) -> str {
+    match plan {
+        .Nothing => "none",
+        .Refused(_) => "refused",
+        .Created(_) => "created",
+        .Admit => "admit",
+        .Existing => "existing",
+        .Take(_) => "take",
+        .Route(_) => "route",
+        .Interrupt => "interrupt",
+        .Close => "close",
+        .Stop(_) => "stop",
+        .Dropped(_) => "dropped",
+    }
+}
+
+const REFUSALS: [core.tree.Refusal; 12] = [
+    .Unknown, .Unauthorized, .NotRunning, .TooDeep, .OverBudget, .Capacity, .Full, .NotStarted, .Closing, .UnreadFull,
+    .Itself, .Busy,
+]
+
+fn refusal_name(why: core.tree.Refusal) -> str {
+    match why {
+        .Unknown => "unknown",
+        .Unauthorized => "unauthorized",
+        .NotRunning => "not_running",
+        .TooDeep => "too_deep",
+        .OverBudget => "over_budget",
+        .Capacity => "capacity",
+        .Full => "full",
+        .NotStarted => "not_started",
+        .Closing => "closing",
+        .UnreadFull => "unread_full",
+        .Itself => "self",
+        .Busy => "busy",
+    }
+}

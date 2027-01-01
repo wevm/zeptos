@@ -131,7 +131,7 @@ edit. The fault `rebase_at_land` does the same in the native host, and the simul
 
 ### Crashes in the simulation
 
-The [simulation](../../../src/sim/delegate.zig) stops the brain at one of seven points and restarts
+The [simulation](../../../bindings/zig/sim/delegate.zig) stops the brain at one of seven points and restarts
 it. It found that a restart stalled when a newer checkpoint existed, because the engine compared
 the base as well.
 

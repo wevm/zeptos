@@ -1,0 +1,109 @@
+// What the graph has no edge for: the events that the model refuses. The lab gives a copy of the core each close,
+// message, spawn, host spawn, spend, recovery and stop, and requires it to accept one exactly when the model's state
+// enables the action.
+namespace tree_lab
+
+/// A node as the model's state has it. Its parent is a number of the model, 0 for none.
+@derive(Copy)
+struct Spot { running: bool, started: bool, open: bool, closing: bool, gone: bool, parent: u32, depth: u32, grant: u32, used: u32, revision: u32, routed: u32 }
+
+fn spot_of(g: graph.Graph, n: u32, i: u64) -> Spot {
+    let status = item(g, n, b"st", i)
+    let running = status == b"running"
+    let started = running || status == b"completed"
+    Spot {
+        running,
+        started,
+        open: started || status == b"pending",
+        closing: status == b"closing",
+        gone: status == b"absent" || status == b"closed",
+        parent: count(g, n, b"parent", i),
+        depth: count(g, n, b"depth", i),
+        grant: count(g, n, b"grant", i),
+        used: count(g, n, b"spent", i) + count(g, n, b"held", i),
+        revision: count(g, n, b"rev", i),
+        routed: count(g, n, b"routed", i),
+    }
+}
+
+/// The event on which the core and the model's state `n` differ, or none.
+fn probe(w: World, g: graph.Graph, n: u32) -> Option<str> {
+    let spots: Vec<Spot> = []
+    for i in 0..w.nodes.len() { spots.push(spot_of(g, n, i)) }
+    for c in 0..spots.len() {
+        for t in 0..spots.len() { if pair_differs(w, spots, c, t) is .Some(event) { return .Some(event) } }
+    }
+    let room = g.number(n, b"next").to_u64() <= spots.len()
+    for i in 0..spots.len() { if spot_differs(w, spots[i], i.to_u32(), room) is .Some(event) { return .Some(event) } }
+    // E5: the lowest closing node with no child that stands.
+    let next = core.tree.Plan.Nothing
+    for i in 0..spots.len() {
+        if spots[i].closing && !spots.any(|s| s.parent.to_u64() == i + 1 && !s.gone) {
+            next = .Stop(i.to_u32())
+            break
+        }
+    }
+    if ask(w, .StopNext) != next { return .Some("stop_next") }
+    .None
+}
+
+/// The core's answer to one event, which does not stay.
+fn ask(w: World, event: core.tree.Event) -> core.tree.Plan {
+    let copy = w.tree.clone()
+    step(mut copy, event)
+}
+
+/// What node `c` may do to node `t`.
+fn pair_differs(w: World, spots: [Spot], c: u64, t: u64) -> Option<str> {
+    let (caller, node) = (c.to_u32(), t.to_u32())
+    // E4, E5: a running node closes an open one that the policy allows.
+    let closes = spots[c].running && c != t && spots[t].open && model_allows(spots, c, t, w.config.kin.to_u32())
+    if t != 0 && (ask(w, .Close { caller, node }) == .Close) != closes { return .Some("close") }
+    // E2, E4: a running node sends to another started one below the cap.
+    if !spots[c].running { return .None }
+    let sends = c != t && spots[t].started && w.tree.node(node).unread < w.config.cap
+    if (ask(w, .Message { source: caller, target: node }) == .Admit) != sends { return .Some("message") }
+    .None
+}
+
+fn spot_differs(w: World, s: Spot, node: u32, room: bool) -> Option<str> {
+    let host = core.tree.HOST
+    // E4: the host closes any open child.
+    if node != 0 && (ask(w, .Close { caller: host, node }) == .Close) != s.open { return .Some("host close") }
+    // E1, E6: a child takes one unit within the depth, the budget and the table.
+    let fits = s.depth < w.config.depth.to_u32() && s.used < s.grant && room
+    if s.running {
+        if (ask(w, .Spawn { caller: node, parent: node, grant: 1 }) is .Created(_)) != fits { return .Some("spawn") }
+        if (ask(w, .Spend { node, units: 1 }) == .Nothing) != (s.used < s.grant) { return .Some("spend") }
+    }
+    // D-10, E5: the host spawns under any started node.
+    let hosts = s.started && fits
+    if (ask(w, .Spawn { caller: host, parent: node, grant: 1 }) is .Created(_)) != hosts { return .Some("host spawn") }
+    // E3: a recovery routes exactly the revisions that are not confirmed.
+    let owes = node != 0 && s.routed < s.revision
+    if (ask(w, .Recover { node }) is .Route(_)) != owes { return .Some("recover") }
+    .None
+}
+
+/// Whether `a` is a strict ancestor of `b` in the model.
+fn model_above(spots: [Spot], a: u64, b: u64) -> bool {
+    let at = spots[b].parent.to_u64()
+    while at != 0 {
+        if at == a + 1 { return true }
+        at = spots[at - 1].parent.to_u64()
+    }
+    false
+}
+
+/// `Allowed` over the model's parents.
+fn model_allows(spots: [Spot], caller: u64, target: u64, kin: u32) -> bool {
+    if caller == target || model_above(spots, target, caller) { return false }
+    let up: u32 = 0
+    let at = caller
+    while !model_above(spots, at, target) {
+        // The root is above every other node, so the walk ends there.
+        at = spots[at].parent.to_u64() - 1
+        up += 1
+    }
+    up <= kin
+}

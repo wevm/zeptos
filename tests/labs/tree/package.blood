@@ -1,0 +1,6 @@
+/// The labs of specs/010-tree: the tree core along TLC's graphs, and its runs for the Lean model.
+Package {
+    name: "tree_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "lean" }]
+}

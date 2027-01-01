@@ -1,0 +1,116 @@
+// The core of a delegated call against specs/012-delegate/tla/Delegate.tla. The lab walks `core.delegate.State.step`
+// along every edge of TLC's state graphs and along seeded random walks.
+//
+// The core is the brain: each of the brain's actions in the model is a step, whose plan must be the one that the
+// action carries out. The hand, the files of the sandbox and the checkpoint are the model's, so the lab reads them
+// from the states on both sides of the edge.
+namespace delegate_lab
+
+pub fn walk(g: graph.Graph, _args: [str]) -> Result<str, str> { g.conform(1000) { path => replay(g, path) } }
+
+fn replay(g: graph.Graph, path: [u32]) -> Option<graph.Mismatch> {
+    let s = core.delegate.State {}
+    let at = g.start_of(path)
+    if differs(s, g, at) is .Some(field) { return .Some(graph.Mismatch { at: 0, field, core: shown(s) }) }
+    for i in 0..path.len() {
+        let to = g.edges[path[i].to_u64()].to
+        if !apply(mut s, g, g.label(path[i]), at, to) { return .Some(graph.Mismatch { at: i + 1, field: "plan", core: shown(s) }) }
+        if differs(s, g, to) is .Some(field) { return .Some(graph.Mismatch { at: i + 1, field, core: shown(s) }) }
+        at = to
+    }
+    .None
+}
+
+fn step(mut s: core.delegate.State, event: core.delegate.Event) -> core.delegate.Plan { core.delegate.State.step(mut s, event) }
+
+/// Applies an action of the model that leads from state `from` to state `to`. False when the plan is another one.
+fn apply(mut s: core.delegate.State, g: graph.Graph, label: [u8], from: u32, to: u32) -> bool {
+    // The cell edits a file, or stores a checkpoint. The core sees neither.
+    if label == b"Edit" || label == b"Mark" { return true }
+    if label == b"Base" { return step(mut s, .Pass) == .WriteBase }
+    if label == b"Intent" { return step(mut s, .StoredIntent) == .Send }
+    if label == b"Run" {
+        // The reply of a command can reach a brain that restarted.
+        let plan: core.delegate.Plan = if g.text(from, b"phase") == b"sent" { .Save } else { .Nothing }
+        return step(mut s, .Replied) == plan
+    }
+    if label == b"Save" { return step(mut s, .StoredResult) == .Answer }
+    if label == b"Land" {
+        if step(mut s, .Answered) != .Apply { return false }
+        let conflict = g.text(to, b"outcome") == b"conflict"
+        let outcome: core.delegate.Outcome = if conflict { .Conflict } else { .Success }
+        return step(mut s, .Applied(conflict)) == core.delegate.Plan.Settle(outcome)
+    }
+    assert label == b"Crash"
+    let settled = settled_in(g.text(from, b"snap"))
+    let stored = g.text(from, b"stored")
+    let plan: core.delegate.Plan = if stored == b"intent" {
+        .Interrupt
+    } else if stored == b"result" && settled == .Pending {
+        .Answer
+    } else {
+        .Nothing
+    }
+    step(mut s, .Restarted(settled)) == plan
+}
+
+/// The outcome that the checkpoint `snap` holds, which is a record of the model, or `Pending` when the call was open.
+fn settled_in(snap: [u8]) -> core.delegate.Outcome {
+    if !core.text.contains(snap, "settled |-> TRUE") { return .Pending }
+    let key = b"outcome |-> \\\""
+    let start = std.bytes.find(snap, 0, snap.len(), key) + key.len()
+    assert start < snap.len()
+    let name = snap[start..std.bytes.find(snap, start, snap.len(), b"\\\"")]
+    if name == b"none" { return .Pending }
+    if name == b"ok" { return .Success }
+    assert name == b"conflict"
+    .Conflict
+}
+
+/// The first variable of the brain or its journal that the core does not have.
+fn differs(s: core.delegate.State, g: graph.Graph, n: u32) -> Option<str> {
+    if g.text(n, b"phase") != phase_name(s.phase) { return .Some("phase") }
+    if g.text(n, b"outcome") != outcome_name(s.outcome) { return .Some("outcome") }
+    if g.text(n, b"stored") != stored_name(s.stored) { return .Some("stored") }
+    .None
+}
+
+/// The state as both models write it.
+fn shown(s: core.delegate.State) -> str {
+    let out: Vec<u8> = []
+    for name in [phase_name(s.phase), outcome_name(s.outcome), stored_name(s.stored)] {
+        out.push(' ')
+        out.push_bytes(name)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn phase_name(phase: core.delegate.Phase) -> [u8] {
+    match phase {
+        .Idle => b"idle",
+        .Based => b"based",
+        .Sent => b"sent",
+        .Ran => b"ran",
+        .Saved => b"saved",
+        .Landed => b"landed",
+        .Unknown => b"unknown",
+    }
+}
+
+fn outcome_name(outcome: core.delegate.Outcome) -> [u8] {
+    match outcome {
+        .Pending => b"none",
+        .Success => b"ok",
+        .Conflict => b"conflict",
+        .Unknown => b"unknown",
+    }
+}
+
+fn stored_name(stored: core.delegate.Stored) -> [u8] {
+    match stored {
+        .Nothing => b"none",
+        .Intent => b"intent",
+        .Result => b"result",
+        .Interrupted => b"interrupted",
+    }
+}

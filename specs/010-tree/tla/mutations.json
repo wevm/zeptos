@@ -1,11 +1,11 @@
 {
-  "about": "Planted bugs in src/core/tree.zig, one or more per law of specs/010-tree/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/tree.zig",
+  "about": "Planted bugs in src/core/tree/tree.blood, one or more per law of specs/010-tree/README.md. Each must be caught by the lab, by the comparison with the Lean model, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/tree/tree.blood",
   "code": [
     {
       "id": "ignore_depth",
       "breaks": "E1",
-      "find": "            if (parent.depth >= state.limits.max_depth) return .{ .refused = .too_deep };\n",
+      "find": "    if above.depth >= s.limits.max_depth { return .Refused(.TooDeep) }\n",
       "replace": "",
       "check": [
         "sim",
@@ -15,7 +15,7 @@
     {
       "id": "no_cap",
       "breaks": "E2",
-      "find": "            if (to.unread >= state.limits.unread) return .{ .refused = .unread_full };\n",
+      "find": "    if n.unread >= s.limits.unread { return .Refused(.UnreadFull) }\n",
       "replace": "",
       "check": [
         "sim",
@@ -25,15 +25,15 @@
     {
       "id": "newest_first",
       "breaks": "E2",
-      "find": "oldest = @min(oldest, s);",
-      "replace": "oldest = @max(oldest, s);",
-      "unreachable": "every host lists one pending seq per read, the mailbox's own oldest (src/tree/tree.zig), so the least and the greatest of the list agree"
+      "find": "if seq < oldest { oldest = seq }",
+      "replace": "if seq > oldest { oldest = seq }",
+      "unreachable": "every host lists one pending seq per read, the mailbox's own oldest (src/tree/mail.blood), so the least and the greatest of the list agree"
     },
     {
       "id": "admit_again",
       "breaks": "E3",
-      "find": "            return if (e.known) .existing else .admit;",
-      "replace": "            return .admit;",
+      "find": "            if known { .Existing } else { .Admit }\n",
+      "replace": "            .Admit\n",
       "check": [
         "sim",
         "-Dsim=tree"
@@ -42,22 +42,22 @@
     {
       "id": "recover_always",
       "breaks": "E3",
-      "find": "            if (node.parent == none or node.routed >= node.revision) return .none;\n            return .{ .route = node.revision };",
-      "replace": "            if (node.parent == none) return .none;\n            return .{ .route = node.revision };",
-      "unreachable": "Table.restore in src/tree/tree.zig rebuilds no routed count from the log, so every finished revision is above it at recover, and the parent's journal (`known`) decides whether the route is delivered"
+      "find": "if n.parent == NONE || n.routed >= n.revision { .Nothing } else { .Route(n.revision) }",
+      "replace": "if n.parent == NONE { .Nothing } else { .Route(n.revision) }",
+      "unreachable": "Table.restore_rows in src/tree/rows.blood rebuilds no routed count from the log, so every finished revision is above it at recover, and the parent's journal (`known`) decides whether the route is delivered"
     },
     {
       "id": "confirm_latest",
       "breaks": "E3",
-      "find": "            node.routed = @max(node.routed, @min(e.revision, node.revision));",
-      "replace": "            node.routed = node.revision;",
-      "unreachable": "src/tree/tree.zig delivers and confirms a revision under one lock, so no newer revision finishes between the two"
+      "find": "let held = if revision < n.revision { revision } else { n.revision }",
+      "replace": "let held = n.revision",
+      "unreachable": "Table.route in src/tree/turns.blood delivers and confirms a revision in one call, so no newer revision finishes between the two"
     },
     {
       "id": "any_caller",
       "breaks": "E4",
-      "find": "        return state.policy.allows(action, r.up, r.down);",
-      "replace": "        return state.policy.allows(action, 0, 1) or r.up != r.down;",
+      "find": "s.policy.allows(action, s.relation(caller, target))",
+      "replace": "(s.policy.allows(action, Relation { up: 0, down: 1 }) || s.relation(caller, target).up != s.relation(caller, target).down)",
       "check": [
         "scenarios",
         "-Dscenario=agents-list"
@@ -66,8 +66,8 @@
     {
       "id": "message_closing",
       "breaks": "E4",
-      "find": "            if (!to.status.open()) return .{ .refused = .closing };\n            if (to.status == .pending)",
-      "replace": "            if (to.status == .closed) return .{ .refused = .closing };\n            if (to.status == .pending)",
+      "find": "    if !n.status.is_open() { return .Refused(.Closing) }\n    if n.status == .Pending",
+      "replace": "    if n.status == .Closed { return .Refused(.Closing) }\n    if n.status == .Pending",
       "check": [
         "sim",
         "-Dsim=tree"
@@ -76,8 +76,8 @@
     {
       "id": "parent_first",
       "breaks": "E5",
-      "find": "if (n.status == .closing and n.live == 0) return .{ .stop = @intCast(i) };",
-      "replace": "if (n.status == .closing) return .{ .stop = @intCast(i) };",
+      "find": "if n.status == .Closing && n.live == 0 {",
+      "replace": "if n.status == .Closing {",
       "check": [
         "sim",
         "-Dsim=tree"
@@ -86,8 +86,8 @@
     {
       "id": "host_spawn_closed",
       "breaks": "E5",
-      "find": "if (e.caller == host) parent.status.started() else",
-      "replace": "if (e.caller == host) parent.status != .pending else",
+      "find": "if caller == HOST { above.status.is_started() }",
+      "replace": "if caller == HOST { above.status != .Pending }",
       "check": [
         "sim",
         "-Dsim=tree"
@@ -96,9 +96,9 @@
     {
       "id": "overspend",
       "breaks": "E6",
-      "find": "            if (e.units > node.grant - node.spent - node.held) return .{ .refused = .over_budget };",
-      "replace": "            if (e.units > node.grant - node.spent) return .{ .refused = .over_budget };",
-      "unreachable": "no host steps .spend: src/tree/tree.zig refuses budget_usd and grants every child 0, since no host meters what agents spend"
+      "find": "if units > n.grant - n.spent - n.held {",
+      "replace": "if units > n.grant - n.spent {",
+      "unreachable": "no host steps .Spend: src/tree/spawn.blood refuses budget_usd and grants every child 0, since no host meters what agents spend"
     }
   ]
 }

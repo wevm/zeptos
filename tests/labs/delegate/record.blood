@@ -1,0 +1,129 @@
+// The record of what a command changed against the executable model in specs/012-delegate/lean/Record.lean, whose laws
+// hold for any base and any tree.
+//
+// The cases are 4,000 seeded bases with a tree each, over the 14 paths of up to three names from 1 and 2. A tree
+// starts from the entries of the base and changes a few of them, so most paths stay and the rest are removed,
+// replaced or made. A path of a base may hold any mix of a deletion, a mode, a move and one entry, which covers more
+// bases than Zembed writes.
+namespace delegate_lab
+
+const PATHS: [str; 14] = [
+    "/1", "/2", "/1/1", "/1/2", "/2/1", "/2/2", "/1/1/1", "/1/1/2", "/1/2/1", "/1/2/2", "/2/1/1", "/2/1/2", "/2/2/1", "/2/2/2",
+]
+
+struct Draw { rng: std.rand.Rng, lines: lean.Lines }
+
+pub fn record_cases() -> lean.Lines {
+    let d = Draw { rng: std.rand.seeded(20261225), lines: lean.Lines {} }
+    for _ in 0..4000 {
+        let base = draw_base(mut d)
+        let tree = draw_tree(mut d, base)
+        write(mut d.lines.answers, workspace.delegate.record(base, tree))
+        d.lines.end_case()
+    }
+    d.lines
+}
+
+/// The path as the model writes it, such as `1.2` for `/1/2`.
+fn push_path(mut out: Vec<u8>, path: str) { for b in std.bytes.of_str(path)[1..] { out.push(if b == '/' { '.' } else { b }) } }
+
+/// Writes an entry of the case: its letter, its path and two numbers.
+fn push_entry(mut d: Draw, letter: u8, path: str, x: u64, y: u64) {
+    d.lines.cases.push(' ')
+    d.lines.cases.push(letter)
+    d.lines.cases.push(',')
+    push_path(mut d.lines.cases, path)
+    d.lines.cases.push_bytes(",$x,$y")
+}
+
+fn bytes_of(n: u64) -> Vec<u8> { std.bytes.of_str("$n") }
+
+/// Draws a file, a link or a folder at `path` of `c`. Capital letters mark the tree that the command left.
+fn draw_entry(mut d: Draw, mut c: workspace.delegate.Changes, path: str, left: bool) {
+    let x = d.rng.below(10)
+    // From 0o600.
+    let mode = 384 + d.rng.below(8)
+    let name = std.bytes.of_str(path)
+    match d.rng.below(4) {
+        0 | 1 => {
+            c.files.push(workspace.delegate.File { path: name, data: bytes_of(x), mode: mode.to_u32() })
+            push_entry(mut d, if left { 'F' } else { 'f' }, path, x, mode)
+        },
+        2 => {
+            c.links.push(workspace.delegate.Link { path: name, target: bytes_of(x) })
+            push_entry(mut d, if left { 'L' } else { 'l' }, path, x, 0)
+        },
+        _ => {
+            c.directories.push(name)
+            push_entry(mut d, if left { 'D' } else { 'd' }, path, 0, 0)
+        },
+    }
+}
+
+fn draw_base(mut d: Draw) -> workspace.delegate.Changes {
+    let c = workspace.delegate.Changes {}
+    for path in PATHS {
+        if d.rng.below(3) == 0 { draw_entry(mut d, mut c, path, false) }
+        if d.rng.below(6) == 0 {
+            c.deleted.push(std.bytes.of_str(path))
+            push_entry(mut d, 'x', path, 0, 0)
+        }
+        if d.rng.below(6) == 0 {
+            let mode = d.rng.below(10)
+            c.modes.push(workspace.delegate.Mode { path: std.bytes.of_str(path), mode: mode.to_u32() })
+            push_entry(mut d, 'm', path, mode, 0)
+        }
+        if d.rng.below(8) == 0 {
+            let from = d.rng.below(10)
+            c.moved.push(workspace.delegate.Move { from: bytes_of(from), to: std.bytes.of_str(path) })
+            push_entry(mut d, 'r', path, from, 0)
+        }
+    }
+    c
+}
+
+fn draw_tree(mut d: Draw, base: workspace.delegate.Changes) -> workspace.delegate.Changes {
+    let c = workspace.delegate.Changes {}
+    for path in PATHS {
+        match d.rng.below(6) {
+            0 => draw_entry(mut d, mut c, path, true),
+            1 => {},
+            _ => keep(mut d, mut c, base, path),
+        }
+    }
+    c
+}
+
+/// Keeps the entry that the tree starts with at `path`. One in two paths without an entry is a folder.
+fn keep(mut d: Draw, mut c: workspace.delegate.Changes, base: workspace.delegate.Changes, path: str) {
+    let name = std.bytes.of_str(path)
+    for f in base.files {
+        if f.path != name { continue }
+        c.files.push(workspace.delegate.File { path: name, data: f.data.clone() })
+        return push_entry(mut d, 'F', path, graph.number_of(f.data).to_u64(), 0)
+    }
+    for l in base.links {
+        if l.path != name { continue }
+        c.links.push(l.clone())
+        return push_entry(mut d, 'L', path, graph.number_of(l.target).to_u64(), 0)
+    }
+    if d.rng.below(2) == 0 { return }
+    c.directories.push(name)
+    push_entry(mut d, 'D', path, 0, 0)
+}
+
+/// Writes what the record holds at each path, in the order in which the model names them.
+fn write(mut out: Vec<u8>, c: workspace.delegate.Changes) {
+    for path in PATHS {
+        let name = std.bytes.of_str(path)
+        push_path(mut out, path)
+        out.push(':')
+        for f in c.files { if f.path == name { out.push_bytes("f${std.text.from_utf8_lossy(f.data)}/${f.mode}") } }
+        for l in c.links { if l.path == name { out.push_bytes("l${std.text.from_utf8_lossy(l.target)}") } }
+        if c.directories.contains(name) { out.push('d') }
+        if c.deleted.contains(name) { out.push('x') }
+        for m in c.modes { if m.path == name { out.push_bytes("m${m.mode}") } }
+        for m in c.moved { if m.to == name { out.push_bytes("r${std.text.from_utf8_lossy(m.from)}") } }
+        out.push(';')
+    }
+}

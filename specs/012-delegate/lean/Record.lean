@@ -3,10 +3,10 @@ What a delegated command changed, for any base, any tree and any depth of direct
 
 The base holds only the edits that the sandbox made over its mount, and the command sees a scratch
 tree of them. `record` turns the tree it left into changes against the mount, as `record` in
-`src/workspace` does. `state` is what Zembed's merge reads at one path of such changes
+`src/workspace/delegate` does. `state` is what Zembed's merge reads at one path of such changes
 (`src/files/overlay.zig` in Zembed, `Sorted.state`). The laws compare the two at every path: a path
 that the command left alone reads as the base reads there, and one that it changed reads as the
-command left it. `tests/labs/record_model_lab.zig` compares `record` with the Zig code.
+command left it. `tests/labs/delegate/record.blood` compares `record` with the code.
 -/
 
 /-- A path below the mount, its last name first. -/
@@ -268,8 +268,8 @@ theorem replaced (below : p ≠ []) (old : (b.began p).isSome) (new : (t p).isSo
 
 `lean --run Record.lean CASES` reads one case per line: the edits of a base and the entries of a
 tree, each as `letter,path,value` with a path such as `2.1` for `/2/1`. It prints what the record
-holds at every path of up to three names from 1 and 2, and `tests/labs/record_model_lab.zig`
-compares it with the Zig code's. -/
+holds at every path of up to three names from 1 and 2, and `tests/labs/delegate/record.blood`
+compares it with the code's. -/
 
 def set {α : Type} (f : Path → α) (p : Path) (x : α) : Path → α :=
   fun q => if q = p then x else f q
