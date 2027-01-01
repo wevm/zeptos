@@ -26,7 +26,7 @@ catalog:
   vite-plus: '1.6.0'
   wrangler: '4.164.0'
   ws: '8.23.0'
-  zembed: '0.44.2'
+  zembed: '0.46.2'
   zile: '0.0.31'
   zod: '4.6.7'
   zyzz: '0.0.46'
@@ -50,4 +50,4 @@ allowBuilds:
   workerd: false
 
 minimumReleaseAgeExclude:
-  - zembed@0.44.2
+  - zembed@0.46.2

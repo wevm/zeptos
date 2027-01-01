@@ -8,7 +8,7 @@ let package = Package(
   platforms: [.macOS(.v14), .iOS(.v17)],
   products: [.library(name: "Zeptos", targets: ["Zeptos"])],
   // Code Mode cells run in a Zembed sandbox, as the TypeScript package runs them on `zembed`.
-  dependencies: [.package(url: "https://github.com/wevm/zembed", exact: "0.44.2")],
+  dependencies: [.package(url: "https://github.com/wevm/zembed", exact: "0.46.2")],
   targets: [
     .binaryTarget(name: "CZeptos", path: "../../zig-out/swift/Zeptos.xcframework"),
     .target(

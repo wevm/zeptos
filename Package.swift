@@ -13,7 +13,7 @@ let package = Package(
   platforms: [.macOS(.v14), .iOS(.v17)],
   products: [.library(name: "Zeptos", targets: ["Zeptos"])],
   // Keep this pin equal to the one in `bindings/swift/Package.swift`.
-  dependencies: [.package(url: "https://github.com/wevm/zembed", exact: "0.44.2")],
+  dependencies: [.package(url: "https://github.com/wevm/zembed", exact: "0.46.2")],
   targets: [
     .binaryTarget(name: "CZeptos", url: xcframework, checksum: checksum),
     .target(
