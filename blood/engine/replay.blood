@@ -104,11 +104,11 @@ fn Engine.replay_cut(mut e: Engine, index: u64) {
 /// In a resumed turn, the model step's stored history replaces what this process wrote since the last record: the prompt as it was
 /// written then, and the notices and steers that came.
 fn Engine.restore_context(mut e: Engine) {
-    let mark = e.log.mark
     let .Some(at) = e.log.next_record() else { return }
     let record = e.log.records[at]
     if record.tag != .Intent || !record.kind.is_call() { return }
-    e.history.truncate(e.log.mark)
+    let mark = e.log.mark
+    e.history.truncate(mark)
     e.digest = core.journal.Conversation.new()
     let bytes = e.log.payloads[at].clone()
     let r = Reader {}
