@@ -327,6 +327,8 @@ const Copier = struct {
     /// The types that have a method, each with its namespace, such as `core.tree.State`.
     owners: std.StringHashMapUnmanaged(void) = .empty,
     namespaces: std.StringHashMapUnmanaged(void) = .empty,
+    /// The items whose text holds each word, in order, so a search for callers reads no other text.
+    mentions: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
     /// The bugs of the script that the library embeds.
     scripts: std.ArrayList(u32) = .empty,
 
@@ -343,10 +345,12 @@ const Copier = struct {
                 entries += 1;
                 continue;
             }
-            for (self.items.items, 0..) |item, index| {
-                if (std.mem.indexOfScalar(u32, reached.items, @intCast(index)) != null) continue;
+            const mentions: []const u32 = if (self.mentions.get(self.items.items[target].last)) |list| list.items else &.{};
+            for (mentions) |index| {
+                const item = self.items.items[index];
+                if (std.mem.indexOfScalar(u32, reached.items, index) != null) continue;
                 if (try self.next(item, self.items.items[target], self.textOf(item), 0) == null) continue;
-                try reached.append(self.arena, @intCast(index));
+                try reached.append(self.arena, index);
             }
         }
         if (entries == 0) {
@@ -755,6 +759,7 @@ fn scan(copier: *Copier, index: u32) !void {
             try describe(copier.arena, text, &item, at + start + if (function) @as(usize, 3) else 6);
             try attribute(copier.arena, text[attributes..at], &item);
             try copier.items.append(copier.arena, item);
+            try mention(copier, item, @intCast(copier.items.items.len - 1));
             if (item.isMethod()) {
                 const count = try copier.methods.getOrPutValue(copier.arena, item.last, 0);
                 count.value_ptr.* += 1;
@@ -764,6 +769,21 @@ fn scan(copier: *Copier, index: u32) !void {
         }
         at = (std.mem.findScalarPos(u8, text, stop, '\n') orelse text.len) + 1;
         attributes = @min(at, text.len);
+    }
+}
+
+/// Adds item `index` to `mentions` for each word of its text.
+fn mention(copier: *Copier, item: Item, index: u32) !void {
+    const text = copier.textOf(item);
+    var start: usize = 0;
+    for (0..text.len + 1) |at| {
+        if (at < text.len and isWord(text[at])) continue;
+        defer start = at + 1;
+        if (start == at) continue;
+        const list = try copier.mentions.getOrPutValue(copier.arena, text[start..at], .empty);
+        const items = list.value_ptr.items;
+        if (items.len > 0 and items[items.len - 1] == index) continue;
+        try list.value_ptr.append(copier.arena, index);
     }
 }
 
