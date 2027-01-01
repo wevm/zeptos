@@ -344,7 +344,7 @@ fn differs(w: *World, node: graph.Node) error{OutOfMemory}!?[]const u8 {
     const ph = node.get("ph");
     // The run waits for a prompt's hooks with its round done.
     const asks = is(ph, "steer") or is(ph, "resume");
-    if (asks != (w.engine.?.asked_len > 0)) return "whether a steer's hooks answer";
+    if (asks != w.engine.?.asking) return "whether a steer's hooks answer";
     if (is(ph, "idle") != (w.engine.?.phase == .idle)) return "whether the turn goes on";
     var want: std.ArrayList([]const u8) = .empty;
     if (is(ph, "session") or is(ph, "resume")) try want.append(w.arena, "SessionStart -");

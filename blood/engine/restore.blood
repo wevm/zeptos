@@ -259,6 +259,7 @@ fn Engine.restore_turns(mut e: Engine, move rows: Vec<Row>) fails { Error } {
     if SERVES_CELLS && e.set.code_mode {
         for segment in e.history { e.cells.number_after(top_cell(segment)) }
     }
+    e.trace_resume()
     if !e.comp.manual_resumed { return }
     e.comp.state.threshold = e.compact_threshold()
     e.sync_foreign()
