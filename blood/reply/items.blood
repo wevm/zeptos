@@ -1,0 +1,150 @@
+// A reply of the Responses protocol: its output items as Codex CLI sends them back, in Codex CLI's order
+// of members, and the outputs of its calls.
+namespace reply
+
+/// Takes one output of a Responses reply, which `reducer` made last.
+pub fn Reply.accept_responses(mut r: Reply, output: core.protocol.responses.Output, reducer: core.protocol.responses.Reducer) fails { Error } {
+    r.added = core.text.Range {}
+    let texts = reducer.texts[..]
+    match output {
+        .ItemStart { kind: .Message, id, .. } => {
+            r.open("{\"type\":\"message\",\"id\":")?
+            r.string(id.of(texts))?
+            r.raw(",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"")?
+            r.block = .Message
+            r.start_text()
+        },
+        .ItemStart { kind, id, call_id, name, scope } => {
+            if r.block == .Message { r.end_message()? }
+            if r.calls.len() == r.max_calls { fail .TooManyCalls }
+            if kind == .CustomToolCall {
+                r.open("{\"type\":\"custom_tool_call\",\"id\":")?
+                r.string(id.of(texts))?
+                r.raw(",\"status\":\"completed\",\"call_id\":\"")?
+                r.start_call(call_id.of(texts), name.of(texts), "\",\"input\":\"")?
+                r.block = .CustomToolCall
+                return
+            }
+            r.open("{\"type\":\"function_call\",\"id\":")?
+            r.string(id.of(texts))?
+            r.raw(",\"name\":\"")?
+            let call = Call { name: r.range_of(name.of(texts))? }
+            if !scope.is_empty() {
+                r.raw("\",\"namespace\":\"")?
+                r.escaped(scope.of(texts))?
+            }
+            r.raw("\",\"arguments\":\"")?
+            r.input_start = r.at()
+            r.call_id.clear()
+            r.call_id.push_bytes(call_id.of(texts))
+            r.calls.push(call)
+            r.block = .FunctionCall
+        },
+        .Text(t) => {
+            if r.block != .Message { fail .InvalidStream }
+            if !t.is_empty() { r.add_text(t.of(texts))? }
+        },
+        .Arguments(piece) => {
+            if r.block != .FunctionCall && r.block != .CustomToolCall { fail .InvalidStream }
+            r.escaped(piece.of(texts))?
+        },
+        .ItemDone(rest) => r.end_item(rest.of(texts))?,
+        .Reasoning { id, encrypted } => {
+            r.open("{\"type\":\"reasoning\",\"id\":")?
+            r.string(id.of(texts))?
+            r.raw(",\"summary\":[")?
+            r.push_parts("{\"type\":\"summary_text\",\"text\":", reducer.reasoning.summary, texts)?
+            r.raw("]")?
+            // Codex CLI sends `content` back only when it holds a `reasoning_text` part.
+            if !reducer.reasoning.content.is_empty() {
+                r.raw(",\"content\":[")?
+                r.push_parts("{\"type\":\"reasoning_text\",\"text\":", reducer.reasoning.content, texts)?
+                r.raw("]")?
+            }
+            if encrypted is .Some(data) {
+                r.raw(",\"encrypted_content\":")?
+                r.string(data.of(texts))?
+            }
+            r.raw("}")?
+        },
+        .Finished { .. } | .Failed { .. } | .Compaction { .. } => {},
+    }
+}
+
+fn Reply.push_parts(mut r: Reply, head: str, parts: [core.text.Range], texts: [u8]) fails { Error } {
+    for i in 0..parts.len() {
+        if i > 0 { r.raw(",")? }
+        r.raw(head)?
+        r.string(parts[i].of(texts))?
+        r.raw("}")?
+    }
+}
+
+/// Ends the open item, whose text or arguments are in `rest` when none streamed.
+fn Reply.end_item(mut r: Reply, rest: [u8]) fails { Error } {
+    if r.block == .Message {
+        r.add_text(rest)?
+        return r.end_message()?
+    }
+    if r.block != .FunctionCall && r.block != .CustomToolCall { fail .InvalidStream }
+    r.escaped(rest)?
+    let last = r.calls.len() - 1
+    r.calls[last].input = core.text.Range { start: r.input_start, end: r.at() }
+    if r.block == .FunctionCall {
+        r.raw("\",\"call_id\":\"")?
+        let start = r.at()
+        core.json.push_escaped(mut r.content, r.call_id)
+        if r.content.len() > r.max_bytes {
+            r.content.truncate(start.to_u64())
+            fail .TooLarge
+        }
+        r.calls[last].id = core.text.Range { start, end: r.at() }
+        r.raw("\",\"status\":\"completed\"}")?
+    } else {
+        r.raw("\"}")?
+    }
+    r.block = .None
+}
+
+/// Ends the open message: its item is done, or a call opened inside it, as xAI's do.
+fn Reply.end_message(mut r: Reply) fails { Error } {
+    r.raw("\",\"annotations\":[]}],\"status\":\"completed\"}")?
+    r.block = .None
+}
+
+/// Appends the arguments of the Responses call `index` as the model wrote them, and `{}` for empty ones, so
+/// a tool reads an object as it does from Messages. An input whose escapes `accept_responses` did not write
+/// is an `InvalidStream`, with the bytes before the fault appended.
+pub fn Reply.push_input(r: Reply, mut out: Vec<u8>, index: u64) fails { Error } {
+    let input = r.calls[index].input.of(r.content)
+    if input.is_empty() { out.push_bytes("{}") }
+    if !core.json.push_unescaped(mut out, input) { fail .InvalidStream }
+}
+
+/// Appends the output item of each call, joined with commas. Each has an id of the session and the
+/// segment, except without a `session_id`, as in the grok harness.
+pub fn Reply.push_outputs(r: Reply, mut out: Vec<u8>, session_id: [u8], segment: u64) {
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        if i > 0 { out.push(',') }
+        let custom = !session_id.is_empty() && r.is_freeform(i)
+        out.push_bytes(if custom { "{\"type\":\"custom_tool_call_output\"" } else { "{\"type\":\"function_call_output\"" })
+        if !session_id.is_empty() {
+            out.push_bytes(if custom { ",\"id\":\"ctco_" } else { ",\"id\":\"fco_" })
+            core.json.push_escaped(mut out, session_id)
+            out.push('-')
+            core.json.push_uint(mut out, segment)
+            out.push('-')
+            core.json.push_uint(mut out, i)
+            out.push('"')
+        }
+        out.push_bytes(",\"call_id\":\"")
+        out.push_bytes(call.id.of(r.content))
+        out.push_bytes(if call.raw { "\",\"output\":" } else { "\",\"output\":\"" })
+        out.push_bytes(call.result.of(r.results))
+        out.push_bytes(if call.raw { "}" } else { "\"}" })
+    }
+}
+
+/// Appends the reply's items for history, joined with commas.
+pub fn Reply.push_items(r: Reply, mut out: Vec<u8>) { out.push_bytes(r.content) }

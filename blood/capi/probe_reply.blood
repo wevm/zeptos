@@ -1,0 +1,241 @@
+// Test-only exports of `blood/reply` (probe_reply.c), for the differential calls.
+namespace capi
+
+struct Sources {
+    messages: core.protocol.messages.Reducer = core.protocol.messages.Reducer {}
+    responses: core.protocol.responses.Reducer = core.protocol.responses.Reducer {}
+    chat: core.protocol.chat.Reducer
+    interactions: core.protocol.interactions.Reducer = core.protocol.interactions.Reducer {}
+}
+
+fn push_part(mut out: Vec<u8>, text: [u8]) {
+    core.json.push_uint(mut out, text.len())
+    out.push(':')
+    out.push_bytes(text)
+    out.push(' ')
+}
+
+fn push_section(mut out: Vec<u8>, name: str, text: [u8]) {
+    out.push('\n')
+    out.push_bytes(name)
+    out.push(' ')
+    core.json.push_uint(mut out, text.len())
+    out.push(':')
+    out.push_bytes(text)
+}
+
+/// The texts between the zero bytes of a list.
+fn parts_of(list: [u8]) -> Vec<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    while from <= list.len() {
+        let to = std.bytes.find_byte(list, from, list.len(), 0)
+        parts.push(list[from..to].to_vec())
+        from = to + 1
+    }
+    parts
+}
+
+fn protocol_of(number: u32) -> core.protocol.Protocol {
+    match number {
+        0 => .Messages,
+        1 => .Responses,
+        2 => .Chat,
+        _ => .Interactions,
+    }
+}
+
+fn push_failure(mut out: Vec<u8>, name: str) {
+    out.push_bytes(name)
+    out.push('\n')
+}
+
+/// Reduces one event, and adds its outputs to `r`. False when a reducer refused the event.
+fn feed_event(mut out: Vec<u8>, mut s: Sources, mut r: reply.Reply, protocol: u32, data: [u8]) -> bool fails { reply.Error } {
+    let reduced = match protocol {
+        0 => (try s.messages.accept(data)).is_ok(),
+        1 => (try s.responses.accept(data)).is_ok(),
+        2 => (try s.chat.accept(data)).is_ok(),
+        _ => (try s.interactions.accept(data)).is_ok(),
+    }
+    if !reduced { return false }
+    if protocol == 1 {
+        for o in s.responses.outputs {
+            r.accept_responses(o, s.responses)?
+            push_added(mut out, r)
+        }
+        return true
+    }
+    let (outputs, texts) = match protocol {
+        0 => (s.messages.outputs[..], s.messages.texts[..]),
+        2 => (s.chat.outputs[..], s.chat.texts[..]),
+        _ => (s.interactions.outputs[..], s.interactions.texts[..]),
+    }
+    for o in outputs {
+        r.accept(o, texts)?
+        push_added(mut out, r)
+    }
+    true
+}
+
+fn push_added(mut out: Vec<u8>, r: reply.Reply) { if !r.delta().is_empty() { push_part(mut out, r.delta()) } }
+
+fn show_reply(mut out: Vec<u8>, r: reply.Reply, protocol: u32) {
+    for text in r.texts { push_part(mut out, r.text(text)) }
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        out.push_bytes(if call.malformed { "\ncall 1 " } else { "\ncall 0 " })
+        push_part(mut out, r.text(call.id))
+        push_part(mut out, r.tool_name(i))
+        push_part(mut out, r.text(call.input))
+        if protocol == 1 {
+            push_part(mut out, r.namespace(i))
+            let input: Vec<u8> = []
+            r.push_input(mut input, i) catch { e => push_failure(mut out, "${e}") }
+            out.push_bytes(if r.is_freeform(i) { "1 " } else { "0 " })
+            push_section(mut out, "input", input)
+        }
+    }
+    let text: Vec<u8> = []
+    let more: Vec<u8> = []
+    match protocol {
+        0 => {
+            r.push_message(mut text)
+            push_section(mut out, "message", text)
+            r.push_results(mut more)
+            push_section(mut out, "results", more)
+        },
+        1 => {
+            r.push_items(mut text)
+            push_section(mut out, "items", text)
+            r.push_outputs(mut more, b"s\"1", 7)
+            push_section(mut out, "outputs", more)
+            more.clear()
+            r.push_outputs(mut more, b"", 7)
+            push_section(mut out, "outputs", more)
+        },
+        2 => {
+            if !r.has_chat_message() { return }
+            r.push_chat_message(mut text)
+            push_section(mut out, "message", text)
+            r.push_tool_messages(mut more)
+            push_section(mut out, "results", more)
+        },
+        _ => {
+            if r.is_empty() { return }
+            r.push_steps(mut text)
+            push_section(mut out, "steps", text)
+            for call in r.calls { if call.raw { return } }
+            if r.calls.is_empty() { return }
+            r.push_step_results(mut more)
+            push_section(mut out, "results", more)
+        },
+    }
+}
+
+/// The reply of a whole stream.
+fn read_reply(mut out: Vec<u8>, mut s: Sources, mut r: reply.Reply, protocol: u32, body: [u8]) fails { reply.Error, core.sse.EventTooLarge } {
+    let framer = core.sse.Framer.new(1 << 20)
+    framer.push(body)?
+    while framer.next()? is .Some(event) { if !feed_event(mut out, mut s, mut r, protocol, event.data)? { break } }
+}
+
+fn run_reply(mut out: Vec<u8>, mut r: reply.Reply, protocol: u32, body: [u8], results: [u8]) fails { reply.Error, core.sse.EventTooLarge, reply.Corrupt } {
+    let s = Sources { chat: core.protocol.chat.Reducer.new(256, 1 << 20) }
+    read_reply(mut out, mut s, mut r, protocol, body)?
+    r.close()?
+    if protocol == 2 {
+        let finished = false
+        for o in s.chat.outputs { if o is .Finished { .. } { finished = true } }
+        if finished && s.chat.has_echo() { r.set_echo(s.chat, core.protocol.chat.tag_of(b"p", b"m"))? }
+    }
+    for i in 0..r.calls.len() {
+        if protocol == 1 && !r.namespace(i).is_empty() {
+            let key = r.namespace(i).to_vec()
+            key.push_bytes(r.tool_name(i))
+            r.set_key(i, key)
+        } else if r.text(r.calls[i].name) == b"a" {
+            r.set_key(i, b"Read")
+        }
+    }
+    let from: u64 = 0
+    for i in 0..r.calls.len() {
+        if from > results.len() { break }
+        let to = std.bytes.find_byte(results, from, results.len(), 0)
+        let part = results[from..to]
+        from = to + 1
+        // The engine clears a result that a hook replaces or that has no room.
+        if part.is_empty() {
+            r.clear_result(i)
+            continue
+        }
+        r.calls[i].is_error = part[0] & 1 != 0
+        let kept = if part[0] & 2 != 0 { try r.set_raw(i, part[1..]) } else { try r.set_result(i, part[1..]) }
+        if kept is .Err(e) { push_failure(mut out, "${e}") }
+    }
+    show_reply(mut out, r, protocol)
+    let stored: Vec<u8> = []
+    r.push_stored(mut stored)
+    push_section(mut out, "stored", stored)
+    r.read_stored(stored)?
+    show_reply(mut out, r, protocol)
+}
+
+@export("zeptos_blood_probe_reply")
+pub fn probe_reply(handle: u64, protocol: u32, max_bytes: u32, max_results: u32, max_calls: u32, body: [u8], results: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    let r = reply.Reply.new(max_bytes, max_results, max_calls)
+    // `reset` must forget another reply of another protocol.
+    r.reset(protocol_of((protocol + 1) % 4), core.protocol.chat.tag_of(b"q", b"m"))
+    let before = Sources { chat: core.protocol.chat.Reducer.new(256, 1 << 20) }
+    let _: Option<()> = try read_reply(mut out, mut before, mut r, protocol, body)
+    for i in 0..r.calls.len() {
+        r.set_key(i, b"before")
+        let _ = try r.set_raw(i, b"1")
+    }
+    out.clear()
+    r.reset(protocol_of(protocol), core.protocol.chat.tag_of(b"p", b"m"))
+    run_reply(mut out, mut r, protocol, body, results) catch {
+        core.sse.EventTooLarge { .. } => {},
+        reply.Corrupt { .. } => { return 0 },
+        e => push_failure(mut out, "${e}"),
+    }
+    Shim.give(handle, out)
+}
+
+@export("zeptos_blood_probe_stored")
+pub fn probe_stored(handle: u64, max_bytes: u32, max_calls: u32, bytes: [u8]) -> u32 needs { Shim } {
+    let r = reply.Reply.new(max_bytes, 0, max_calls)
+    r.read_stored(bytes) catch { reply.Corrupt { .. } => { return Shim.give(handle, b"corrupt") } }
+    let out: Vec<u8> = []
+    for text in r.texts { push_part(mut out, r.text(text)) }
+    for call in r.calls {
+        out.push_bytes("call ")
+        push_part(mut out, r.text(call.id))
+        push_part(mut out, r.text(call.name))
+        push_part(mut out, r.text(call.input))
+    }
+    out.push_bytes(if r.is_empty() { "1 " } else { "0 " })
+    r.push_items(mut out)
+    Shim.give(handle, out)
+}
+
+@export("zeptos_blood_probe_transcript")
+pub fn probe_transcript(handle: u64, protocol: u32, budget: u32, segments: [u8]) -> u32 needs { Shim } {
+    match try reply.transcript(protocol_of(protocol), parts_of(segments), budget.to_u64()) {
+        .Ok(text) => Shim.give(handle, text),
+        .Err(_) => Shim.give(handle, b"corrupt"),
+    }
+}
+
+fn summarize(mut out: Vec<u8>, notes: [u8], history: [Vec<u8>]) fails { reply.Corrupt } {
+    reply.push_summary_request(mut out, history)?
+    reply.push_summary_message(mut out, history, notes)?
+}
+
+@export("zeptos_blood_probe_summary")
+pub fn probe_summary(handle: u64, notes: [u8], segments: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    summarize(mut out, notes, parts_of(segments)) catch { reply.Corrupt { .. } => { return Shim.give(handle, b"corrupt") } }
+    Shim.give(handle, out)
+}
