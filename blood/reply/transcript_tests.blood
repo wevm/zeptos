@@ -1,0 +1,95 @@
+// The transcript test of src/engine.zig at 1ae7751b, whose texts are hand-written. tools/differential/probe_reply.ts compares
+// transcripts of generated histories.
+namespace reply
+
+/// Whether the transcript of `history` holds `entries` and nothing else after its introduction.
+fn holds(protocol: core.protocol.Protocol, history: [Vec<u8>], entries: [u8]) -> bool fails { Corrupt } {
+    let out = transcript(protocol, history, 1 << 20)?
+    let intro_end = b"offered now.\n\n<transcript>\n"
+    let at = std.bytes.find(out, 0, out.len(), intro_end)
+    if at == out.len() { return false }
+    let text = out[at + intro_end.len()..]
+    std.bytes.ends_with(text, b"</transcript>") && text[..text.len() - b"</transcript>".len()] == entries
+}
+
+test "a transcript keeps prompts, text, calls, results, and readable summaries, and nothing else" {
+    // Messages: a reminder, thinking with its signature, an image, and a system message drop, and a compaction block's summary stays.
+    let messages: Vec<Vec<u8>> = [
+        b"{\"role\":\"user\",\"content\":[{\"type\":\"compaction\",\"content\":\"Earlier work.\"}]}".to_vec(),
+        b"{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nx\"},{\"type\":\"image\",\"source\":{}},{\"type\":\"text\",\"text\":\"look\"}]},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"# Environment\"}]}".to_vec(),
+        b"{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"sig\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"file_path\":\"/a\"}}]}".to_vec(),
+        b"{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"missing\"}],\"is_error\":true}]}".to_vec(),
+    ]
+    assert holds(.Messages, messages, b"Summary: Earlier work.\n\nUser: look\n\nTool call Read: {\"file_path\":\"/a\"}\n\nTool error: missing\n\n")?
+    // Responses: developer items, the environment, reasoning, and an encrypted compaction drop.
+    let responses: Vec<Vec<u8>> = [
+        b"{\"type\":\"compaction\",\"id\":\"c\",\"encrypted_content\":\"x\"},{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"rules\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\n</environment_context>\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"patch it\"}]}".to_vec(),
+        b"{\"type\":\"reasoning\",\"encrypted_content\":\"e\"},{\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"input\":\"*** Begin Patch\"},{\"type\":\"custom_tool_call_output\",\"output\":\"ok\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Patched.\"}]}".to_vec(),
+    ]
+    assert holds(.Responses, responses, b"User: patch it\n\nTool call apply_patch: *** Begin Patch\n\nTool result: ok\n\nAssistant: Patched.\n\n")?
+    // Chat: the system message drops.
+    let chat: Vec<Vec<u8>> = [
+        b"{\"role\":\"system\",\"content\":\"rules\"},{\"role\":\"user\",\"content\":\"run\"}".to_vec(),
+        b"{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"content\":\"done\",\"tool_call_id\":\"c1\"}".to_vec(),
+    ]
+    assert holds(.Chat, chat, b"User: run\n\nTool call shell: {}\n\nTool result: done\n\n")?
+}
+
+test "a transcript keeps the ends of a long result, and the newest entries of its budget" {
+    let long: Vec<u8> = []
+    for i in 0..5000 { long.push(if i < 2000 { 'a' } else if i < 3000 { 'b' } else { 'c' }) }
+    let segment = b"{\"role\":\"user\",\"content\":\"first\"},{\"role\":\"tool\",\"content\":\"".to_vec()
+    segment.push_bytes(long)
+    segment.push_bytes(b"\"}")
+    let history: Vec<Vec<u8>> = [move segment]
+    let out = transcript(.Chat, history, 4040)?
+    assert std.bytes.find(out, 0, out.len(), b" The 1 oldest entries are left out") < out.len()
+    assert std.bytes.find(out, 0, out.len(), b"User: first") == out.len()
+    let kept = b"Tool result: ".to_vec()
+    kept.push_bytes(long[..2000])
+    kept.push_bytes(b"\n[1000 bytes left out]\n")
+    kept.push_bytes(long[3000..])
+    kept.push_bytes(b"\n\n</transcript>")
+    assert std.bytes.ends_with(out, kept)
+}
+
+const SEGMENTS: [str; 9] = [
+    "{\"role\":\"user\",\"content\":[{\"type\":\"compaction\",\"content\":\"Earlier\"},{\"type\":\"text\",\"text\":\"look\"}]}",
+    "{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"h\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"a\":1}}]}",
+    "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"missing\"}],\"is_error\":true}]}",
+    "{\"type\":\"reasoning\",\"encrypted_content\":\"e\"},{\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"input\":\"p\"},{\"type\":\"custom_tool_call_output\",\"output\":\"ok\"}",
+    "{\"type\":\"function_call\",\"name\":\"n\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"output\":[{\"type\":\"input_text\",\"text\":\"o\"}]}",
+    "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{}\"}}]}",
+    "{\"role\":\"tool\",\"content\":\"done\",\"tool_call_id\":\"c1\"}",
+    "{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"said\"}]},{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"n\",\"arguments\":{\"a\":1}}",
+    "{\"type\":\"function_result\",\"call_id\":\"c1\",\"name\":\"n\",\"result\":[{\"type\":\"text\",\"text\":\"r\"}]}",
+]
+
+test "fuzz: the texts of a damaged history are refused, or end as they start" (seed: u64) {
+    verify.property(seed: seed, trials: 3000) { mut t =>
+        let history: Vec<Vec<u8>> = []
+        for _ in 0..t.pick(5) {
+            let segment = std.bytes.of_str(SEGMENTS[t.pick(SEGMENTS.len())])
+            if t.pick(3) == 0 {
+                let at = t.pick(segment.len())
+                match t.pick(3) {
+                    0 => { segment[at] = t.draw<u8>() },
+                    1 => { segment[at] = b"{}[]\",:\\"[t.pick(8)] },
+                    _ => { segment.truncate(at + 1) },
+                }
+            }
+            history.push(move segment)
+        }
+        // A summary asks with the same history, and its message names the files that the history read.
+        let asks: Vec<u8> = []
+        if (try push_summary_request(mut asks, history)).is_ok() && !std.bytes.is_valid_utf8(asks) && history.all({ h => std.bytes.is_valid_utf8(h) }) { return false }
+        let message: Vec<u8> = []
+        if (try push_summary_message(mut message, history, b"notes")).is_ok() && message.is_empty() { return false }
+        let most = t.pick(200)
+        let out = match try transcript(PROTOCOLS[t.pick(4)], history, most) {
+            .Ok(text) => text,
+            .Err(_) => { return true },
+        }
+        std.bytes.starts_with(out, std.bytes.of_str(INTRO)) && std.bytes.ends_with(out, b"</transcript>")
+    }
+}
