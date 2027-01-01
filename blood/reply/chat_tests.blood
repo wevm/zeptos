@@ -1,0 +1,76 @@
+// The messages of a Chat Completions request against the bodies in tests/oracle/openai-chat/writer, which an independent client wrote
+// (that directory's README). tests/openai_chat.zig compares the Zig writer with the same bodies. No harness sends `tool_choice`,
+// `parallel_tool_calls` or `max_completion_tokens`, so Blood has no writer for them, and the bodies here leave them out.
+namespace reply
+
+fn push_said(mut out: Vec<u8>, role: core.protocol.chat.Role, text: str) {
+    if !out.is_empty() { out.push(',') }
+    core.protocol.chat.push_text_message(mut out, role, std.bytes.of_str(text))
+}
+
+/// A reply with `text`, unless it is empty, and `calls`, each an id, a name, an input and a result.
+fn replied(text: str, calls: [(str, str, str, str)]) -> Reply fails { Error } {
+    let r = Reply.new(1 << 16, 1 << 16, 8)
+    r.reset(.Chat, [0; 16])
+    if !text.is_empty() {
+        r.accept(.Text(core.text.Range { start: 0, end: text.len().to_u32() }), std.bytes.of_str(text))?
+        r.accept(.BlockStop, b"")?
+    }
+    for call in calls {
+        let (id, name, input, _) = call
+        let texts = std.bytes.of_str(id)
+        let id_end = texts.len().to_u32()
+        texts.push_bytes(name)
+        let name_end = texts.len().to_u32()
+        texts.push_bytes(input)
+        r.accept(.ToolStart { id: core.text.Range { start: 0, end: id_end }, name: core.text.Range { start: id_end, end: name_end } }, texts)?
+        r.accept(.ToolInput(core.text.Range { start: name_end, end: texts.len().to_u32() }), texts)?
+        r.accept(.BlockStop, texts)?
+    }
+    for i in 0..calls.len() { r.set_result(i, std.bytes.of_str(calls[i].3))? }
+    move r
+}
+
+/// Adds the assistant message of `r`, and the results of its calls.
+fn push_round(mut out: Vec<u8>, r: Reply) {
+    out.push(',')
+    r.push_chat_message(mut out)
+    if r.calls.is_empty() { return }
+    out.push(',')
+    r.push_tool_messages(mut out)
+}
+
+test "texts are the oracle's messages" {
+    let out: Vec<u8> = []
+    push_said(mut out, .System, "You are terse.")
+    push_said(mut out, .User, "hi")
+    assert out == b"{\"role\":\"system\",\"content\":\"You are terse.\"},{\"role\":\"user\",\"content\":\"hi\"}"
+    out.clear()
+    push_said(mut out, .User, "first")
+    push_said(mut out, .Assistant, "reply with \"quotes\"\nand a newline é \x01 \\ end")
+    push_said(mut out, .User, "second\ttab")
+    assert out == std.bytes.of_str("{\"role\":\"user\",\"content\":\"first\"},{\"role\":\"assistant\",\"content\":\"reply with \\\"quotes\\\"\\nand a newline é \\u0001 \\\\ end\"},{\"role\":\"user\",\"content\":\"second\\ttab\"}")
+}
+
+test "a round of one call is the oracle's messages" {
+    let out: Vec<u8> = []
+    push_said(mut out, .System, "Use tools.")
+    push_said(mut out, .User, "Weather in Lisbon?")
+    push_round(mut out, replied("", [("call_weather_1", "weather", "{\"city\":\"Lisbon\"}", "18C and sunny")])?)
+    push_round(mut out, replied("It is 18C and sunny.", [])?)
+    push_said(mut out, .User, "Thanks")
+    assert out == b"{\"role\":\"system\",\"content\":\"Use tools.\"},{\"role\":\"user\",\"content\":\"Weather in Lisbon?\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_weather_1\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Lisbon\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"18C and sunny\",\"tool_call_id\":\"call_weather_1\"},{\"role\":\"assistant\",\"content\":\"It is 18C and sunny.\"},{\"role\":\"user\",\"content\":\"Thanks\"}"
+}
+
+test "a round of two calls is the oracle's messages" {
+    let out: Vec<u8> = []
+    push_said(mut out, .System, "Be careful.")
+    push_said(mut out, .User, "Read the note and list files.")
+    let calls = [
+        ("call_read_1", "read_file", "{\"path\":\"notes/a \\\"b\\\".txt\"}", "line one\nline \"two\""),
+        ("call_shell_2", "shell", "{\"command\":\"ls -la\"}", "a.txt\nb.txt"),
+    ]
+    push_round(mut out, replied("Checking both.", calls)?)
+    push_said(mut out, .User, "go on")
+    assert out == b"{\"role\":\"system\",\"content\":\"Be careful.\"},{\"role\":\"user\",\"content\":\"Read the note and list files.\"},{\"role\":\"assistant\",\"content\":\"Checking both.\",\"tool_calls\":[{\"id\":\"call_read_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"notes/a \\\\\\\"b\\\\\\\".txt\\\"}\"}},{\"id\":\"call_shell_2\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"ls -la\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"line one\\nline \\\"two\\\"\",\"tool_call_id\":\"call_read_1\"},{\"role\":\"tool\",\"content\":\"a.txt\\nb.txt\",\"tool_call_id\":\"call_shell_2\"},{\"role\":\"user\",\"content\":\"go on\"}"
+}
