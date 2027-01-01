@@ -168,6 +168,8 @@ pub const Engine = struct {
     journal_on: bool = false,
     /// The hooks of a steer have yet to answer.
     asking: bool = false,
+    /// The host has yet to answer a `store`.
+    storing: bool = false,
     /// A turn runs, whose request is `request_id`.
     running: bool = false,
     model: []const u8 = default_model,
@@ -265,6 +267,7 @@ pub const Engine = struct {
         self.journal_on = flags & 8 != 0;
         self.asking = flags & 16 != 0;
         self.running = flags & 32 != 0;
+        self.storing = flags & 128 != 0;
         self.model = from.text();
         self.request_id = from.text();
         self.effort = from.text();
