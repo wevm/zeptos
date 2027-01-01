@@ -1,0 +1,63 @@
+// What tests/engine/chat.zig reads: a Chat Completions stream through the framer and the reducer. tests/engine/library.sh adds this file
+// to `blood/capi` in a copy of the tree.
+namespace capi
+
+fn push_record(mut out: Vec<u8>, number: u32, kind: u8, a: [u8], b: [u8]) {
+    out.push_u32_le(number)
+    out.push(kind)
+    for text in [a.to_vec(), b.to_vec()] {
+        out.push_u32_le(text.len().to_u32())
+        out.push_bytes(text)
+    }
+}
+
+/// Reduces `body`, which arrives `first` bytes and then `rest` at a time. Each output is a record: the number of its event, a kind, and
+/// two texts. The reply's end adds its usage, and an error ends the records with its name.
+fn chat_records(mut out: Vec<u8>, first: u64, rest: u64, body: [u8]) fails { core.sse.EventTooLarge } {
+    let framer = core.sse.Framer.new(65_536)
+    let r = core.protocol.chat.Reducer.new(16, 16_384)
+    let number: u32 = 0
+    let at: u64 = 0
+    let size = first
+    while at < body.len() {
+        let to = std.num.min(body.len(), at + size)
+        framer.push(body[at..to])?
+        at = to
+        size = rest
+        while framer.next()? is .Some(event) {
+            number += 1
+            r.accept(event.data) catch { e => {
+                push_record(mut out, number, 10, std.bytes.of_str("${e}"), b"")
+                return
+            } }
+            for output in r.outputs {
+                match output {
+                    .Text(t) => push_record(mut out, number, 0, t.of(r.texts), b""),
+                    .Thinking(t) => push_record(mut out, number, 1, t.of(r.texts), b""),
+                    .Signature(t) => push_record(mut out, number, 2, t.of(r.texts), b""),
+                    .RedactedThinking(t) => push_record(mut out, number, 3, t.of(r.texts), b""),
+                    .ToolStart { id, name } => push_record(mut out, number, 4, id.of(r.texts), name.of(r.texts)),
+                    .ToolInput(t) => push_record(mut out, number, 5, t.of(r.texts), b""),
+                    .Compaction { content, signature } => push_record(mut out, number, 6, content.of(r.texts), signature.of(r.texts)),
+                    .BlockStop => push_record(mut out, number, 7, b"", b""),
+                    .Finished { reason, raw, usage } => {
+                        push_record(mut out, number, 8, raw.of(r.texts), b"filtered"[..if reason == .ContentFilter { 8 } else { 0 }])
+                        for n in [usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens] { out.push_u64_le(n) }
+                        return
+                    },
+                    .Failed { raw, message } => {
+                        push_record(mut out, number, 9, raw.of(r.texts), message.of(r.texts))
+                        return
+                    },
+                }
+            }
+        }
+    }
+}
+
+@export("zeptos_blood_chat_records")
+pub fn probe_chat_records(reply: u64, first: u64, rest: u64, body: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    chat_records(mut out, first, rest, body) catch { core.sse.EventTooLarge { .. } => { push_record(mut out, 0, 10, b"EventTooLarge", b"") } }
+    Shim.give(reply, out)
+}
