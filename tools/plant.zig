@@ -496,13 +496,13 @@ const Copier = struct {
         if (!target.isMethod()) return false;
         // A call on a value. The type of the parameter or the field before the dot decides, and a name that only one
         // type has as a method needs none.
-        const kind = self.typeBefore(item, path) orelse return self.methods.get(target.last).? == 1;
+        const kind = self.typeBefore(item, text, path) orelse return self.methods.get(target.last).? == 1;
         return std.mem.eql(u8, kind, target.owner());
     }
 
     /// The type of what stands before a call: a parameter of `item` or a field of one, or else a field whose name has one
-    /// type in all structs.
-    fn typeBefore(self: *Copier, item: Item, path: []const u8) ?[]const u8 {
+    /// type in all structs. A local that took the value of a field has that field's type.
+    fn typeBefore(self: *Copier, item: Item, text: []const u8, path: []const u8) ?[]const u8 {
         var words = std.mem.splitScalar(u8, path[0 .. path.len - 1], '.');
         var last = words.first();
         var kind: ?[]const u8 = for (item.params) |param| {
@@ -510,6 +510,16 @@ const Copier = struct {
             const space = std.mem.findScalarLast(u8, name, ' ');
             if (std.mem.eql(u8, name[if (space) |i| i + 1 else 0..], last)) break typeOf(param);
         } else null;
+        for ([_][]const u8{ "replace", "take" }) |name| {
+            if (kind != null) break;
+            const taken = self.arena.print("let {s} = std.mem.{s}(mut ", .{ last, name }) catch return null;
+            const at = (std.mem.find(u8, text, taken) orelse continue) + taken.len;
+            var end = at;
+            while (end < text.len and (isWord(text[end]) or text[end] == '.')) end += 1;
+            // What it took stands at `at`, and cannot be a local that took its own value.
+            const from = self.arena.print("{s}.", .{text[at..end]}) catch return null;
+            if (!std.mem.startsWith(u8, from, last)) kind = self.typeBefore(item, "", from);
+        }
         const local = kind == null;
         while (words.next()) |word| {
             last = word;
