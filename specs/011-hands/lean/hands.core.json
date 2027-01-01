@@ -1,84 +1,84 @@
 {
-  "about": "Planted bugs in src/core/hands. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
-  "file": "src/core/hands",
+  "about": "Planted bugs in src/core/hands/hands.blood. Each must fail the comparison with the Lean model (tests/labs/hands/model.blood). One build holds them all (tools/plant.zig).",
+  "file": "src/core/hands/hands.blood",
   "code": [
     {
       "id": "resend_unknown",
       "breaks": "H2",
-      "find": "                c.phase = .unknown;\n                return .none;\n            }",
-      "replace": "                c.runtime = state.runtime;\n                c.phase = .sent;\n                return .{ .send = x };\n            }"
+      "find": "                c.phase = if c.runtime == s.runtime { .Sent } else { .Unknown }\n                if c.phase == .Sent { .Resume(call) } else { .None }\n",
+      "replace": "                let same = c.runtime == s.runtime\n                c.runtime = s.runtime\n                c.phase = .Sent\n                if same { .Resume(call) } else { .Send(call) }\n"
     },
     {
       "id": "send_on_any_connection",
       "breaks": "H2",
-      "find": "            if (c.conn == state.conn) {\n                if (c.phase == .sent) return .none;",
-      "replace": "            if (c.runtime == state.runtime) {\n                if (c.phase == .sent) return .none;"
+      "find": "            if c.conn == s.conn {\n",
+      "replace": "            if c.runtime == s.runtime {\n"
     },
     {
       "id": "lost_as_value",
       "breaks": "H3",
-      "find": "                .not_received => .not_dispatched,",
-      "replace": "                .not_received => .value,"
+      "find": "    if reply is .Some(.NotReceived) { .NotDispatched } else { .Value }\n",
+      "replace": "    .Value\n"
     },
     {
       "id": "deadline_unsent",
       "breaks": "H3",
-      "find": "            if (c.phase != .sent) return .none;\n            c.phase = .unknown;",
-      "replace": "            if (c.phase == .done) return .none;\n            c.phase = .unknown;"
+      "find": "        .Deadline(call) => { s.advance(call, .Sent, .Unknown) },\n",
+      "replace": "        .Deadline(call) => { if s.calls[call.to_u64()].phase != .Done { s.calls[call.to_u64()].phase = .Unknown } },\n"
     },
     {
       "id": "skip_record",
       "breaks": "H4",
-      "find": "            c.phase = .recording;\n            c.conn",
-      "replace": "            c.phase = .recorded;\n            c.conn"
+      "find": "            c.phase = .Recording\n",
+      "replace": "            c.phase = .Recorded\n"
     },
     {
       "id": "ack_unstored",
       "breaks": "H5",
-      "find": "            c.phase = .replied;\n",
-      "replace": "            c.phase = .stored;\n"
+      "find": "            s.calls[at].phase = .Replied\n",
+      "replace": "            s.calls[at].phase = .Stored\n"
     },
     {
       "id": "forget_pending",
       "breaks": "H6",
-      "find": "            return .{ .resume_call = x };",
-      "replace": "            return .none;"
+      "find": "                if c.phase == .Sent { .Resume(call) } else { .None }\n",
+      "replace": "                .None\n"
     },
     {
       "id": "forget_connection",
       "breaks": "H6",
-      "find": "            c.conn = state.conn;\n            // H2, H3",
-      "replace": "            // H2, H3"
+      "find": "                c.conn = s.conn\n",
+      "replace": ""
     },
     {
       "id": "commit_twice",
       "breaks": "H6",
-      "find": "            c.phase = .done;\n",
+      "find": "            c.phase = .Done\n",
       "replace": ""
     },
     {
       "id": "reply_after_deadline",
       "breaks": "H3",
-      "find": "            if (c.phase != .sent or !state.up) return .none;",
-      "replace": "            if ((c.phase != .sent and c.phase != .unknown) or !state.up) return .none;"
+      "find": "            if s.calls[at].phase != .Sent || !s.up { return .None }\n",
+      "replace": "            if s.calls[at].phase != .Sent && s.calls[at].phase != .Unknown || !s.up { return .None }\n"
     },
     {
       "id": "reply_while_down",
       "breaks": "H6",
-      "find": "            if (c.phase != .sent or !state.up) return .none;",
-      "replace": "            if (c.phase != .sent) return .none;"
+      "find": "            if s.calls[at].phase != .Sent || !s.up { return .None }\n",
+      "replace": "            if s.calls[at].phase != .Sent { return .None }\n"
     },
     {
       "id": "next_call",
       "breaks": "H9",
-      "find": "@intCast(r.id - 1)",
-      "replace": "@intCast(r.id % state.calls.len)"
+      "find": "            let at = id - 1\n",
+      "replace": "            let at = id % s.calls.len()\n"
     },
     {
       "id": "reuse_connection",
       "breaks": "H2",
-      "find": "            state.conn += 1;\n",
-      "replace": "            state.conn = 1;\n"
+      "find": "            s.conn += 1\n",
+      "replace": "            s.conn = 1\n"
     }
   ]
 }

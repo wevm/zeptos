@@ -1,12 +1,12 @@
 {
-  "about": "Planted bugs in src/core/hands.zig, one per law of specs/011-hands/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/hands.zig",
+  "about": "Planted bugs in src/core/hands/hands.blood, one per law of specs/011-hands/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/hands/hands.blood",
   "code": [
     {
       "id": "leak_key",
       "breaks": "H1",
-      "find": "    try out.raw(\",\\\"operation\\\":\");",
-      "replace": "    try out.raw(\",\\\"authorization\\\":\\\"Bearer\\\",\\\"operation\\\":\");",
+      "find": "    out.push_bytes(\",\\\"operation\\\":\")\n",
+      "replace": "    out.push_bytes(\",\\\"authorization\\\":\\\"Bearer\\\",\\\"operation\\\":\")\n",
       "check": [
         "replay"
       ]
@@ -14,8 +14,8 @@
     {
       "id": "resend_unknown",
       "breaks": "H2",
-      "find": "                c.phase = .unknown;\n                return .none;",
-      "replace": "                c.phase = .sent;\n                return .{ .send = x };",
+      "find": "                c.phase = if c.runtime == s.runtime { .Sent } else { .Unknown }\n                if c.phase == .Sent { .Resume(call) } else { .None }\n",
+      "replace": "                let same = c.runtime == s.runtime\n                c.phase = .Sent\n                if same { .Resume(call) } else { .Send(call) }\n",
       "check": [
         "test"
       ]
@@ -23,8 +23,8 @@
     {
       "id": "cross_replies",
       "breaks": "H3",
-      "find": "                .not_received => .not_dispatched,",
-      "replace": "                .not_received => .value,",
+      "find": "    if reply is .Some(.NotReceived) { .NotDispatched } else { .Value }\n",
+      "replace": "    .Value\n",
       "check": [
         "sim",
         "-Dsim=hands"
@@ -33,22 +33,22 @@
     {
       "id": "skip_record",
       "breaks": "H4",
-      "find": "            return .{ .record = .{ .call = x, .runtime = state.runtime } };",
-      "replace": "            c.phase = .sent;\n            return .{ .send = x };",
+      "find": "            .Record { call, runtime: s.runtime }\n",
+      "replace": "            c.phase = .Sent\n            .Send(call)\n",
       "unreachable": "bindings/zig/host/hand.zig keeps the ledger in memory and the journal holds the call's intent before the tool operation reaches it (J3, scenario:tool-ask-none), so a record move then a send move writes the same frames as a send move alone"
     },
     {
       "id": "ack_before_store",
       "breaks": "H5",
-      "find": "            return .{ .store = .{ .call = x, .reply = r.reply } };",
-      "replace": "            return .{ .ack = x };",
+      "find": "            return .Store { call: at.to_u32(), reply }\n",
+      "replace": "            return .Ack(at.to_u32())\n",
       "unreachable": "bindings/zig/host/hand.zig keeps the ledger in memory, steps `stored` as soon as it holds the reply, and acks only on the `.ack` that `act` returns after that, so the store plan this replaces is never read. A brain that dies after the ack resumes the call interrupted (J4, scenario:store-fails-log-resume)"
     },
     {
       "id": "forget_pending",
       "breaks": "H6",
-      "find": "            c.phase = .sent;\n            return .{ .resume_call = x };",
-      "replace": "            return .none;",
+      "find": "                c.phase = if c.runtime == s.runtime { .Sent } else { .Unknown }\n                if c.phase == .Sent { .Resume(call) } else { .None }\n",
+      "replace": "                if c.runtime != s.runtime { c.phase = .Unknown }\n                .None\n",
       "check": [
         "sim",
         "-Dsim=hands"
@@ -57,8 +57,8 @@
     {
       "id": "mangle_runtime",
       "breaks": "H9",
-      "find": "            const x: u32 = @intCast(r.id - 1);",
-      "replace": "            const x: u32 = @intCast(r.id % state.calls.len);",
+      "find": "            let at = id - 1\n",
+      "replace": "            let at = id % s.calls.len()\n",
       "check": [
         "sim",
         "-Dsim=hands"

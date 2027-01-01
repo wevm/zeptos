@@ -1,65 +1,65 @@
 {
-  "about": "Planted bugs in src/hand/memory.blood. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "about": "Planted bugs in src/hand/memory.blood. Each must fail the comparison with the Lean model (tests/labs/hands/memory.blood). One build holds them all (tools/plant.zig).",
   "file": "src/hand/memory.blood",
   "code": [
     {
       "id": "forget_id",
       "breaks": "H3",
-      "find": "            m.forgotten = @max(m.forgotten, oldest.id);\n",
+      "find": "        m.forgotten = std.num.max(m.forgotten, oldest.key.id)\n",
       "replace": ""
     },
     {
       "id": "lower_mark",
       "breaks": "H3",
-      "find": "            m.forgotten = @max(m.forgotten, oldest.id);\n",
-      "replace": "            m.forgotten = oldest.id;\n"
+      "find": "        m.forgotten = std.num.max(m.forgotten, oldest.key.id)\n",
+      "replace": "        m.forgotten = oldest.key.id\n"
     },
     {
       "id": "lose_range",
       "breaks": "H2",
-      "find": "            if (m.dropped.values()[0]) m.expire(oldest);\n",
+      "find": "        if oldest.resumable { m.expire(oldest.key) }\n",
       "replace": ""
     },
     {
       "id": "keep_newest_only",
       "breaks": "H5",
-      "find": "        while (m.retained.count() > 1 and (m.retained.count() > o.max_kept or",
-      "replace": "        while (m.retained.count() > 0 and (m.retained.count() > o.max_kept or"
+      "find": "while m.kept.len() > 1 && (",
+      "replace": "while m.kept.len() > 0 && ("
     },
     {
       "id": "drop_newest",
       "breaks": "H5",
-      "find": "            const oldest = m.retained.keys()[0];\n",
-      "replace": "            const oldest = m.retained.keys()[m.retained.count() - 1];\n"
+      "find": "        let oldest = m.kept[0].key\n        m.forget(0)\n",
+      "replace": "        let oldest = m.kept[m.kept.len() - 1].key\n        m.forget(m.kept.len() - 1)\n"
     },
     {
       "id": "ignore_bytes",
       "breaks": "H5",
-      "find": "m.retained_bytes > o.max_kept_bytes",
-      "replace": "false"
+      "find": " || m.kept_bytes > m.bounds.kept_bytes) {",
+      "replace": ") {"
     },
     {
       "id": "ack_keeps_one",
       "breaks": "H5",
-      "find": "                if (key.id == id) m.forget(key) else i += 1;",
-      "replace": "                if (key.id == id) m.forget(key);\n                i += 1;"
+      "find": "{ if m.kept[at].key.id == id { m.forget(at) } else { at += 1 } }",
+      "replace": "{\n            if m.kept[at].key.id == id { m.forget(at) }\n            at += 1\n        }"
     },
     {
       "id": "repeat_runs",
       "breaks": "H2",
-      "find": "        if (runs) return .runs;\n        const id = ",
-      "replace": "        if (runs and key.id == 0) return .runs;\n        const id = "
+      "find": "    if runs { return .Runs }\n    for range",
+      "replace": "    if runs && key.id == 0 { return .Runs }\n    for range"
     },
     {
       "id": "range_end",
       "breaks": "H2",
-      "find": "            if (id <= range.last) return .not_kept;",
-      "replace": "            if (id < range.last) return .not_kept;"
+      "find": "if !is_before(range.last, key) { return .NotKept }",
+      "replace": "if is_before(key, range.last) { return .NotKept }"
     },
     {
       "id": "two_holders",
       "breaks": "H9",
-      "find": "            if (kept != null) return .not_kept;\n",
+      "find": "        if found.is_some() { return .NotKept }\n",
       "replace": ""
     },
     {
@@ -71,20 +71,20 @@
     {
       "id": "widest_gap",
       "breaks": "H2",
-      "find": "            if (range.first - ranges.items[i - 1].last <",
-      "replace": "            if (range.first - ranges.items[i - 1].last >"
+      "find": "        if is_before(gap, least) {\n",
+      "replace": "        if is_before(least, gap) {\n"
     },
     {
       "id": "join_first",
       "breaks": "H2",
-      "find": "        ranges.items[best - 1].last = ranges.orderedRemove(best).last;",
-      "replace": "        _ = ranges.orderedRemove(best);"
+      "find": "    m.join(best)\n",
+      "replace": "    let _ = m.expired.try_remove(best)\n"
     },
     {
       "id": "plain_reserves",
       "breaks": "H2",
-      "find": ".dropped.get(key)) |resumable| if (resumable) return .not_kept;",
-      "replace": ".dropped.get(key)) |_| return .not_kept;"
+      "find": " && m.dropped[at].resumable { return .NotKept }",
+      "replace": " { return .NotKept }"
     }
   ]
 }

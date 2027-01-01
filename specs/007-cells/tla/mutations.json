@@ -1,11 +1,11 @@
 {
-  "about": "Planted bugs in src/core/cells.zig, one per law of specs/007-cells/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/cells.zig",
+  "about": "Planted bugs in src/core/cells/cells.blood, one per law of specs/007-cells/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/cells/cells.blood",
   "code": [
     {
       "id": "observe_twice",
       "breaks": "C1",
-      "find": "            if (slot.observer != no_call) return .{ .slot = @intCast(at), .result = .observed, .call = wait.call };\n",
+      "find": "            if cell.observer.is_some() {\n                plan.answer = .Observed\n                plan.call = .Some(call)\n                return plan\n            }\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -15,15 +15,15 @@
     {
       "id": "resolve_while_busy",
       "breaks": "C2",
-      "find": "            if (slot.busy) {\n                slot.settled += 1;\n            } else {",
-      "replace": "            if (false) {\n                slot.settled += 1;\n            } else {",
+      "find": "            let plan = Plan { slot, resolve: !cell.busy }\n            if cell.busy { cell.settled += 1 }\n",
+      "replace": "            let plan = Plan { slot, resolve: true }\n",
       "unreachable": "both hosts answer a cell operation in one synchronous call (bindings/zig/host/cell.zig, bindings/ts/src/internal/Cell.ts), so a nested call never settles while one is in flight, and a cell that spins 1.5 s after its first answer still ends the same"
     },
     {
       "id": "take_twice",
       "breaks": "C3",
-      "find": "                slot.* = .{};\n                return .{ .slot = @intCast(at), .result = .ended,",
-      "replace": "                return .{ .slot = @intCast(at), .result = .ended,",
+      "find": "                s.slots[at] = Slot {}\n                plan.stop",
+      "replace": "                if !cell.ended { s.slots[at] = Slot {} }\n                plan.stop",
       "check": [
         "scenarios",
         "-Dscenario=codex-cells"
@@ -32,8 +32,8 @@
     {
       "id": "ended_as_running",
       "breaks": "C4",
-      "find": ".result = .ended, .call = wait.call, .free = true",
-      "replace": ".result = .yielded, .call = wait.call, .free = true",
+      "find": "plan.answer = if cell.ended { .Ended }",
+      "replace": "plan.answer = if cell.ended { .Yielded }",
       "check": [
         "scenarios",
         "-Dscenario=codex-cells"
@@ -42,8 +42,8 @@
     {
       "id": "drop_ended",
       "breaks": "C5",
-      "find": "                    slot.* = .{};\n                }\n                return plan;",
-      "replace": "                    slot.* = .{};\n                } else slot.* = .{};\n                return plan;",
+      "find": "if watched { Slot {} } else { Slot { id: cell.id, ended: true } }",
+      "replace": "Slot {}",
       "check": [
         "scenarios",
         "-Dscenario=codex-cells"
@@ -52,15 +52,15 @@
     {
       "id": "keep_nested",
       "breaks": "C6",
-      "find": "slot.* = .{ .id = slot.id, .ended = true, .observer = slot.observer };",
-      "replace": "slot.* = .{ .id = slot.id, .ended = true, .observer = slot.observer, .nested = slot.nested };",
-      "unreachable": "a cancelled nested call loses its op id in src/cells/cells.zig, so no answer settles it, and an ended cell's nested count is never read before a wait frees the slot"
+      "find": "Slot { id: cell.id, ended: true }",
+      "replace": "Slot { id: cell.id, ended: true, nested: cell.nested }",
+      "unreachable": "a cancelled nested call loses its op id in src/cells/cells.blood, so no answer settles it, and an ended cell's nested count is never read before a wait frees the slot"
     },
     {
       "id": "end_keeps_cells",
       "breaks": "C7",
-      "find": "                plan.dropped |= @as(u16, 1) << @intCast(i);\n                slot.* = .{};",
-      "replace": "                plan.dropped |= @as(u16, 1) << @intCast(i);\n                slot.observer = no_call;\n                slot.timer = false;",
+      "find": "                s.slots[i] = Slot {}\n            }\n            plan\n",
+      "replace": "                s.slots[i].observer = .None\n                s.slots[i].timer = false\n            }\n            plan\n",
       "check": [
         "scenarios",
         "-Dscenario=codex-cells"
@@ -69,8 +69,8 @@
     {
       "id": "no_cap",
       "breaks": "C8",
-      "find": "    for (state.slots[0..state.limit], 0..) |slot, i| if (slot.id == 0) return @intCast(i);\n    return null;\n",
-      "replace": "    for (state.slots[0..state.limit], 0..) |slot, i| if (slot.id == 0) return @intCast(i);\n    return 0;\n",
+      "find": "    for i in 0..s.limit.to_u64() { if s.slots[i].id == 0 { return .Some(i) } }\n    .None\n",
+      "replace": "    for i in 0..s.limit.to_u64() { if s.slots[i].id == 0 { return .Some(i) } }\n    .Some(0)\n",
       "check": [
         "scenarios",
         "-Dscenario=claude-cells-queue"
@@ -79,15 +79,15 @@
     {
       "id": "no_pump",
       "breaks": "C9",
-      "find": "            if (slot.settled > 0) {\n                slot.settled -= 1;",
-      "replace": "            if (false) {\n                slot.settled -= 1;",
+      "find": "            cell.busy = cell.settled > 0\n",
+      "replace": "            cell.busy = false\n",
       "unreachable": "the same synchronous cell operations: no settled call ever waits behind one in flight, so nothing needs pumping"
     },
     {
       "id": "forget_timer",
       "breaks": "C10",
-      "find": "            slot.observer = wait.call;\n            slot.timer = true;\n            slot.holding = false;\n            return .{ .slot = @intCast(at), .timer = .yield };",
-      "replace": "            slot.observer = wait.call;\n            slot.holding = false;\n            return .{ .slot = @intCast(at) };",
+      "find": "            s.slots[at].timer = true\n            s.slots[at].holding = false\n            plan.timer = .Yield\n",
+      "replace": "            s.slots[at].holding = false\n",
       "check": [
         "scenarios",
         "-Dscenario=codex-cells"
@@ -96,8 +96,8 @@
     {
       "id": "no_queue",
       "breaks": "C11",
-      "find": "                const result: Result = if (observed(state)) .queued else .full;\n",
-      "replace": "                const result: Result = .full;\n",
+      "find": "if s.observed() { .Queued } else { .Full }",
+      "replace": ".Full",
       "check": [
         "scenarios",
         "-Dscenario=claude-cells-queue"
