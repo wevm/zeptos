@@ -1258,7 +1258,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
-    }), .filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain this")) |f| b.dupeStrings(&.{f}) else &.{} });
+    }), .filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain one of these texts, split at each |")) |f| sdkFilters(b, f) else &.{} });
     const sdk_run = b.addRunArtifact(sdk_tests);
     test_step.dependOn(&sdk_run.step);
     b.step("sdk", "The Zig SDK's integration tests against zeptos-mock, with -Dsdk-filter=TEXT for some").dependOn(&sdk_run.step);
@@ -1989,6 +1989,15 @@ fn modelCheck(b: *std.Build, verdicts: Verdicts) []const *std.Build.Step {
         break :plain &dump.step;
     };
     return steps;
+}
+
+/// The texts of `-Dsdk-filter`. A test's name may hold a comma, so a `|` ends each.
+fn sdkFilters(b: *std.Build, list: []const u8) []const []const u8 {
+    std.debug.assert(list.len > 0);
+    var out: std.ArrayList([]const u8) = .empty;
+    var texts = std.mem.tokenizeScalar(u8, list, '|');
+    while (texts.next()) |text| out.append(b.allocator, b.dupe(text)) catch @panic("OOM");
+    return out.items;
 }
 
 /// Whether `name` is in the comma-separated `list`, where no list selects every name.
