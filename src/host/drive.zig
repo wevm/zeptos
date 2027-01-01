@@ -1031,8 +1031,8 @@ fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
     const there = try named.resolve(named.ctx, input.hand) orelse
         return .{ .text = steps.unknown_hand };
     std.debug.assert(there != job.hand);
-    if (!named.agent) there.beginTurn();
-    defer if (named.agent) there.restAfterCall();
+    if (named.agent) there.beginCall() else there.beginTurn();
+    defer if (named.agent) there.endCall();
     var key: u64 = undefined;
     job.hand.io.random(std.mem.asBytes(&key));
     var run: steps.Call = .init(arena, .{

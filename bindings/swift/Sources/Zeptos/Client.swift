@@ -191,7 +191,8 @@
       if unnamed > 1 {
         throw Session.InvalidOptionError(option: "hand", reason: "needs an id on each hand but one")
       }
-      if unnamed > 0 && list.contains(where: { $0.handId.flatMap { $0 } != nil && !$0.handDescribed })
+      if unnamed > 0
+        && list.contains(where: { $0.handId.flatMap { $0 } != nil && !$0.handDescribed })
       {
         throw Session.InvalidOptionError(
           option: "hand", reason: "needs a description on each hand beside one without an id")

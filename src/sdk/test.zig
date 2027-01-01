@@ -5832,6 +5832,67 @@ test "an agent saved without a second hand runs a command there, with its own ha
     } else return error.TestTimeout;
 }
 
+test "a second hand does not rest between the steps of an agent's command" {
+    // `hand-offload-twice.json`: an agent runs two commands there in turn. Each packs the files here
+    // for longer than the idle time, which the first command's end started.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    const made = try std.process.run(arena, io, .{
+        .argv = &.{
+            "sh",
+            "-c",
+            "git init -q work && cd work && " ++
+                "git -c user.name=a -c user.email=a@b commit -q --allow-empty -m one && " ++
+                "git clone -q . ../mac && echo words > draft && mkdir ../bin && " ++
+                "printf '#!/bin/sh\\ncase \"$*\" in *pack-objects*) echo pack >> %s/log; sleep 1.5;; " ++
+                "esac\\nexec %s \"$@\"\\n' \"${PWD%/work}\" \"$(command -v git)\" > ../bin/git && " ++
+                "chmod +x ../bin/git",
+        },
+        .cwd = .{ .path = root },
+    });
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, made.term);
+    var mock: Mock = try .startIn("script", "zeptos/hand-offload-twice.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{
+                .command = try arena.print(
+                    "PATH={s}/bin:$PATH exec {s} hand --stdio -C {s}/work 2>/dev/null",
+                    .{ root, zeptos_bin, root },
+                ),
+                .scope = .isolate,
+                .workspace = try arena.print("{s}/work", .{root}),
+            }),
+            zeptos.plugins.hand(.{
+                .command = try arena.print(
+                    "echo start >> {s}/log; exec {s} hand --stdio -C {s}/mac 2>/dev/null",
+                    .{ root, zeptos_bin, root },
+                ),
+                .description = "A Mac with Xcode.",
+                .id = "mac",
+                .idle_ms = 500,
+                .workspace = try arena.print("{s}/mac", .{root}),
+            }),
+            zeptos.plugins.codeMode(),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude", .max_depth = 2 });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "start", .request_id = "r1" });
+    while (try session.next()) |_| {}
+    // The hand may rest between the two commands, but a start after the last pack is mid-command.
+    const log = try tmp.dir.readFileAlloc(io, "log", arena, .limited(64));
+    try testing.expectEqual(2, std.mem.count(u8, log, "pack\n"));
+    try testing.expect(std.mem.endsWith(u8, log, "pack\n"));
+}
+
 test "a steer and a turn's end do not wait for another agent's call on the hand" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

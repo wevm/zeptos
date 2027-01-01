@@ -428,7 +428,9 @@ pub const Hand = struct {
     idle_ms: ?u32 = null,
     /// The session's turn used the hand and has not ended.
     in_turn: bool = false,
-    /// The task that parks the hand, which only the session's thread starts and cancels.
+    /// How many `run_on_hand` calls of agents use the hand. Each pauses between its requests.
+    agent_calls: u32 = 0,
+    /// The task that parks the hand.
     idle: ?std.Io.Future(void) = null,
     /// The ledger of the requests, which `core.hands` decides for. A request's slot is its call in
     /// the ledger, and its frames carry the id in its flight.
@@ -864,10 +866,23 @@ pub const Hand = struct {
         if (self.leaveTurn()) self.restLater();
     }
 
-    /// Counts `idle_ms` from here after an agent's `run_on_hand` call, unless the session's own turn
-    /// uses the hand, whose end then counts. Several agents may call it at once.
-    pub fn restAfterCall(self: *Hand) void {
+    /// Notes that an agent's `run_on_hand` call uses the hand, which then stays until `endCall`.
+    /// Several agents may call it at once.
+    pub fn beginCall(self: *Hand) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.agent_calls += 1;
+    }
+
+    /// Ends what `beginCall` began, and counts `idle_ms` from here. While the session's own turn
+    /// uses the hand, its end counts.
+    pub fn endCall(self: *Hand) void {
         self.stopIdle();
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.agent_calls -= 1;
+        }
         self.restLater();
     }
 
@@ -928,7 +943,7 @@ pub const Hand = struct {
                 self.io.sleep(.fromMilliseconds(ms), .awake) catch return;
             }
             if (self.in_turn or self.parked) return;
-            if (self.next_id != seen or self.active > 0 or self.busy) continue;
+            if (self.next_id != seen or self.active > 0 or self.busy or self.agent_calls > 0) continue;
             // A request that comes meanwhile waits for `busy`, then reaches the hand again.
             self.busy = true;
             _ = core.hands.step(&self.ledger, .dropped);
