@@ -182,19 +182,19 @@
     {
       "id": "unrun_calls_unanswered",
       "breaks": "C20",
-      "find": "if (calls > 0 and reason != .tool_calls) self.answerUnrun()",
-      "replace": "if (false) self.answerUnrun()",
+      "file": "src/engine/turn.blood",
+      "find": "    if count > 0 && reason != .ToolCalls { e.answer_unrun() }\n",
+      "replace": "",
       "check": [
         "scenarios",
         "-Dscenario=tool-unrun"
-      ],
-      "file": "src/engine.zig"
+      ]
     },
     {
       "id": "replayed_fallback_commits",
       "breaks": "C19",
-      "file": "src/engine.zig",
-      "find": "        if (logged == .compact) self.cstate.provider = self.loggedServer();\n",
+      "file": "src/engine/compact.blood",
+      "find": "    if logged == .Compact { e.comp.state.provider = e.logged_server() }\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -204,9 +204,9 @@
     {
       "id": "logged_switch_forgotten",
       "breaks": "C18",
-      "file": "src/engine.zig",
-      "find": "self.headForeign() or self.loggedSwitch()",
-      "replace": "self.headForeign()",
+      "file": "src/engine/compact.blood",
+      "find": "let foreign = e.head_foreign() || logged",
+      "replace": "let foreign = e.head_foreign() || (logged && false)",
       "check": [
         "scenarios",
         "-Dscenario=codex-switch-restart"

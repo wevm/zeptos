@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in bindings/zig/host/inbox.zig that bindings/zig/sim/inbox.zig must catch. next_in_place and lost_when_answered are bugs the sim found, and the last five are the audit's F15 and its cleanup findings. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/inbox_check.sh to fail.",
+  "about": "Planted bugs in bindings/zig/host/inbox.zig that bindings/zig/sim/inbox.zig must catch. next_in_place and lost_when_answered are bugs the sim found, and the last five are the audit's F15 and its cleanup findings. `zig build mutate -Dpackets=sim-inbox` requires the simulation to catch each.",
   "file": "bindings/zig/host/inbox.zig",
   "code": [
     {

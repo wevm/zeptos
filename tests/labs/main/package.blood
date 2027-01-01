@@ -1,0 +1,11 @@
+/// The labs as one program, which tests/labs/build.sh builds.
+Package {
+    name: "labs"
+    entry: "labs.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "graph" },
+        Dep { name: "lean" },
+        Dep { name: "turn_lab" },
+    ]
+}

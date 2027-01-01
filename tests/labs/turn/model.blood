@@ -1,0 +1,113 @@
+// The turn core against the executable model in specs/001-turn/lean/Turn.lean, whose laws hold for every cap.
+//
+// The cases are every sequence of 3 events under the smallest limits, and 6,000 seeded runs of up to 60 events. A
+// run draws its limits from 1 to 6 or 500 calls and 0 to 8 continuations, and three in four of its events from those
+// that its phase accepts, so runs reach the caps.
+namespace turn_lab
+
+const EVENTS: [core.turn.Event; 17] = [
+    .Start { schema: false, stop: false },
+    .Start { schema: false, stop: true },
+    .Start { schema: true, stop: false },
+    .Start { schema: true, stop: true },
+    .Reply(0),
+    .Reply(1),
+    .Reply(3),
+    .CutOff,
+    .ModelFailed,
+    .ToolDone,
+    .Output,
+    .Held(false),
+    .Held(true),
+    .Stopped(false),
+    .Stopped(true),
+    .Cancel,
+    .Yield,
+]
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for a in EVENTS {
+        for b in EVENTS {
+            for c in EVENTS {
+                let s = begin(mut lines, 2, 1)
+                for event in [a, b, c] { step(mut lines, mut s, event) }
+                lines.end_case()
+            }
+        }
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..6000 {
+        let calls = if rng.below(2) == 0 { rng.below(6).to_u32() + 1 } else { 500 }
+        let s = begin(mut lines, calls, rng.below(9).to_u8())
+        for _ in 0..60 {
+            let event = if rng.below(4) == 0 { EVENTS[rng.below(EVENTS.len())] } else { likely(mut rng, s.phase) }
+            step(mut lines, mut s, event)
+            // An ended run answers nothing more, and the short cases cover that.
+            if s.terminal() && rng.below(2) == 0 { break }
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+fn begin(mut lines: lean.Lines, calls: u32, continues: u8) -> core.turn.State {
+    lines.cases.push_bytes("$calls $continues")
+    core.turn.State { max_calls: calls, max_continues: continues }
+}
+
+/// An event that the phase accepts.
+fn likely(mut rng: std.rand.Rng, phase: core.turn.Phase) -> core.turn.Event {
+    match phase {
+        .Queued => EVENTS[rng.below(4)],
+        .Calling => .Reply(rng.below(4).to_u16()),
+        .Holding => .Held(rng.below(2) == 0),
+        .Stopping => .Stopped(rng.below(4) != 0),
+        .Tools => if rng.below(8) == 0 { .Output } else { .ToolDone },
+        .Completed | .Failed | .Cancelled | .Yielded => .ToolDone,
+    }
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut s: core.turn.State, event: core.turn.Event) {
+    let enforced = s.enforced
+    let plan = core.turn.step(mut s, event)
+    lines.cases.push_bytes(event_name(event))
+    lines.answers.push_bytes(phase_name(s.phase))
+    lines.answers.push_bytes(",${s.pending},${s.sent},")
+    lines.answers.push_bytes(reason_name(s.reason))
+    lines.answers.push_bytes(",${bit(s.schema)}${bit(s.output)}${bit(s.enforced)}${bit(s.stop)},${s.continues},")
+    let calls = if plan is .RunTools(n) { n } else { 0 }
+    // The model also marks an enforcement whose call is past the cap. The core answers that step with `Finished`, and
+    // the engine reports the cap before it looks at the mark. So the state shows the enforcement, and a call carries it.
+    let enforces = s.enforced && !enforced
+    if plan is .Send(enforce) && enforce != enforces { lines.answers.push_bytes("the call and the state differ on it ") }
+    lines.answers.push_bytes("${bit(plan is .Send(_))}${bit(plan == .Hold)}${bit(plan == .Finished)}")
+    lines.answers.push_bytes("${bit(enforces)}${bit(plan == .Stop)}${bit(plan == .Yielded)},$calls ")
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn event_name(event: core.turn.Event) -> str {
+    match event {
+        .Start { schema, stop } => " s${bit(schema)}${bit(stop)}",
+        .Reply(calls) => " $calls",
+        .CutOff => " cut",
+        .ModelFailed => " fail",
+        .ToolDone => " done",
+        .Output => " output",
+        .Held(notices) => " held${bit(notices)}",
+        .Stopped(blocked) => " stopped${bit(blocked)}",
+        .Cancel => " cancel",
+        .Yield => " yield",
+    }
+}
+
+fn reason_name(reason: core.turn.FailReason) -> [u8] {
+    match reason {
+        .None => b"none",
+        .Model => b"model",
+        .CutOff => b"cut_off",
+        .ModelCalls => b"model_calls",
+    }
+}

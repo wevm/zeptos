@@ -149,13 +149,13 @@
     {
       "id": "late_body_stalls",
       "breaks": "R12",
-      "find": "                if (self.http_status / 100 != 2) return self.errorBody(status, bytes);",
-      "replace": "                if (self.http_status / 100 != 2 and status != 2) return self.errorBody(status, bytes);",
+      "file": "src/engine/stream.blood",
+      "find": "if e.run.http_status / 100 != 2 {\n        if status == 0 &&",
+      "replace": "if e.run.http_status / 100 != 2 && status != 2 {\n        if status == 0 &&",
       "check": [
         "scenarios",
         "-Dscenario=retry-error-body-stall"
-      ],
-      "file": "src/engine.zig"
+      ]
     },
     {
       "id": "offline_counts",

@@ -15,6 +15,9 @@ mkdir "$tree"
 trap 'rm -rf "$tree"' EXIT
 trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$root/tools" "$tree"
+# Blood reads the package file of every member of the workspace.
+mkdir "$tree/tests"
+cp -R "$root/tests/labs" "$tree/tests"
 cp "$here/trace.blood" "$tree/src/engine/trace.blood"
 cp "$here"/engine_trace.* "$tree/src/capi"
 # The trace spec judges what a core receives, so no assertion of the engine may stop a run before it.

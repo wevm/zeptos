@@ -1,60 +1,64 @@
 {
-  "about": "Planted bugs in src/engine.zig that bindings/zig/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/streams_check.sh to fail.",
-  "file": "src/engine.zig",
+  "about": "Planted bugs in src/engine that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
+  "file": "src/engine/stream.blood",
   "code": [
     {
       "id": "unrun_call_unanswered",
       "breaks": "a call that a cut reply never ran has a result in history",
-      "find": "        if (calls > 0 and reason != .tool_calls) self.answerUnrun() catch\n            return self.fail(\"out of memory for history\", .{});\n",
+      "file": "src/engine/turn.blood",
+      "find": "    if count > 0 && reason != .ToolCalls { e.answer_unrun() }\n",
       "replace": ""
     },
     {
       "id": "malformed_arguments_sent",
       "breaks": "no host gets arguments that are not JSON",
-      "find": "            call.malformed = !try std.json.validate(self.gpa, input.items);",
-      "replace": "            call.malformed = false;"
+      "file": "src/engine/calls.blood",
+      "find": "malformed = !core.json.valid(input)",
+      "replace": "malformed = false && !core.json.valid(input)"
     },
     {
       "id": "malformed_input_runs",
       "breaks": "no call runs with another input than the model wrote",
-      "find": "        if (reason == .tool_calls) for (self.reply.calls.items) |call| if (call.malformed)",
-      "replace": "        if (false) for (self.reply.calls.items) |call| if (call.malformed)"
+      "find": "if reason == .ToolCalls && e.reply.calls.any",
+      "replace": "if false && e.reply.calls.any"
     },
     {
       "id": "retry_keeps_partial_reply",
       "breaks": "a retried reply holds nothing of the cut one (S2)",
-      "find": "        self.reply.reset();\n        self.reply.drop_blank",
-      "replace": "        self.reply.drop_blank"
+      "file": "src/engine/send.blood",
+      "find": "    e.reply.reset(e.harness().protocol(), e.chat_tag())\n",
+      "replace": "    if e.run.attempt.attempt <= 1 { e.reply.reset(e.harness().protocol(), e.chat_tag()) }\n"
     },
     {
       "id": "retry_keeps_partial_frame",
       "breaks": "a retried stream starts with an empty frame buffer (S2)",
-      "find": "        self.framer = .init(self.frame_buffer);\n        self.reducer",
-      "replace": "        if (self.attempt.attempt <= 1) self.framer = .init(self.frame_buffer);\n        self.reducer"
+      "find": "    s.framer.reset()\n    if core.families.ANTHROPIC",
+      "replace": "    if core.families.ANTHROPIC"
     },
     {
       "id": "cut_completes",
       "breaks": "a stream without its last event is retried, not taken (S2)",
-      "find": "if (bytes.len == 0) return if (self.on(.codex))",
-      "replace": "if (bytes.len == 0 and !self.reply.empty()) return self.onFinished(if (self.reply.calls.items.len > 0) .tool_calls else .stop, \"end\", .{});\n                if (bytes.len == 0) return if (self.on(.codex))"
+      "find": "    if bytes.is_empty() {\n        // Some",
+      "replace": "    if bytes.is_empty() && !e.reply.is_empty() {\n        e.on_finished(stream, if e.reply.calls.is_empty() { .Stop } else { .ToolCalls }, b\"end\", core.protocol.Usage {})\n    } else if bytes.is_empty() {\n        // Some"
     },
     {
       "id": "shared_id_kept",
       "breaks": "no two calls of history share an id",
-      "find": "            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)))",
-      "replace": "            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)) and i > self.reply.calls.items.len)"
+      "find": "!= e.reply.text(e.reply.calls[j].id) { continue }",
+      "replace": "!= e.reply.text(e.reply.calls[j].id) || i < e.reply.calls.len() { continue }"
     },
     {
       "id": "frame_never_grows",
       "breaks": "an event larger than the opening buffer reaches the reducer (S3)",
-      "find": "        if (need <= self.frame_buffer.len or need > most) return;",
-      "replace": "        if (need <= most) return;"
+      "file": "src/engine/send.blood",
+      "find": "    e.stream.reset()\n",
+      "replace": "    e.stream.reset()\n    e.stream.framer = core.sse.Framer.new(e.limits.event_bytes.to_u64())\n"
     },
     {
       "id": "scratch_never_grows",
       "breaks": "the strings of a large event decode (S3)",
-      "find": "        if (size <= self.scratch.len) return;",
-      "replace": "        if (size > 0) return;"
+      "find": "            .Ok(.Some(event)) => e.on_event(mut stream, event.data),\n",
+      "replace": "            .Ok(.Some(event)) => if event.data.len() > e.limits.scratch_bytes.to_u64() {\n                e.bad_stream(\"TooLarge\")\n            } else {\n                e.on_event(mut stream, event.data)\n            },\n"
     }
   ]
 }

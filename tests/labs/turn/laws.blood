@@ -1,0 +1,44 @@
+// The laws that a step keeps besides the model's state: what its plan may say. The graph shows neither a plan nor an
+// event that the model's world does not send, such as a start of a finished turn. So the lab gives each event to each
+// state that it reaches.
+namespace turn_lab
+
+/// The law that the core breaks from `s`, or none.
+fn broken_law(s: core.turn.State) -> Option<str> {
+    for event in EVENTS { if broken_by(s, event) is .Some(law) { return .Some("$law on $event") } }
+    if s.phase != .Yielded && !finishes(s) { return .Some("law L5") }
+    .None
+}
+
+fn broken_by(before: core.turn.State, event: core.turn.Event) -> Option<str> {
+    let s = before
+    let plan = core.turn.step(mut s, event)
+    if before.terminal() && (s.phase != before.phase || plan != .None) { return .Some("law L1") }
+    if (plan == .Finished) != (!before.terminal() && s.terminal()) { return .Some("law L1") }
+    let sends = plan is .Send(_)
+    if sends != (s.sent != before.sent) { return .Some("law L4") }
+    if sends && (s.phase != .Calling || s.pending != 0 || before.phase == .Calling) { return .Some("law L3") }
+    if (plan == .Hold) != (before.phase != .Holding && s.phase == .Holding) { return .Some("law L6") }
+    let asked = before.phase == .Holding || before.phase == .Stopping
+    if s.phase == .Completed && !before.terminal() && !asked { return .Some("law L6") }
+    if before.phase == .Holding && event == .Held(true) && !sends && s.reason != .ModelCalls { return .Some("law L6") }
+    if (plan == .Yielded) != (before.phase != .Yielded && s.phase == .Yielded) { return .Some("law L11") }
+    .None
+}
+
+/// Whether the world's own answers end the turn in a few steps: replies without calls, results, and empty answers.
+fn finishes(from: core.turn.State) -> bool {
+    let s = from
+    for _ in 0..16 {
+        let answer: core.turn.Event = match s.phase {
+            .Queued => .Start { schema: false, stop: false },
+            .Calling => .Reply(0),
+            .Holding => .Held(false),
+            .Stopping => .Stopped(false),
+            .Tools => .ToolDone,
+            .Completed | .Failed | .Cancelled | .Yielded => return true,
+        }
+        let _ = core.turn.step(mut s, answer)
+    }
+    s.terminal()
+}

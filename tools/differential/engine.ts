@@ -20,8 +20,6 @@ type Exports = {
   zeptos_command(engine: number, ptr: number, len: number): number
   zeptos_complete(engine: number, id: bigint, status: number, ptr: number, len: number): number
   zeptos_open(limits: number, host: number): number
-  /** Picks a bug of `engine-plants.ts`, in a module that holds them. */
-  zeptos_plant?(number: number): void
   zeptos_poll(engine: number): number
 }
 
@@ -82,7 +80,6 @@ function load(file: string): Machine {
       },
     },
   }).exports as unknown as Exports
-  exports.zeptos_plant?.(Number(process.env.ZEPTOS_PLANT ?? 0))
   const give = (text: Uint8Array) => {
     const at = exports.zeptos_allocate(engine, text.length)
     new Uint8Array(exports.memory.buffer).set(text, at)

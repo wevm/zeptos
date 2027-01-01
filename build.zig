@@ -501,6 +501,17 @@ pub fn build(b: *std.Build) void {
     const providers_check = b.step("providers-check", "Run the tools of the weekly provider update on inputs with a known outcome");
     providers_check.dependOn(&providers_check_run.step);
 
+    // What the tests know of the date, and the clock that puts midnight inside a run.
+    const midnight = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = target, .optimize = optimize });
+    // The Claude Code tests of the SDK run this `claude` against zeptos-mock instead of the recordings, for
+    // main.yml's contract check. Empty replays the recordings.
+    const claude_code = b.option(
+        []const u8,
+        "claude-code",
+        "Run the SDK's Claude Code tests on this claude against zeptos-mock, not the recordings",
+    ) orelse "";
+    const suites: Suites = .init(b, modules, .{ .sdk = sdk, .sqlite3 = sqlite3, .midnight = midnight, .mock = mock, .zeptos = zeptos, .counted = zeptos_counted, .claude_code = claude_code });
+
     // Spec, lab, mutate, trace.
     // The labs of tests/labs as one Blood program, which takes a packet's name and then the lab's arguments.
     const labs_build = b.addSystemCommand(&.{ "sh", "tests/labs/build.sh" });
@@ -511,14 +522,15 @@ pub fn build(b: *std.Build) void {
     const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const tlc_exe = devTool(b, "tlc", "tools/tlc.zig", &.{});
     const mutate_exe = devTool(b, "mutate", "tools/mutate.zig", &.{});
+    const plant_exe = devTool(b, "plant", "tools/plant.zig", &.{});
     const trace_exe = devTool(b, "trace", "tools/trace.zig", &.{});
     const spec = b.step("spec", "Model-check every packet and require each config's verdict");
     const lab = b.step("lab", "Walk each pure core along its model's state graph");
     const mutate = b.step("mutate", "Plant each recorded bug and require a check to catch it");
     const trace = b.step("trace", "Require every law to have an invariant, a mutation, and a test");
-    // Neither is in `verify`: `mutate` builds and checks one copy of a module per planted bug, and
-    // `mutants` builds the tree once per bug, so CI runs each as its own jobs (AGENTS.md, Commands).
-    const mutants = b.step("mutants", "Plant each packet's bugs in a copy of the tree and require each one's integration check to catch it");
+    // Neither is in `verify`: `mutate` runs every lab walk and simulation once per planted bug, and
+    // `mutants` runs an integration check per bug, so CI runs each as its own jobs (AGENTS.md, Commands).
+    const mutants = b.step("mutants", "Plant each packet's bugs and require each one's integration check to catch it");
     // The packets `spec`, `lab`, `mutate`, `mutants`, and `trace` check, and `sim-NAME` for the
     // planted bugs of a simulation, so CI splits them across jobs.
     const only_packets = b.option([]const u8, "packets", "Check only these packets, comma separated, with sim-NAME for a simulation's planted bugs (default all)");
@@ -528,22 +540,24 @@ pub fn build(b: *std.Build) void {
     // deep row that takes minutes a job of its own.
     const only_rows = b.option([]const u8, "rows", "Check only these check.tsv rows and lab walks, comma separated (default all)");
     const mutate_shard = parseShard(b.option([]const u8, "mutate-shard", "Plant only bugs I, I+N, I+2N, and so on, as I/N (default 0/1)") orelse "0/1");
-    var last_tree_run: ?*std.Build.Step.Run = null;
+    // The bugs in the Blood sources: one build of the labs and one of the library hold them all. Those in the Zig
+    // host are planted in a copy of the tree, one at a time.
+    const planted_labs: *Plants = .init(b, plant_exe, "labs", mutate_shard);
+    const planted_library: *Plants = .init(b, plant_exe, libraryTarget(b.graph.host.result), mutate_shard);
+    const planted_modules: Modules = .init(b, b.graph.host, optimize, families, planted_library.built);
+    const planted_suites: PlantedSuites = .init(b, planted_modules, mock, optimize);
+    const mutate_trees: Trees = .{ .b = b, .step = mutate, .exe = mutate_exe, .shard = mutate_shard };
+    const mutants_trees: Trees = .{ .b = b, .step = mutants, .exe = mutate_exe, .shard = mutate_shard };
     for (packets) |packet| {
         if (!selected(only_packets, packet.name)) continue;
         const dir = b.fmt("{s}/tla", .{packet.dir});
         // TLC dumps each lab config's graph while it checks the config's row.
         const dumps = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = dir, .labs = packet.labs, .spec = capitalized(b, packet.name), .full = full, .rows = only_rows });
 
+        const table = b.fmt("{s}/mutations.json", .{dir});
         if (packet.integration) {
-            const tree_run = b.addRunArtifact(mutate_exe);
-            tree_run.setCwd(b.path("."));
-            tree_run.addArgs(&.{ b.fmt("{s}/mutations.json", .{dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
-            tree_run.has_side_effects = true;
-            // One tree copy at a time: every packet's run writes `/tmp/zeptos-mutant-tree`.
-            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
-            last_tree_run = tree_run;
-            mutants.dependOn(&tree_run.step);
+            planted_suites.plantAll(planted_library, mutants, table);
+            mutants_trees.plantAll(table, &.{});
         }
 
         const trace_run = parallel(b.addRunArtifact(trace_exe));
@@ -554,24 +568,21 @@ pub fn build(b: *std.Build) void {
 
         // The hooks lab drives the engine through its boundary, and the login lab a core of the Zig host, both
         // in Zig. The others walk a core in Blood.
-        const lab_core: ?*std.Build.Module = if (packet.zig) |path|
-            b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .ReleaseSafe })
+        const lab_exe: ?*std.Build.Step.Compile = if (packet.zig) |path|
+            zigLab(b, packet.name, .{ .name = packet.name, .module = b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .ReleaseSafe }) }, graph_mod)
         else if (packet.engine)
-            Modules.init(b, b.graph.host, .ReleaseSafe, families, zeptosLibrary(b, b.graph.host, families)).engine
+            zigLab(b, packet.name, .{ .name = "engine", .module = Modules.init(b, b.graph.host, .ReleaseSafe, families, zeptosLibrary(b, b.graph.host, families)).engine }, graph_mod)
         else
             null;
-        const lab_exe: ?*std.Build.Step.Compile = if (lab_core) |module| b.addExecutable(.{
-            .name = b.fmt("{s}_lab", .{packet.name}),
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(b.fmt("tests/labs/{s}_lab.zig", .{packet.name})),
-                .target = b.graph.host,
-                .optimize = .ReleaseSafe,
-                .imports = &.{ .{ .name = if (packet.engine) "engine" else packet.name, .module = module }, .{ .name = "graph", .module = graph_mod } },
-            }),
-        }) else null;
-        // The check script gets each lab's graph and arguments, in the order of `labs`.
+        // A planted bug must fail one of the walks. The check script of a Zig core gets each lab's graph and
+        // arguments, in the order of `labs`.
+        const planted_program: []const Arg = if (packet.engine)
+            b.allocator.dupe(Arg, &.{.{ .file = zigLab(b, packet.name, .{ .name = "engine", .module = Modules.init(b, b.graph.host, .ReleaseSafe, families, planted_library.built).engine }, graph_mod).getEmittedBin() }}) catch @panic("OOM")
+        else
+            b.allocator.dupe(Arg, &.{ .{ .file = planted_labs.built }, .{ .text = packet.name } }) catch @panic("OOM");
+        var walks: std.ArrayList([]const Arg) = .empty;
         var lab_check: std.ArrayList([]const u8) = .empty;
-        lab_check.appendSlice(b.allocator, if (lab_exe != null) &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe } else &.{ "tests/labs/check.sh", packet.name }) catch @panic("OOM");
+        lab_check.appendSlice(b.allocator, &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe }) catch @panic("OOM");
 
         for (packet.labs, dumps) |config, dump| {
             // The lab walks the graph TLC dumps for the config.
@@ -591,10 +602,18 @@ pub fn build(b: *std.Build) void {
 
             lab_check.append(b.allocator, graph) catch @panic("OOM");
             lab_check.appendSlice(b.allocator, config.args) catch @panic("OOM");
+            const walk = b.allocator.alloc(Arg, planted_program.len + 1 + config.args.len) catch @panic("OOM");
+            @memcpy(walk[0..planted_program.len], planted_program);
+            walk[planted_program.len] = .{ .text = graph };
+            for (config.args, walk[planted_program.len + 1 ..]) |arg, *slot| slot.* = .{ .text = arg };
+            walks.append(b.allocator, walk) catch @panic("OOM");
         }
         var rss: u64 = 0;
         for (packet.labs) |config| rss = @max(rss, config.rss);
-        plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}/mutations.json", .{dir}), .name = packet.name, .check = lab_check.items, .after = dumps, .rss = rss, .shard = mutate_shard });
+        if (packet.zig != null)
+            plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = table, .name = packet.name, .check = lab_check.items, .after = dumps, .rss = rss, .shard = mutate_shard })
+        else
+            (if (packet.engine) planted_library else planted_labs).plantAll(mutate, table, packet.name, .{ .options = if (packet.engine) &.{ "--lab", "--linked" } else &.{"--lab"}, .commands = walks.items, .after = dumps, .rss = rss });
     }
     // Lean checks each proof with no output, so a `sorry` or a warning fails as an error does, and
     // each planted bug in its model must break it. The model then answers generated cases that the
@@ -621,7 +640,10 @@ pub fn build(b: *std.Build) void {
             model_run.addArgs(&.{ lean_exe, file });
             model_run.setCwd(b.path("."));
             proofs.dependOn(&model_run.step);
-            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = table, .name = name, .check = if (proof.zig) |path| &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, path, file } else &.{ "tests/labs/check.sh", "model", proof.name, lean_exe, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
+            if (proof.zig) |path|
+                plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = table, .name = name, .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, path, file }, .after = &.{}, .shard = mutate_shard, .strict = true })
+            else
+                planted_labs.plantAll(proofs, table, name, .{ .options = &.{"--model"}, .commands = &.{&.{ .{ .file = planted_labs.built }, .{ .text = "model" }, .{ .text = proof.name }, .{ .text = lean_exe }, .{ .text = file } }} });
         }
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
@@ -633,13 +655,9 @@ pub fn build(b: *std.Build) void {
         trace_run.addArgs(chapter.proofs);
         trace.dependOn(&trace_run.step);
         for (chapter.proofs) |name| {
-            const tree_run = b.addRunArtifact(mutate_exe);
-            tree_run.setCwd(b.path("."));
-            tree_run.addArgs(&.{ b.fmt("{s}/dst/{s}.mutations.json", .{ chapter.dir, name }), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
-            tree_run.has_side_effects = true;
-            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
-            last_tree_run = tree_run;
-            mutants.dependOn(&tree_run.step);
+            const table = b.fmt("{s}/dst/{s}.mutations.json", .{ chapter.dir, name });
+            planted_suites.plantAll(planted_library, mutants, table);
+            mutants_trees.plantAll(table, &.{});
         }
     }
 
@@ -669,52 +687,10 @@ pub fn build(b: *std.Build) void {
     // them ReleaseSafe, as shipped, which takes about 40 s each and runs each seed faster.
     const sim_mode: std.builtin.OptimizeMode = if (full) .ReleaseSafe else optimize;
     const sim_modules: Modules = .init(b, b.graph.host, sim_mode, families, zeptosLibrary(b, b.graph.host, families));
-    const sim_engine = sim_modules.engine;
-    const sim_host = sim_modules.host;
-    const sim_contract = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = b.graph.host, .optimize = sim_mode });
-    const sim_sdk = sim_modules.sdk(sim_modules.sandbox(.web));
-    // `mutate_seeds` covers each planted bug's first failing seed about twice over, so a mutant's
-    // Debug build runs few seeds, and the `sim` step runs more in ReleaseSafe. `gate_seeds`, at least
-    // twice `mutate_seeds`, keeps each Debug run near 10 s on a 4-core machine.
-    // `tables` holds the tables of planted bugs that the same check catches, each for another file.
-    // A chapter's tables live in its `dst`, and a table that several chapters share in `bindings/zig/sim`.
-    const sims = [_]struct { name: []const u8, seeds: u64, gate_seeds: u64, mutate_seeds: u64, imports: []const std.Build.Module.Import, tables: []const []const u8 }{
-        .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 400, .imports = &.{ .{ .name = "core", .module = sim_modules.core }, .{ .name = "tree", .module = sim_modules.tree } }, .tables = &.{"specs/010-tree/dst/tree"} },
-        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 450, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } }, .tables = &.{"bindings/zig/sim/engine"} },
-        // Each seed syncs a real file about 100 times, so it runs fewer seeds.
-        .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host } }, .tables = &.{"specs/008-inbox/dst/inbox"} },
-        // Each seed runs real HTTP and file calls on the sim's `std.Io`, about 10 ms.
-        .{ .name = "login", .seeds = 4000, .gate_seeds = 700, .mutate_seeds = 4000, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/login.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_modules.core }, .{ .name = "engine", .module = sim_engine } } }) }}, .tables = &.{"specs/013-login/dst/login"} },
-        .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{.{ .name = "host", .module = sim_host }}, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain", "specs/011-hands/dst/hands_memory" } },
-        .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
-        // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
-        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_modules.inbox }, .{ .name = "remote", .module = sim_modules.remote }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
-        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = sim_modules.voice }}, .tables = &.{"bindings/zig/sim/voice"} },
-        .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
-        // Each seed serves about 11 streams, once a byte at a time.
-        .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
-        // The native MCP client over pipes, processes, and HTTP on the sim's `std.Io`.
-        .{ .name = "mcp", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 250, .imports = &.{.{ .name = "host_mcp", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/mcp.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "mcp", .module = sim_modules.mcp }} }) }}, .tables = &mcp_tables },
-        .{ .name = "sandbox", .seeds = 128, .gate_seeds = 128, .mutate_seeds = 16, .imports = &.{
-            .{ .name = "engine", .module = sim_engine },
-            .{ .name = "host", .module = sim_host },
-            .{ .name = "sandbox", .module = sim_modules.sandbox(.esnext) },
-        }, .tables = &.{} },
-        // Each seed runs real Perl processes in the hand, about 0.5 s.
-        .{ .name = "delegate", .seeds = 256, .gate_seeds = 64, .mutate_seeds = 64, .imports = &.{
-            .{ .name = "engine", .module = sim_engine },
-            .{ .name = "host", .module = sim_host },
-            .{ .name = "sandbox", .module = sim_modules.sandbox(.esnext) },
-        }, .tables = &.{} },
-        // Each seed runs real git and bash processes over real clones, about 0.8 s.
-        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "host", .module = sim_host }}, .tables = &.{"specs/017-offload/dst/offload"} },
-        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
-        // The store of `zeptos serve`, on the same model of a drive.
-        .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/cli/files.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }} }) }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
-    };
-    var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;
-    for (sims, &sim_exes) |sim, *sim_exe| {
-        const exe = b.addExecutable(.{ .name = b.fmt("{s}_sim", .{sim.name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("bindings/zig/sim/{s}.zig", .{sim.name})), .target = b.graph.host, .optimize = sim_mode, .imports = sim.imports }) });
+    const sims = simulations(b, sim_modules);
+    const sim_exes = b.allocator.alloc(*std.Build.Step.Compile, sims.len) catch @panic("OOM");
+    for (sims, sim_exes) |sim, *sim_exe| {
+        const exe = sim.program(b, sim_mode);
         sim_exe.* = exe;
         check.dependOn(&exe.step);
         if (selected(sim_only, sim.name)) {
@@ -733,11 +709,14 @@ pub fn build(b: *std.Build) void {
             } else _ = parallel(run);
             sim_step.dependOn(&run.step);
         }
-        if (selected(only_packets, b.fmt("sim-{s}", .{sim.name}))) for (sim.tables) |table| {
-            const sim_check: []const []const u8 = &.{ b.fmt("bindings/zig/sim/{s}_check.sh", .{sim.name}), b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
-            plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard });
+        if (selected(only_packets, b.fmt("sim-{s}", .{sim.name}))) for (sim.tables) |name| {
+            // Each bug must fail the simulation whose table it is in, whatever its `check` names.
+            const table = b.fmt("{s}.mutations.json", .{name});
+            planted_library.plantAll(mutate, table, b.fmt("sim-{s}", .{std.fs.path.basename(name)}), planted_suites.sim(sim.name, "0", null));
+            mutate_trees.plantAll(table, &.{ "sim", b.fmt("-Dsim={s}", .{sim.name}), b.fmt("-Dseeds={d}", .{sim.mutate_seeds}) });
         };
     }
+    planted_suites.close();
 
     // The WebAssembly modules of the JavaScript package, which `tools/wasm/build.sh` builds from `src/capi`.
     const wasm_step = b.step("wasm", "Build every module of the JavaScript package");
@@ -773,15 +752,7 @@ pub fn build(b: *std.Build) void {
     }
 
     // Replay: recorded provider exchanges through the native engine and `zeptos exec`.
-    const replay_exe = b.addExecutable(.{
-        .name = "replay",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/replay/replay.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "host", .module = host } },
-        }),
-    });
+    const replay_exe = suites.replay;
     const replay = b.step("replay", "Replay recorded provider exchanges through the native engine and zeptos");
     // Two halves of about 60 s each, which run beside each other (`ZEPTOS_REPLAY_PART` in
     // tests/replay/replay.zig).
@@ -813,20 +784,9 @@ pub fn build(b: *std.Build) void {
     container_run.has_side_effects = true;
     b.step("container", "Kill a hand in a container, then its brain, each mid-call (needs Docker)").dependOn(&container_run.step);
 
-    // What the tests know of the date, and the clock that puts midnight inside a run.
-    const midnight = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = target, .optimize = optimize });
-
     // The scenarios both bindings run against the same goldens (tests/scenarios), here through the
     // Zig SDK. `bindings/ts/test/Scenario.ts` runs them through the TypeScript package.
-    const scenarios_exe = b.addExecutable(.{
-        .name = "scenarios",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/scenarios/scenarios.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{ .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk } },
-        }),
-    });
+    const scenarios_exe = suites.scenarios;
     const scenarios = b.step("scenarios", "Run the shared scenarios through the Zig SDK against their goldens");
     const scenario = b.option([]const u8, "scenario", "Run only this scenario of tests/scenarios");
     // Three shards, which run beside each other, cut the corpus's sleeps to a third of the wall time.
@@ -924,16 +884,8 @@ pub fn build(b: *std.Build) void {
         }
         // Engine bugs that only the trace check catches, planted in a copy of the tree, whose builds
         // take the same library and tools.
-        if (selected(only_packets, "traces")) {
-            const tree_run = b.addRunArtifact(mutate_exe);
-            tree_run.setCwd(b.path("."));
-            tree_run.addArgs(&.{ "tests/traces/mutations.json", "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
-            if (tla2tools) |path| tree_run.addArg(b.fmt("-Dtla2tools={s}", .{path}));
-            tree_run.has_side_effects = true;
-            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
-            last_tree_run = tree_run;
-            mutants.dependOn(&tree_run.step);
-        }
+        if (selected(only_packets, "traces"))
+            mutants_trees.plantTraces("tests/traces/mutations.json", tla2tools);
     }
 
     // Each example against zeptos-mock, as a user runs it.
@@ -984,23 +936,8 @@ pub fn build(b: *std.Build) void {
     b.step("record-mcp", "Record the reference MCP servers into tests/fixtures/mcp").dependOn(&record_mcp_run.step);
 
     // The SDK's tests drive its public module against zeptos-mock, as the TypeScript suites do.
-    const sdk_options = b.addOptions();
-    sdk_options.addOptionPath("zeptos_mock", mock.getEmittedBin());
-    sdk_options.addOptionPath("zeptos", zeptos.getEmittedBin());
-    sdk_options.addOptionPathDirectory("fixtures", b.path("tests/fixtures"));
-    // The Claude Code tests run this `claude` against zeptos-mock instead of the recordings, for
-    // main.yml's contract check. Empty replays the recordings.
-    sdk_options.addOption([]const u8, "claude_code", b.option(
-        []const u8,
-        "claude-code",
-        "Run the SDK's Claude Code tests on this claude against zeptos-mock, not the recordings",
-    ) orelse "");
-    const sdk_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("bindings/zig/sdk/test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
-    }), .filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain one of these texts, split at each |")) |f| sdkFilters(b, f) else &.{} });
+    const sdk_tests = suites.sdk;
+    sdk_tests.filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain one of these texts, split at each |")) |f| sdkFilters(b, f) else &.{};
     const sdk_run = b.addRunArtifact(sdk_tests);
     test_step.dependOn(&sdk_run.step);
     b.step("sdk", "The Zig SDK's integration tests against zeptos-mock, with -Dsdk-filter=TEXT for some").dependOn(&sdk_run.step);
@@ -1218,6 +1155,440 @@ pub fn build(b: *std.Build) void {
     }
     std.debug.assert(kept > 0);
     check.dependencies.shrinkRetainingCapacity(kept);
+}
+
+/// A deterministic simulation of `bindings/zig/sim`.
+/// `mutate_seeds` covers each planted bug's first failing seed about twice over, so a mutant's
+/// Debug build runs few seeds, and the `sim` step runs more in ReleaseSafe. `gate_seeds`, at least
+/// twice `mutate_seeds`, keeps each Debug run near 10 s on a 4-core machine.
+/// `tables` holds the tables of planted bugs that the same check catches, each for another file.
+/// A chapter's tables live in its `dst`, and a table that several chapters share in `bindings/zig/sim`.
+const Simulation = struct {
+    name: []const u8,
+    seeds: u64,
+    gate_seeds: u64,
+    mutate_seeds: u64,
+    imports: []const std.Build.Module.Import,
+    tables: []const []const u8,
+
+    fn program(sim: Simulation, b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+        return b.addExecutable(.{ .name = b.fmt("{s}_sim", .{sim.name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("bindings/zig/sim/{s}.zig", .{sim.name})), .target = b.graph.host, .optimize = optimize, .imports = sim.imports }) });
+    }
+};
+
+/// Every simulation, on the library and the host of `m`.
+fn simulations(b: *std.Build, m: Modules) []const Simulation {
+    const contract = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = m.target, .optimize = m.optimize });
+    const sdk = m.sdk(m.sandbox(.web));
+    const all = b.allocator.dupe(Simulation, &.{
+        .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 400, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "tree", .module = m.tree } }, .tables = &.{"specs/010-tree/dst/tree"} },
+        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 450, .imports = &.{ .{ .name = "engine", .module = m.engine }, .{ .name = "contract", .module = contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = m.optimize }) } }, .tables = &.{"bindings/zig/sim/engine"} },
+        // Each seed syncs a real file about 100 times, so it runs fewer seeds.
+        .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = m.engine }, .{ .name = "host", .module = m.host } }, .tables = &.{"specs/008-inbox/dst/inbox"} },
+        // Each seed runs real HTTP and file calls on the sim's `std.Io`, about 10 ms.
+        .{ .name = "login", .seeds = 4000, .gate_seeds = 700, .mutate_seeds = 4000, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/login.zig"), .target = b.graph.host, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine } } }) }}, .tables = &.{"specs/013-login/dst/login"} },
+        .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{.{ .name = "host", .module = m.host }}, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain", "specs/011-hands/dst/hands_memory" } },
+        .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
+        // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
+        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = m.inbox }, .{ .name = "remote", .module = m.remote }, .{ .name = "zeptos", .module = sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
+        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = m.voice }}, .tables = &.{"bindings/zig/sim/voice"} },
+        .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = m.engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
+        // Each seed serves about 11 streams, once a byte at a time.
+        .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = m.engine }, .{ .name = "contract", .module = contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
+        // The native MCP client over pipes, processes, and HTTP on the sim's `std.Io`.
+        .{ .name = "mcp", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 250, .imports = &.{.{ .name = "host_mcp", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/mcp.zig"), .target = b.graph.host, .optimize = m.optimize, .imports = &.{.{ .name = "mcp", .module = m.mcp }} }) }}, .tables = &mcp_tables },
+        .{ .name = "sandbox", .seeds = 128, .gate_seeds = 128, .mutate_seeds = 16, .imports = &.{
+            .{ .name = "engine", .module = m.engine },
+            .{ .name = "host", .module = m.host },
+            .{ .name = "sandbox", .module = m.sandbox(.esnext) },
+        }, .tables = &.{} },
+        // Each seed runs real Perl processes in the hand, about 0.5 s.
+        .{ .name = "delegate", .seeds = 256, .gate_seeds = 64, .mutate_seeds = 64, .imports = &.{
+            .{ .name = "engine", .module = m.engine },
+            .{ .name = "host", .module = m.host },
+            .{ .name = "sandbox", .module = m.sandbox(.esnext) },
+        }, .tables = &.{} },
+        // Each seed runs real git and bash processes over real clones, about 0.8 s.
+        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "host", .module = m.host }}, .tables = &.{"specs/017-offload/dst/offload"} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/host/journal.zig"), .target = b.graph.host, .optimize = m.optimize }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
+        // The store of `zeptos serve`, on the same model of a drive.
+        .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("bindings/zig/cli/files.zig"), .target = b.graph.host, .optimize = m.optimize, .imports = &.{.{ .name = "zeptos", .module = sdk }} }) }, .{ .name = "zeptos", .module = sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
+    }) catch @panic("OOM");
+    // The lists of imports above end with this function.
+    for (all) |*sim| sim.imports = b.allocator.dupe(std.Build.Module.Import, sim.imports) catch @panic("OOM");
+    return all;
+}
+
+/// A lab in Zig, which walks the core that `core` names.
+fn zigLab(b: *std.Build, name: []const u8, core: std.Build.Module.Import, graph: *std.Build.Module) *std.Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = b.fmt("{s}_lab", .{name}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tests/labs/{s}_lab.zig", .{name})),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .imports = &.{ core, .{ .name = "graph", .module = graph } },
+        }),
+    });
+}
+
+/// The programs of the integration checks that several steps run, on the library of `modules`.
+const Suites = struct {
+    scenarios: *std.Build.Step.Compile,
+    replay: *std.Build.Step.Compile,
+    sdk: *std.Build.Step.Compile,
+
+    /// What the programs link, and what they spawn.
+    const Parts = struct {
+        sdk: *std.Build.Module,
+        sqlite3: *std.Build.Module,
+        midnight: *std.Build.Module,
+        mock: *std.Build.Step.Compile,
+        zeptos: *std.Build.Step.Compile,
+        counted: *std.Build.Step.Compile,
+        claude_code: []const u8 = "",
+    };
+
+    fn init(b: *std.Build, m: Modules, parts: Parts) Suites {
+        const options = b.addOptions();
+        options.addOptionPath("zeptos_mock", parts.mock.getEmittedBin());
+        options.addOptionPath("zeptos", parts.zeptos.getEmittedBin());
+        options.addOptionPathDirectory("fixtures", b.path("tests/fixtures"));
+        options.addOption([]const u8, "claude_code", parts.claude_code);
+        return .{
+            .scenarios = b.addExecutable(.{ .name = "scenarios", .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/scenarios/scenarios.zig"),
+                .target = m.target,
+                .optimize = m.optimize,
+                .imports = &.{ .{ .name = "midnight", .module = parts.midnight }, .{ .name = "zeptos", .module = parts.sdk } },
+            }) }),
+            .replay = b.addExecutable(.{ .name = "replay", .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/replay/replay.zig"),
+                .target = m.target,
+                .optimize = m.optimize,
+                .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine }, .{ .name = "host", .module = m.host } },
+            }) }),
+            .sdk = b.addTest(.{ .root_module = b.createModule(.{
+                .root_source_file = b.path("bindings/zig/sdk/test.zig"),
+                .target = m.target,
+                .optimize = m.optimize,
+                .imports = &.{ .{ .name = "host", .module = m.host }, .{ .name = "midnight", .module = parts.midnight }, .{ .name = "zeptos", .module = parts.sdk }, .{ .name = "options", .module = options.createModule() }, .{ .name = "zeptos-sqlite3", .module = parts.sqlite3 } },
+            }) }),
+        };
+    }
+};
+
+/// An argument of a planted check: a word, or what another step builds.
+const Arg = union(enum) { text: []const u8, file: std.Build.LazyPath, dir: std.Build.LazyPath };
+
+/// The check that must catch a planted bug (`tools/plant.zig`): its options, its commands, and what it needs first.
+const PlantedCheck = struct {
+    options: []const []const u8 = &.{},
+    commands: []const []const Arg,
+    after: []const *std.Build.Step = &.{},
+    /// The peak RSS of a command, which the build runner reserves.
+    rss: u64 = 0,
+};
+
+/// One build of the Blood sources that holds every planted bug of the tables it is given. A run of a check picks one by
+/// its number, which counts the rows of every table in turn, as `tools/plant.zig` does.
+const Plants = struct {
+    b: *std.Build,
+    exe: *std.Build.Step.Compile,
+    shard: Shard,
+    build: *std.Build.Step.Run,
+    /// The program of the labs, or the library.
+    built: std.Build.LazyPath,
+    /// The number before the first of each table.
+    tables: std.StringHashMapUnmanaged(u32) = .empty,
+    rows: u32 = 0,
+    /// The checks that already have a run without a bug.
+    cleaned: std.StringHashMapUnmanaged(void) = .empty,
+
+    /// `kind` is `labs`, or a target of tools/library.sh.
+    fn init(b: *std.Build, exe: *std.Build.Step.Compile, kind: []const u8, shard: Shard) *Plants {
+        const run = b.addRunArtifact(exe);
+        run.setName(b.fmt("planted {s}", .{kind}));
+        run.setCwd(b.path("."));
+        run.has_side_effects = true;
+        // The path stays the same between runs, so Blood's cache holds.
+        const root = b.root.joinString(b.allocator, ".") catch @panic("OOM");
+        run.addArgs(&.{ "build", kind, b.fmt("/tmp/zeptos-planted-{x}-{s}", .{ std.hash.Wyhash.hash(0, root), kind }) });
+        const built = run.addOutputFileArg(if (std.mem.eql(u8, kind, "labs")) "labs" else "libzeptos.a");
+        run.addArgs(&.{ "--shard", b.fmt("{d}/{d}", .{ shard.index, shard.count }) });
+        const self = b.allocator.create(Plants) catch @panic("OOM");
+        self.* = .{ .b = b, .exe = exe, .shard = shard, .build = run, .built = built };
+        return self;
+    }
+
+    /// The rows of `table`, whose bugs the build then holds, and the number before the first.
+    fn read(self: *Plants, table: []const u8) struct { []const Row, u32 } {
+        const rows = readRows(self.b, table);
+        const known = self.tables.getOrPut(self.b.allocator, table) catch @panic("OOM");
+        if (!known.found_existing) {
+            known.value_ptr.* = self.rows;
+            self.rows += @intCast(rows.len);
+            self.build.addArg(table);
+        }
+        return .{ rows, known.value_ptr.* };
+    }
+
+    /// Runs `check` for every bug of `table`, and once without one. Only a file that the tool cannot plant is left
+    /// out, for `Trees`, and a lab or a model check has none.
+    fn plantAll(self: *Plants, step: *std.Build.Step, table: []const u8, name: []const u8, check: PlantedCheck) void {
+        const rows, const base = self.read(table);
+        const labs = check.options.len > 0 and (std.mem.eql(u8, check.options[0], "--lab") or std.mem.eql(u8, check.options[0], "--model"));
+        var any = false;
+        for (rows, 0..) |row, index| {
+            if (!labs and !row.ours()) continue;
+            any = true;
+            if (index % self.shard.count != self.shard.index) continue;
+            self.plant(step, table, name, row, @intCast(index), base + @as(u32, @intCast(index)) + 1, check);
+        }
+        // The check without a bug counts as one after the last, so a shard of two splits it from the spec rows of
+        // the first.
+        if (any and rows.len % self.shard.count == self.shard.index) self.clean(step, name, check);
+    }
+
+    fn plant(self: *Plants, step: *std.Build.Step, table: []const u8, name: []const u8, row: Row, index: u32, number: u32, check: PlantedCheck) void {
+        std.debug.assert(number > index);
+        const b = self.b;
+        const run = self.runOf(check, b.fmt("mutate {s} {s}", .{ name, row.id }), &.{ "run", table, b.fmt("{d}", .{index}), b.fmt("{d}", .{number}) });
+        step.dependOn(&run.step);
+    }
+
+    fn clean(self: *Plants, step: *std.Build.Step, name: []const u8, check: PlantedCheck) void {
+        const run = self.runOf(check, self.b.fmt("mutate {s} unpatched", .{name}), &.{ "clean", name });
+        step.dependOn(&run.step);
+    }
+
+    fn runOf(self: *Plants, check: PlantedCheck, name: []const u8, words: []const []const u8) *std.Build.Step.Run {
+        std.debug.assert(check.commands.len > 0);
+        const run = parallel(self.b.addRunArtifact(self.exe));
+        run.setName(name);
+        run.setCwd(self.b.path("."));
+        run.addArgs(words);
+        run.addArgs(check.options);
+        for (check.commands) |command| {
+            run.addArg("--");
+            for (command) |arg| switch (arg) {
+                .text => |text| run.addArg(text),
+                .file => |file| run.addFileArg(file),
+                .dir => |dir| run.addDirectoryArg(dir),
+            };
+        }
+        for (check.after) |step| run.step.dependOn(step);
+        run.step.max_rss = check.rss;
+        return run;
+    }
+};
+
+/// The integration checks on the library with the planted bugs. A bug's `check` names one by the arguments of
+/// `zig build` that run it.
+const PlantedSuites = struct {
+    b: *std.Build,
+    suites: Suites,
+    mock: *std.Build.Step.Compile,
+    zeptos: *std.Build.Step.Compile,
+    counted: *std.Build.Step.Compile,
+    simulations: []const Simulation,
+    optimize: std.builtin.OptimizeMode,
+    /// The programs of `simulations`, made at their first use, and the names of the SDK's tests to build.
+    state: *State,
+
+    const State = struct {
+        sims: std.StringHashMapUnmanaged(*std.Build.Step.Compile) = .empty,
+        filters: std.ArrayList([]const u8) = .empty,
+    };
+
+    fn init(b: *std.Build, m: Modules, mock: *std.Build.Step.Compile, optimize: std.builtin.OptimizeMode) PlantedSuites {
+        const sdk = m.sdk(m.sandbox(.web));
+        const sqlite3 = b.createModule(.{ .root_source_file = b.path("bindings/zig/sdk/sqlite3.zig"), .target = m.target, .optimize = m.optimize, .link_libc = true, .imports = &.{.{ .name = "zeptos", .module = sdk }} });
+        sqlite3.linkSystemLibrary("sqlite3", .{});
+        const midnight = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = m.target, .optimize = m.optimize });
+        const zeptos = zeptosWith(b, "zeptos", m, false, m.sandbox(.esnext), false);
+        const counted = zeptosWith(b, "zeptos-counted", m, false, m.sandbox(.esnext), true);
+        const state = b.allocator.create(State) catch @panic("OOM");
+        state.* = .{};
+        return .{
+            .b = b,
+            .suites = .init(b, m, .{ .sdk = sdk, .sqlite3 = sqlite3, .midnight = midnight, .mock = mock, .zeptos = zeptos, .counted = counted }),
+            .mock = mock,
+            .zeptos = zeptos,
+            .counted = counted,
+            .simulations = simulations(b, m),
+            .optimize = optimize,
+            .state = state,
+        };
+    }
+
+    /// Runs, for each bug of `table` in the Blood sources that a host can reach, the check that its row names, and
+    /// each of those checks once without a bug.
+    fn plantAll(self: PlantedSuites, plants: *Plants, step: *std.Build.Step, table: []const u8) void {
+        const b = self.b;
+        const rows, const base = plants.read(table);
+        for (rows, 0..) |row, index| {
+            if (index % plants.shard.count != plants.shard.index) continue;
+            if (!row.ours() or row.@"unreachable".len > 0) continue;
+            if (row.check.len > 0 and std.mem.eql(u8, row.check[0], "traces")) continue;
+            const words = std.mem.join(b.allocator, " ", row.check) catch @panic("OOM");
+            const check = self.named(row.check) orelse {
+                step.dependOn(&b.addFail(b.fmt("{s}: {s}: no program on the planted library runs the check \"{s}\"", .{ table, row.id, words })).step);
+                continue;
+            };
+            plants.plant(step, table, words, row, @intCast(index), base + @as(u32, @intCast(index)) + 1, check);
+            const known = plants.cleaned.getOrPut(b.allocator, words) catch @panic("OOM");
+            if (!known.found_existing) plants.clean(step, words, check);
+        }
+    }
+
+    /// Builds the SDK's tests with the names that the checks gave, once every check is made.
+    fn close(self: PlantedSuites) void {
+        self.suites.sdk.filters = self.state.filters.items;
+    }
+
+    /// The check that `zig build` runs for `words`, or null when no program here does.
+    fn named(self: PlantedSuites, words: []const []const u8) ?PlantedCheck {
+        const b = self.b;
+        if (words.len == 0) return null;
+        const step = words[0];
+        const options = words[1..];
+        const filter = option(options, "-Dsdk-filter=");
+        if (filter != null and (std.mem.eql(u8, step, "sdk") or std.mem.eql(u8, step, "test"))) {
+            self.state.filters.append(b.allocator, filter.?) catch @panic("OOM");
+            return .{
+                .options = b.allocator.dupe([]const u8, &.{ "--test", filter.?, "--lock", "/tmp/zeptos-planted-sdk.lock" }) catch @panic("OOM"),
+                .commands = self.command(&.{.{ .file = self.suites.sdk.getEmittedBin() }}),
+            };
+        }
+        if (std.mem.eql(u8, step, "sim")) {
+            const seed = option(options, "-Dseed=");
+            return self.sim(option(options, "-Dsim=") orelse return null, seed orelse "0", if (seed != null) "1" else null);
+        }
+        if (std.mem.eql(u8, step, "replay")) return self.replay();
+        const sweep = std.mem.eql(u8, step, "sweep");
+        if (!sweep and !std.mem.eql(u8, step, "scenarios")) return null;
+        const name = option(options, "-Dscenario=") orelse return null;
+        // A scenario runs in a folder of its name, so the bugs that one catches take turns.
+        const lock = b.fmt("/tmp/zeptos-planted-{s}.lock", .{name});
+        const cuts = option(options, "-Dsweep=") orelse "0/50";
+        return .{
+            .options = b.allocator.dupe([]const u8, &.{ "--lock", lock, "--env", if (sweep) b.fmt("ZEPTOS_SCENARIO_SWEEP={s}", .{cuts}) else "ZEPTOS_SCENARIO_FIRST_FAIL=1" }) catch @panic("OOM"),
+            .commands = self.command(&.{
+                .{ .file = self.suites.scenarios.getEmittedBin() },
+                .{ .file = self.mock.getEmittedBin() },
+                .{ .dir = b.path("tests") },
+                .{ .file = self.zeptos.getEmittedBin() },
+                .{ .text = name },
+            }),
+        };
+    }
+
+    /// The simulation `name` over `count` seeds from `first`, or over its `mutate_seeds`.
+    fn sim(self: PlantedSuites, name: []const u8, first: []const u8, count: ?[]const u8) PlantedCheck {
+        const b = self.b;
+        const entry = for (self.simulations) |known| {
+            if (std.mem.eql(u8, known.name, name)) break known;
+        } else std.debug.panic("no simulation {s}", .{name});
+        const program = self.state.sims.getOrPut(b.allocator, entry.name) catch @panic("OOM");
+        if (!program.found_existing) program.value_ptr.* = entry.program(b, self.optimize);
+        return .{ .commands = self.command(&.{
+            .{ .file = program.value_ptr.*.getEmittedBin() },
+            .{ .text = first },
+            .{ .text = count orelse b.fmt("{d}", .{entry.mutate_seeds}) },
+        }) };
+    }
+
+    fn replay(self: PlantedSuites) PlantedCheck {
+        const b = self.b;
+        return .{
+            .options = &.{ "--lock", "/tmp/zeptos-planted-replay.lock" },
+            .commands = self.command(&.{
+                .{ .file = self.suites.replay.getEmittedBin() },
+                .{ .file = self.mock.getEmittedBin() },
+                .{ .file = self.zeptos.getEmittedBin() },
+                .{ .file = self.counted.getEmittedBin() },
+                .{ .dir = b.path("tests/fixtures") },
+                .{ .file = b.path("tests/replay/cases.json") },
+            }),
+        };
+    }
+
+    fn command(self: PlantedSuites, args: []const Arg) []const []const Arg {
+        const copy = self.b.allocator.dupe(Arg, args) catch @panic("OOM");
+        return self.b.allocator.dupe([]const Arg, &.{copy}) catch @panic("OOM");
+    }
+
+    fn option(words: []const []const u8, name: []const u8) ?[]const u8 {
+        for (words) |word| if (std.mem.startsWith(u8, word, name)) return word[name.len..];
+        return null;
+    }
+};
+
+/// The planted bugs of the Zig host, each in a copy of the tree (`tools/mutate.zig --tree`). One run takes the bugs of a
+/// table in turn, and the runs wait for each other on the copy.
+const Trees = struct {
+    b: *std.Build,
+    step: *std.Build.Step,
+    exe: *std.Build.Step.Compile,
+    shard: Shard,
+
+    /// Plants the bugs of `table` whose files the Blood build does not hold. `check` is the `zig build` arguments of a
+    /// table whose rows name none.
+    fn plantAll(self: Trees, table: []const u8, check: []const []const u8) void {
+        for (readRows(self.b, table), 0..) |row, index| {
+            if (index % self.shard.count != self.shard.index) continue;
+            if (!row.ours() and (check.len > 0 or row.@"unreachable".len == 0)) break;
+        } else return;
+        const run = self.runOf(table);
+        for (check) |word| run.addArgs(&.{ "--check", word });
+        self.step.dependOn(&run.step);
+    }
+
+    /// Plants the engine bugs that only `zig build traces` catches, whose builds also need the model checker.
+    fn plantTraces(self: Trees, table: []const u8, tla2tools: ?[]const u8) void {
+        const run = self.runOf(table);
+        if (tla2tools) |path| run.addArg(self.b.fmt("-Dtla2tools={s}", .{path}));
+        self.step.dependOn(&run.step);
+    }
+
+    fn runOf(self: Trees, table: []const u8) *std.Build.Step.Run {
+        const b = self.b;
+        const run = b.addRunArtifact(self.exe);
+        run.setName(b.fmt("mutate {s} in a copy of the tree", .{table}));
+        run.setCwd(b.path("."));
+        run.addArgs(&.{ table, "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ self.shard.index, self.shard.count }) });
+        run.has_side_effects = true;
+        return run;
+    }
+};
+
+/// A row of a table of planted bugs, as `build.zig` reads it.
+const Row = struct {
+    id: []const u8,
+    /// The file it changes.
+    file: []const u8 = "",
+    check: []const []const u8 = &.{},
+    @"unreachable": []const u8 = "",
+
+    /// Whether the build of the Blood sources can hold it (`tools/plant.zig`).
+    fn ours(row: Row) bool {
+        return std.mem.endsWith(u8, row.file, ".blood") or std.mem.eql(u8, row.file, "src/core/offload.sh");
+    }
+};
+
+/// The rows of a table, each with its file. The table is read here, so a changed one configures the build again.
+fn readRows(b: *std.Build, table: []const u8) []const Row {
+    b.dependOnFileContents(b.path(table));
+    const path = b.root.joinString(b.allocator, table) catch @panic("OOM");
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(1 << 20)) catch |err| std.debug.panic("{s}: {t}", .{ table, err });
+    const Table = struct { file: []const u8, code: []Row };
+    const parsed = std.json.parseFromSliceLeaky(Table, b.allocator, text, .{ .ignore_unknown_fields = true }) catch |err| std.debug.panic("{s}: {t}", .{ table, err });
+    std.debug.assert(parsed.code.len > 0);
+    for (parsed.code) |*row| if (row.file.len == 0) {
+        row.file = parsed.file;
+    };
+    return parsed.code;
 }
 
 /// The coverage step's paths and its first and last runs (tools/coverage.zig).
@@ -1635,12 +2006,7 @@ fn parseShard(text: []const u8) Shard {
 /// configures the build again.
 fn plantAll(b: *std.Build, planted: Planted) void {
     std.debug.assert(planted.check.len > 0);
-    b.dependOnFileContents(b.path(planted.table));
-    const path = b.root.joinString(b.allocator, planted.table) catch @panic("OOM");
-    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(1 << 20)) catch |err| std.debug.panic("{s}: {t}", .{ planted.table, err });
-    const Table = struct { code: []const struct { id: []const u8 } };
-    const table = std.json.parseFromSliceLeaky(Table, b.allocator, text, .{ .ignore_unknown_fields = true }) catch |err| std.debug.panic("{s}: {t}", .{ planted.table, err });
-    std.debug.assert(table.code.len > 0);
+    const rows = readRows(b, planted.table);
 
     const clean = parallel(b.addRunArtifact(planted.exe));
     clean.setName(b.fmt("mutate {s} unpatched", .{planted.name}));
@@ -1651,8 +2017,8 @@ fn plantAll(b: *std.Build, planted: Planted) void {
     for (planted.after) |step| clean.step.dependOn(step);
     // The unpatched check counts as one bug after the last, so a shard of two splits it from
     // the spec rows of the first.
-    if (table.code.len % planted.shard.count == planted.shard.index) planted.step.dependOn(&clean.step);
-    for (table.code, 0..) |mutation, index| {
+    if (rows.len % planted.shard.count == planted.shard.index) planted.step.dependOn(&clean.step);
+    for (rows, 0..) |mutation, index| {
         if (index % planted.shard.count != planted.shard.index) continue;
         const run = parallel(b.addRunArtifact(planted.exe));
         run.setName(b.fmt("mutate {s} {s}", .{ planted.name, mutation.id }));

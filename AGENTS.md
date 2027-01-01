@@ -20,7 +20,7 @@ zig build lab   -Dtla2tools=$JAR  # walk each pure core along its model's state 
 zig build mutate -Dtla2tools=$JAR # plant each recorded bug, one step per bug, and require a check to catch it
 zig build spec lab mutate -Dpackets=turn,sim-tree -Dtla2tools=$JAR   # the packets and simulations a change touches
 zig build proofs -Dlean=$LEAN     # check the Lean proofs, compare their models with the cores, plant bugs in both
-zig build mutants -Dpackets=turn  # plant a packet's bugs in a copy of the tree against their integration checks
+zig build mutants -Dpackets=turn  # plant a packet's bugs in one build of the library against their integration checks
 zig build trace                   # every law has an invariant, a mutation, and a test
 zig build traces -Dlibrary=$LIB -Dtla2tools=$JAR # scenarios and engine sim seeds on a traced engine, checked against TLA+
 zig build sim                     # each deterministic simulation in bindings/zig/sim over its gate seeds, Debug
@@ -228,7 +228,7 @@ bindings/zig/host/   native shell on std.Io: net, the workspace filesystem and B
 bindings/zig/sdk/    the `zeptos` Zig module: clients, sessions, events, and plugins, shaped as the TypeScript package
 bindings/zig/cli/    zeptos
 bindings/zig/sim/    seeded simulations of the real code, and the deterministic std.Io they run on
-tools/           zeptos-mock, tidy, tlc, graph, mutate, trace, the CI bootstrap (Zig)
+tools/           zeptos-mock, tidy, tlc, graph, plant, mutate, trace, the CI bootstrap (Zig)
 bench/           size and speed measurements and their budgets
 specs/           numbered chapters with their models, planted bugs, and research
 tests/           replay, oracle goldens, labs, recorded fixtures
@@ -255,11 +255,11 @@ Each packet holds:
 1. **`README.md` with numbered laws.** One law per line in the form `- **L1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `scenario:name`.`, which `tools/trace.zig` parses. The test is an integration test: `scenario:NAME`, `replay:TEXT`, or `sim:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws. A law that is not yet approved is marked `Status: pending jxom approval`.
 2. **A TLA+ spec** (`tla/<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it, and a lab config with a row dumps its graph in the same TLC run. A witness config asserts that a hard state is unreachable and must fail, so a vacuous spec fails.
 3. **Spec mutations.** For each law, a `<module>-mutation-<name>.cfg` that TLC must reject by that law's invariant.
-4. **The pure `step`** in `src/core/<module>/`, with each rule commented by the law it serves.
-5. **A lab** (`tests/labs/<packet>`) that walks the real module along every edge of the TLC state graph and compares states.
-6. **Code mutations.** For each law, a find and replace in `tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it, such as `["scenarios", "-Dscenario=codex-cells"]`. A mutation that no host can reach holds the reason in `unreachable`, and the lab must catch it. `zig build mutants` plants each one in a copy of the tree (`tools/mutate.zig --tree`), which CI runs per packet on main and daily.
+4. **The pure `step`** in `src/core/<module>/<module>.blood`, with each rule commented by the law it serves.
+5. **A lab** (`tests/labs/<packet>/walk.blood`) that walks the real module along every edge of the TLC state graph and compares states. `tests/labs/graph` reads the graph, and `tests/labs/main` runs every lab. The package, its `deps` line and its two `match` arms in `main.blood` register a lab. `tests/labs/turn` is the model to copy. A core of the Zig host keeps a Zig lab, which its packet's `.zig` names.
+6. **Code mutations.** For each law, a find and replace in `tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it, such as `["scenarios", "-Dscenario=codex-cells"]`. A mutation that no host can reach holds the reason in `unreachable`, and the lab must catch it. `tools/plant.zig` builds the labs once, and the library once, with every bug of the Blood sources. A number in `ZEPTOS_PLANT` picks one, so a bug costs a run and not a build. `zig build mutants` runs each one's `check`, which CI does per packet on main and daily. `tools/mutate.zig` plants the bugs of the Zig host in a copy of the tree, one build for each.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
-8. **A Lean proof, where a law speaks about every input.** TLC checks the model within bounds. `lean/<Packet>.lean` restates the core's `step` in core Lean, without a library, and proves the law with no bound. Its `main` answers generated cases, and the packet's lab requires the core to answer the same. `lean/mutations.json` plants bugs in the Lean model that must break a proof, and the bugs of `tla/mutations.json` must fail the comparison. A bug that the model cannot show holds the reason in `unmodeled`. Register the proof in `lean_proofs` in `build.zig`.
+8. **A Lean proof, where a law speaks about every input.** TLC checks the model within bounds. `lean/<Packet>.lean` restates the core's `step` in core Lean, without a library, and proves the law with no bound. Its `main` answers generated cases, and `tests/labs/<packet>/model.blood` requires the core to answer the same. `lean/mutations.json` plants bugs in the Lean model that must break a proof, and the bugs of `tla/mutations.json` must fail the comparison. A bug that the model cannot show holds the reason in `unmodeled`. Register the proof in `lean_proofs` in `build.zig`.
 
 Two kinds of chapter have no pure core of their own:
 
@@ -879,7 +879,9 @@ Release example:
 - **`tidy` skips any path containing `fixtures`.** Prose and Zig rules do not apply to recorded bytes.
 - **`std.process.run` fails on long output instead of capping it,** and waits on pipes held by background children. The workspace Bash tool uses its own reaper that kills the process group.
 - **`pnpm pack` after `zile publish:prepare` prunes `node_modules/.bin`,** since the prepared manifest has no devDependencies. Restore `package.json`, delete `package.tmp.json`, and run `pnpm install` before using the tools again.
-- **`tools/mutate.zig` patches a copy and sets `ZEPTOS_MUTANT`.** The `tests/labs/<packet>_check.sh` wrappers check that copy, so a mutation that does not apply exactly once is an error, not a pass.
+- **`tools/mutate.zig` patches a copy and sets `ZEPTOS_MUTANT`.** The `tests/labs/*_check.sh` wrappers check that copy, so a mutation that does not apply exactly once is an error, not a pass.
+- **`tools/plant.zig` clones each function that a bug changes, and its callers up to an entry.** Blood has no cheap global for a pure function to read. The entry compares the number of the bug, which the engine holds in its limits and an export reads from the C half. A bug in a constant, or in a whole function, works. A `find` that spans two functions does not, and a bug may not change a signature or a struct.
+- **Blood reads the `package.blood` of every workspace member.** A script that builds a copy of the tree copies `tests/labs` too, or Blood refuses the workspace.
 - **`/tmp` is a link to `/private/tmp` on macOS.** The workspace reports resolved paths, so a test that expects a path it created under `/tmp` must resolve it first (`realPathFile`). Linux CI never shows this, which is one reason CI runs on macOS too.
 - **Claude Code tells Opus 5.5 to work through Bash.** In bypass permissions mode it steers `claude-opus-5-5` to read and edit with `cat` and `sed` (`src/core/harness/claude/bash-first.json`), and zeptos sends that steer.
 - **`zig build` caches its configuration without the environment.** A changed `WASM_OPT` or `TLA2TOOLS_JAR` has no effect until the command line changes, so CI passes `-Dwasm-opt=` and `-Dtla2tools=`. `ZEPTOS_SCENARIO_UPDATE=1` wrote no golden until the command line changed. A command line that once ran with `ZEPTOS_SCENARIO_UPDATE=1` keeps updating until it changes again. `--cache-poison=poisoned` configures from the current environment every time.
@@ -906,8 +908,7 @@ Release example:
 - **A count of messages fills no topic's socket.** A topic keeps 1 MiB for a slow reader and drops the oldest, so a slow stream sent 3 of 48 long messages, which the sockets held. A test that needs the server to end such a stream publishes until it does (`bindings/zig/sdk/test.zig`).
 - **macOS refuses `SOCK_CLOEXEC` in a socket's type** with EPROTONOSUPPORT, where Linux accepts it. `bindings/zig/sim/io.zig` sets `FD_CLOEXEC` with `fcntl` after the socket opens.
 - **A fiber's first frame needs a zero return address.** Debug `SafeAllocator` unwinds the stack on each free, and on macOS the unwinder followed a stale link register past the fiber's stack, faulted, and deadlocked in the fault handler.
-- **The sim check scripts build the engine by hand.** `bindings/zig/sim/*_check.sh` call `zig build-exe` with one `-M` per module, so a module the engine or the hand newly imports goes into each script too. Without `cells`, the control build exited 3 and `mutate` printed `the unpatched src/engine.zig does not pass its own checks`.
-- **A mutant that does not compile fails its check like a caught one.** Sim check scripts exit 3 when the build fails, and `tools/mutate.zig` counts that as missed.
+- **A mutant that does not compile fails its check like a caught one.** The check scripts of `tests/labs` exit 3 when the build fails, and `tools/mutate.zig` counts that as missed.
 - **`zig build --fuzz` exits 0 when a fuzz test fails.** It prints `failed with error.X` and saves the input to `.zig-cache/f/crash`, so a script that runs it checks the output, not the exit code. A planted bug in `src/core/sse.zig` was found in 1,090 runs and the command still exited 0.
 - **The fuzzer searches only the first fuzz test in a test binary.** A binary with three fuzz tests ran 958,507 inputs on the first and none on the others, so `zig build fuzz` builds one binary per test with a name filter.
 - **A comptime-built slice returned from a function reads as undefined at runtime.** `corpusEntry` in `src/core/sse.zig` returns a pointer to a `comptime` array instead, so each corpus entry holds its bytes.

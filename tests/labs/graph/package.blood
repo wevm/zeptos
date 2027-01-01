@@ -1,0 +1,5 @@
+/// The state graphs that TLC writes, and the walk of a core along one.
+Package {
+    name: "graph"
+    caps: []
+}

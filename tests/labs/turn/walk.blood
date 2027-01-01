@@ -1,0 +1,76 @@
+// The turn core against specs/001-turn/tla/Turn.tla. The lab walks `core.turn.step` along every edge of TLC's state
+// graph and along seeded random walks, and compares the core's state with the model's after each step.
+namespace turn_lab
+
+/// `MaxContinues` and `MaxCalls` in specs/001-turn/tla/turn.cfg, which the lab sets as the core's caps.
+const MAX_CONTINUES: u8 = 2
+const MAX_CALLS: u32 = 5
+
+pub fn walk(g: graph.Graph, _args: [str]) -> Result<str, str> { g.conform(300) { path => replay(g, path) } }
+
+fn replay(g: graph.Graph, path: [u32]) -> Option<graph.Mismatch> {
+    let s = core.turn.State { max_continues: MAX_CONTINUES, max_calls: MAX_CALLS }
+    if wrong_in(s, g, g.start_of(path)) is .Some(field) { return .Some(graph.Mismatch { at: 0, field, core: "$s" }) }
+    for i in 0..path.len() {
+        if event_of(g.label(path[i])) is .Some(event) { let _ = core.turn.step(mut s, event) }
+        if wrong_in(s, g, g.edges[path[i].to_u64()].to) is .Some(field) {
+            return .Some(graph.Mismatch { at: i + 1, field, core: "$s" })
+        }
+    }
+    .None
+}
+
+fn wrong_in(s: core.turn.State, g: graph.Graph, n: u32) -> Option<str> {
+    if differs(s, g, n) is .Some(field) { .Some(field) } else { broken_law(s) }
+}
+
+/// The event that the core sees for an action of the model, or none for one of the world alone.
+fn event_of(label: [u8]) -> Option<core.turn.Event> {
+    let (name, args) = core.text.cut(label, '(')
+    let text = if args is .Some(rest) { rest[..rest.len() - 1] } else { b"" }
+    if name == b"Start" {
+        let (schema, stop) = core.text.cut(text, ',')
+        return .Some(.Start { schema: graph.flag_of(schema), stop: graph.flag_of(stop ?? b"") })
+    }
+    if name == b"Reply" { return .Some(.Reply(graph.number_of(text).to_u16())) }
+    if name == b"Held" { return .Some(.Held(graph.flag_of(text))) }
+    if name == b"Stopped" { return .Some(.Stopped(graph.flag_of(text))) }
+    if name == b"Output" { return .Some(.Output) }
+    if name == b"ModelFailed" { return .Some(.ModelFailed) }
+    if name == b"ToolDone" { return .Some(.ToolDone) }
+    if name == b"Cancel" { return .Some(.Cancel) }
+    if name == b"Yield" { return .Some(.Yield) }
+    assert name == b"Done"
+    .None
+}
+
+/// The first variable of the model that the core's state does not have. The core sends exactly when it enters
+/// `Calling`, so that is `inflight`. `cancelled`, `sentAfterCancel`, `callAfterOutput`, `enforcements` and `stopEnded`
+/// are facts of the world or histories, which the core does not hold and the laws of the model check.
+fn differs(s: core.turn.State, g: graph.Graph, n: u32) -> Option<str> {
+    if g.text(n, b"phase") != phase_name(s.phase) { return .Some("phase") }
+    if g.number(n, b"pending") != s.pending.to_u32() { return .Some("pending") }
+    if g.number(n, b"sent") != s.sent { return .Some("sent") }
+    if g.flag(n, b"inflight") != (s.phase == .Calling) { return .Some("inflight") }
+    if g.flag(n, b"schema") != s.schema { return .Some("schema") }
+    if g.flag(n, b"output") != s.output { return .Some("output") }
+    if g.flag(n, b"enforced") != s.enforced { return .Some("enforced") }
+    if g.flag(n, b"stop") != s.stop { return .Some("stop") }
+    if g.number(n, b"continues") != s.continues.to_u32() { return .Some("continues") }
+    .None
+}
+
+/// The name that both models have for a phase.
+fn phase_name(phase: core.turn.Phase) -> [u8] {
+    match phase {
+        .Queued => b"queued",
+        .Calling => b"calling",
+        .Holding => b"holding",
+        .Stopping => b"stopping",
+        .Tools => b"tools",
+        .Completed => b"completed",
+        .Failed => b"failed",
+        .Cancelled => b"cancelled",
+        .Yielded => b"yielded",
+    }
+}

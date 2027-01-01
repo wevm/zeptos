@@ -32,6 +32,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/src" "$tree"
+# Blood reads the package file of every member of the workspace.
+mkdir "$tree/tests"
+cp -R "$root/tests/labs" "$tree/tests"
 [ "$from" = "$root/src/capi" ] || cp "$from"/* "$tree/src/capi"
 # A file belongs to the longest module that its name starts with, so `hand` leaves `hand_server` out.
 # The probes share `probe.blood` and those that no probe owns.

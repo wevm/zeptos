@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in bindings/zig/host/login.zig that bindings/zig/sim/login.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/login_check.sh to fail.",
+  "about": "Planted bugs in bindings/zig/host/login.zig that bindings/zig/sim/login.zig must catch. `zig build mutate -Dpackets=sim-login` requires the simulation to catch each.",
   "file": "bindings/zig/host/login.zig",
   "code": [
     {

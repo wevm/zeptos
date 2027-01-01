@@ -195,9 +195,9 @@
     {
       "id": "next_turn_early",
       "breaks": "J15",
-      "file": "src/engine.zig",
-      "find": "        if (!journaled or (unrecorded and !waited)) {",
-      "replace": "        if (true or !journaled or (unrecorded and !waited)) {",
+      "file": "src/engine/fail.blood",
+      "find": "if !journaled || (unrecorded && !waited) {",
+      "replace": "if true || !journaled || (unrecorded && !waited) {",
       "check": [
         "scenarios",
         "-Dscenario=two-turns"
@@ -206,9 +206,9 @@
     {
       "id": "forget_queued",
       "breaks": "J16",
-      "file": "src/engine.zig",
-      "find": "            if (request.state != .queued) continue;",
-      "replace": "            if (request.state != .queued or true) continue;",
+      "file": "src/engine/restore.blood",
+      "find": "if request.state != .Queued { continue }",
+      "replace": "if request.state != .Queued || true { continue }",
       "check": [
         "scenarios",
         "-Dscenario=queue-restart"
@@ -217,9 +217,9 @@
     {
       "id": "replay_blocked",
       "breaks": "J16",
-      "file": "src/engine.zig",
-      "find": "            (unrecorded or self.jstate.made == 0);\n",
-      "replace": "            (unrecorded or self.jstate.made == 0) and false;\n",
+      "file": "src/engine/fail.blood",
+      "find": "&& (unrecorded || e.log.state.made == 0)\n",
+      "replace": "&& (unrecorded || e.log.state.made == 0) && false\n",
       "check": [
         "scenarios",
         "-Dscenario=queue-blocked-restart"
@@ -228,9 +228,9 @@
     {
       "id": "thaw_reruns_stored",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "        if (self.jlog.len == 0) return null;\n        // The loop writes each call's id first",
-      "replace": "        if (self.jlog.len != 1 << 60) return null;\n        // The loop writes each call's id first",
+      "file": "src/engine/thaw.blood",
+      "find": "if e.log.records.is_empty() { return .None }\n    // A call",
+      "replace": "if e.log.records.len() != 1 << 60 { return .None }\n    // A call",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-resume-4"
@@ -239,9 +239,9 @@
     {
       "id": "thaw_cut_call_returns",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "        const status: u32 = if (outcome) |p| p[0] else 1;",
-      "replace": "        const status: u32 = if (outcome) |p| p[0] else 0;",
+      "file": "src/engine/thaw.blood",
+      "find": "let _ = e.answer_nested(r.op, 1, CRASH)",
+      "replace": "let _ = e.answer_nested(r.op, 0, CRASH)",
       "check": [
         "sim",
         "-Dsim=sandbox"
@@ -250,9 +250,9 @@
     {
       "id": "no_thaw",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "            if (stored == 0) continue;\n",
-      "replace": "            if (stored == 0 or r.step != 1 << 30) continue;\n",
+      "file": "src/engine/thaw.blood",
+      "find": "if bytes == 0 { continue }",
+      "replace": "if bytes == 0 || r.step != 1 << 30 { continue }",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-resume-4"
@@ -261,9 +261,9 @@
     {
       "id": "no_replay",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "            if (snapshot.len == 0 and cut.start.len == 0) continue;",
-      "replace": "            if (snapshot.len == 0) continue;",
+      "file": "src/engine/thaw.blood",
+      "find": "if from.snapshot.is_empty() && start.is_empty() { return }",
+      "replace": "if from.snapshot.is_empty() { return }",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-replay-4"
@@ -272,9 +272,9 @@
     {
       "id": "thaw_taken_cell",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "        if (self.thaws.items.len == 0) return;\n        std.debug.assert(index < self.reply.calls.items.len);",
-      "replace": "        if (self.thaws.items.len != 1 << 60) return;\n        std.debug.assert(index < self.reply.calls.items.len);",
+      "file": "src/engine/thaw.blood",
+      "find": "if e.cells.thaws.is_empty() || !e.is_cell_call(index)",
+      "replace": "if e.cells.thaws.len() != 1 << 60 || !e.is_cell_call(index)",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-resume-6"
@@ -283,9 +283,9 @@
     {
       "id": "thaw_replay_order",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "self.nest_replays.orderedRemove(self.nextReplay())",
-      "replace": "self.nest_replays.orderedRemove(0)",
+      "file": "src/engine/command.blood",
+      "find": "let at = e.next_replay()",
+      "replace": "let at: u64 = 0",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-resume-4"
@@ -294,9 +294,9 @@
     {
       "id": "thaw_before_step",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "            if (t.step >= self.jstate.step) {",
-      "replace": "            if (t.step > 1 << 30) {",
+      "file": "src/engine/thaw.blood",
+      "find": "if t.step >= e.log.state.step { waiting",
+      "replace": "if t.step > 1 << 30 { waiting",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-batch-5"
@@ -305,9 +305,9 @@
     {
       "id": "thaw_skips_post_hook",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "        if (status != 0 or !self.hooked(.post_tool_use)) {\n            self.endNest(index",
-      "replace": "        if (status != 0 or !self.hooked(.post_tool_use) or self.nest_hooks.items[index].logged) {\n            self.endNest(index",
+      "file": "src/engine/nest.blood",
+      "find": "if status != 0 || !e.hooked(.PostToolUse) {",
+      "replace": "if status != 0 || !e.hooked(.PostToolUse) || e.hooks.nests[index].logged {",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-claude-cell-resume-4"
@@ -316,9 +316,9 @@
     {
       "id": "thaw_status_in_output",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "    if (std.mem.startsWith(u8, first, \"Script running with cell ID \")) return true;",
-      "replace": "    if (std.mem.indexOf(u8, text, \"Script running with cell ID \") != null) return true;",
+      "file": "src/engine/thaw.blood",
+      "find": "if first.starts_with(RUNNING) { return true }",
+      "replace": "if first.starts_with(RUNNING) || core.text.contains(result, RUNNING) { return true }",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-status-6"
@@ -327,9 +327,9 @@
     {
       "id": "thaw_drops_output",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "            else if (self.outputRead(t))",
-      "replace": "            else if (t.cell != 0)",
+      "file": "src/engine/thaw.blood",
+      "find": "if e.output_read(t) { [] }",
+      "replace": "if t.cell != 0 { [] }",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-output-3"
@@ -338,9 +338,9 @@
     {
       "id": "thaw_hook_stale_input",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "            const owned = self.gpa.dupe(u8, stored) catch {",
-      "replace": "            const owned = self.gpa.dupe(u8, if (stored.len > 0) payload else stored) catch {",
+      "file": "src/engine/nest.blood",
+      "find": "let stored = intent_payload(e.log.payloads[at.to_u64()]).to_vec()",
+      "replace": "let stored = payload.to_vec()",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-claude-cell-input-5"
@@ -349,9 +349,9 @@
     {
       "id": "reopen_reuses_cell_id",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "            for (self.history.items) |segment| top = @max(top, topCell(segment));\n",
-      "replace": "            if (self.history.items.len == 0) top = 1;\n",
+      "file": "src/engine/restore.blood",
+      "find": "for segment in e.history { e.cells.number_after(top_cell(segment)) }",
+      "replace": "if e.history.is_empty() { e.cells.number_after(1) }",
       "check": [
         "scenarios",
         "-Dscenario=cell-ids-reopen"
@@ -360,9 +360,9 @@
     {
       "id": "cell_id_overflows",
       "breaks": "J10",
-      "file": "src/engine.zig",
-      "find": "std.fmt.parseInt(u31, rest[0..end], 10) catch 0);\n    }\n    return top;",
-      "replace": "std.fmt.parseInt(u32, rest[0..end], 10) catch 0);\n    }\n    return top;",
+      "file": "src/engine/thaw.blood",
+      "find": "if n > 2_147_483_647 { return .None }",
+      "replace": "if n > 4_294_967_295 { return .None }",
       "check": [
         "scenarios",
         "-Dscenario=cell-ids-reopen"
@@ -398,9 +398,9 @@
     {
       "id": "rebuild_context",
       "breaks": "J18",
-      "file": "src/engine.zig",
-      "find": "        if (r.type != .intent or !r.kind.call()) return;\n        const mark",
-      "replace": "        if (r.type != .intent or !r.kind.call() or r.step > 0) return;\n        const mark",
+      "file": "src/engine/replay.blood",
+      "find": "if record.tag != .Intent || !record.kind.is_call() { return }\n    let mark",
+      "replace": "if record.tag != .Intent || !record.kind.is_call() || record.step > 0 { return }\n    let mark",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-hook-context"
@@ -409,9 +409,9 @@
     {
       "id": "nested_unstored",
       "breaks": "J19",
-      "file": "src/engine.zig",
-      "find": "        self.sendRecord(id, self.store_buf.items, op);\n        self.beginNests();\n",
-      "replace": "        self.sendRecord(id, self.store_buf.items, op);\n        self.beginNests();\n        const early = self.receipts.pop().?;\n        defer self.gpa.free(early.result);\n        _ = self.answerNested(early.op, early.result[0], early.result[1..]) catch {};\n",
+      "file": "src/engine/nest.blood",
+      "find": "let _ = e.append(move frame, .Nested { op, ok: status == 0, text: bytes.to_vec() })\n    e.begin_nests()\n",
+      "replace": "let _ = e.append(move frame, .Turn)\n    e.begin_nests()\n    let _ = e.answer_nested(op, if status == 0 { 0 } else { 1 }, bytes)\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-two-3"
@@ -420,9 +420,9 @@
     {
       "id": "steer_again",
       "breaks": "J20",
-      "file": "src/engine.zig",
-      "find": "                (record.type == .intent and record.kind == .model and record.step != 0))\n",
-      "replace": "                false)\n",
+      "file": "src/engine/restore.blood",
+      "find": " || (record.tag == .Intent && record.kind == .Model && record.step != 0) {",
+      "replace": " {",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-steer-read"
@@ -431,9 +431,9 @@
     {
       "id": "steer_before_summary_lost",
       "breaks": "J20",
-      "file": "src/engine.zig",
-      "find": "(record.type == .intent and record.kind == .model and record.step != 0)",
-      "replace": "(record.type == .intent and record.kind.call() and record.step != 0)",
+      "file": "src/engine/restore.blood",
+      "find": "record.tag == .Intent && record.kind == .Model && record.step != 0",
+      "replace": "record.tag == .Intent && record.kind.is_call() && record.step != 0",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-steer"
@@ -442,9 +442,9 @@
     {
       "id": "steer_before_mark",
       "breaks": "J18",
-      "file": "src/engine.zig",
-      "find": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.traceSync();\n        self.takeSteers(.boundary);\n    }\n\n    /// The estimates",
-      "replace": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.mark = @intCast(self.history.items.len);\n        self.traceSync();\n        self.takeSteers(.boundary);\n    }\n\n    /// The estimates",
+      "file": "src/engine/compact.blood",
+      "find": "    e.read_steers(held)\n",
+      "replace": "    e.read_steers(held)\n    e.log.mark = e.history.len()\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-steer-read"
@@ -453,9 +453,9 @@
     {
       "id": "start_as_resume",
       "breaks": "J22",
-      "file": "src/engine.zig",
-      "find": "if (self.prompts > 0) \"\\\"source",
-      "replace": "if (self.jbytes > 0) \"\\\"source",
+      "file": "src/engine/hooks.blood",
+      "find": "if e.prompts > 0 { \"\\\"source",
+      "replace": "if e.log.bytes > 0 { \"\\\"source",
       "check": [
         "scenarios",
         "-Dscenario=hook-prompt-crash"
@@ -475,9 +475,9 @@
     {
       "id": "cut_output_lost",
       "breaks": "J4",
-      "file": "src/engine.zig",
-      "find": "                )) return self.answerCutOutput(index);\n",
-      "replace": "                ) and self.jlog.len == 0) return self.answerCutOutput(index);\n",
+      "file": "src/engine/replay.blood",
+      "find": "if e.is_output_tool(e.reply.tool_name(index)) {\n        e.answer_cut",
+      "replace": "if e.is_output_tool(e.reply.tool_name(index)) && e.log.records.is_empty() {\n        e.answer_cut",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-output-valid"
@@ -486,9 +486,9 @@
     {
       "id": "no_report",
       "breaks": "J17",
-      "file": "src/engine.zig",
-      "find": "if (self.last_end) |*end| if (end.known == known)",
-      "replace": "if (self.last_end) |*end| if (end.calls == std.math.maxInt(u32))",
+      "file": "src/engine/queue.blood",
+      "find": "&& end.known == known {",
+      "replace": "&& end.known == known && end.calls == 4_294_967_295 {",
       "check": [
         "scenarios",
         "-Dscenario=store-fails-log-lost-end"
@@ -497,9 +497,9 @@
     {
       "id": "blocked_as_cancelled",
       "breaks": "J17",
-      "file": "src/engine.zig",
-      "find": "        self.store_buf.items[13] = if (failure.len > 0) 3 else 1;\n",
-      "replace": "        self.store_buf.items[13] = 1;\n        if (failure.len > 0) self.store_buf.items.len -= failure.len + 4;\n",
+      "file": "src/engine/store.blood",
+      "find": "let failure: [u8] = match end {\n        .Failed { message, .. } => message,\n        _ => b\"\",\n    }\n",
+      "replace": "let failure: [u8] = b\"\"\n",
       "check": [
         "scenarios",
         "-Dscenario=queue-blocked-lost-end"
@@ -508,9 +508,9 @@
     {
       "id": "forget_failure",
       "breaks": "J17",
-      "file": "src/engine.zig",
-      "find": "        record.input = @backingInt(StoredEnd.Failure.of(self.ending.?.payload));\n",
-      "replace": "        record.input = 0;\n",
+      "file": "src/engine/store.blood",
+      "find": ".Some(end) => Failure.of(end).code(),",
+      "replace": ".Some(_) => 0,",
       "check": [
         "scenarios",
         "-Dscenario=store-fails-log-lost-cap"

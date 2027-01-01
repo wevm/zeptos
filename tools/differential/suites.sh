@@ -5,10 +5,11 @@
 #   calls DIR COUNT SEED SUITE...  build the port's module of each suite, and compare COUNT calls
 #   plants DIR SHARD SUITE...      plant every Nth bug of each suite from the Ith, with SHARD as I/N
 #
-# SUITE names a file here, such as `mcp` or `probe_cells`. `engine` takes COUNT sessions in place of calls.
+# SUITE names a file here, such as `mcp` or `probe_cells`. `engine` takes COUNT sessions in place of calls, and
+# `zig build mutate mutants` plants its bugs.
 # The environment is that of tools/built.sh, and the oracle alone needs Zig's sources.
 set -eu
-usage() { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+usage() { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 [ $# -ge 2 ] || usage
 cd "$(dirname "$0")/../.."
 kind=$1
@@ -50,10 +51,7 @@ plants)
   shift
   for suite; do
     echo "== $suite"
-    case $suite in
-    engine) ZEPTOS_ORACLE=$dir/engine.wasm node tools/differential/engine-plants.ts "--shard=$shard" ;;
-    *) node tools/differential/plant.ts "$suite" "$dir/$suite.wasm" "$shard" ;;
-    esac
+    node tools/differential/plant.ts "$suite" "$dir/$suite.wasm" "$shard"
   done
   ;;
 *) usage ;;

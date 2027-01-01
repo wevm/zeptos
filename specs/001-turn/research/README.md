@@ -130,7 +130,7 @@ open call. A provider without that rule would allow an earlier model call.
 
 [Turn.lean](../lean/Turn.lean) proves Proposition 1 for any $M$ and $T$, as `accepted_bounded`. The
 proof covers a copy of the core in Lean. A [differential
-lab](../../../tests/labs/turn_model_lab.zig) compares the copy with the Zig code on 10,913 event
+lab](../../../tests/labs/turn/model.blood) compares the copy with the core on 10,913 event
 sequences.
 
 ### The constraint
