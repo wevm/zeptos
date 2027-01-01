@@ -425,6 +425,12 @@ fn reason(name: []const u8) []const u8 {
     return name;
 }
 
+/// Whether memory ran out. The report's writers fail for nothing else. A cell ends at its first error, so
+/// one that is `Closed` had no memory for the answers that `takeAnswers` owed.
+fn ranOut(err: anyerror) bool { // tidy: vtable
+    return err == error.OutOfMemory or err == error.WriteFailed or err == error.Closed;
+}
+
 fn failed(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!host.cell.Cells.Reply {
     const report = try arena.print("{{\"error\":{f}}}", .{std.json.fmt(text, .{})});
     return .{ .status = 2, .report = report };
@@ -479,7 +485,7 @@ fn run(
     running.op = op;
     if (!fresh) answer(state, running, arena, request) catch |err| {
         drop(state, index);
-        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (ranOut(err)) return error.OutOfMemory;
         return failed(arena, reason(@errorName(err)));
     };
     // A replay clears the events of the run it repeats, as a restore has none, so both report
@@ -489,8 +495,7 @@ fn run(
         .thawed = request.thaw != null or request.deterministic != null,
     }) catch |err| {
         if (find(state, id)) |i| drop(state, i);
-        // The report's writers fail only without memory.
-        if (err == error.OutOfMemory or err == error.WriteFailed) return error.OutOfMemory;
+        if (ranOut(err)) return error.OutOfMemory;
         return failed(arena, reason(@errorName(err)));
     };
 }
@@ -724,6 +729,7 @@ fn finish(state: *State, arena: std.mem.Allocator, running: *Running) !host.cell
     var diagnostics: zembed.Diagnostics = .init(arena);
     var result = running.cell.result(&diagnostics);
     defer if (result) |*r| r.deinit() else |_| {};
+    if (result) |_| {} else |err| if (err == error.OutOfMemory) return err;
     const output, const stored = if (result) |r| .{ r.output, r.stored } else |_| .{
         diagnostics.output,
         diagnostics.stored,
