@@ -866,6 +866,8 @@ noinline fn freeHostTools(gpa: std.mem.Allocator, list: *std.ArrayList(HostTool)
 const HostTool = struct {
     name: []u8,
     effect: claude.Effect,
+    /// A Code Mode cell that awaits the tool does not yield (`cells.Loop.host_waits`).
+    waits: bool = false,
     server: []const u8 = "",
     codex: []const u8 = "",
     namespace_len: u32 = 0,
@@ -1007,6 +1009,8 @@ pub const Engine = struct {
     host_names: [][]const u8 = &.{},
     /// Each of the same tools' MCP server, or empty, borrowed from `host_effects`.
     host_servers: [][]const u8 = &.{},
+    /// Whether each of the same tools waits (`HostTool.waits`).
+    host_waits: []bool = &.{},
     /// The same tools' entries in Code Mode's `exec` description, JSON-escaped, each after a
     /// blank line (`core.declaration`): the other tools' first, then the MCP tools'.
     host_nested: []u8 = &.{},
@@ -1569,6 +1573,7 @@ pub const Engine = struct {
                 name: S,
                 description: S = .{ .value = "" },
                 effect: S = .{ .value = "external" },
+                waits: bool = false,
                 server: S = .{ .value = "" },
             } = null,
             servers: ?[]const struct { name: S, instructions: S = .{ .value = "" } } = null,
@@ -3811,6 +3816,7 @@ pub const Engine = struct {
                 .{
                     .name = name,
                     .effect = effect,
+                    .waits = tool.waits,
                     .server = server,
                     .codex = codex_owned,
                     .namespace_len = namespace_len,
@@ -3839,6 +3845,9 @@ pub const Engine = struct {
         const names = try self.gpa.alloc([]const u8, effects.items.len);
         errdefer self.gpa.free(names);
         for (names, effects.items) |*n, t| n.* = t.name;
+        const waits = try self.gpa.alloc(bool, effects.items.len);
+        errdefer self.gpa.free(waits);
+        for (waits, effects.items) |*w, t| w.* = t.waits;
         // A build that serves no MCP tool keeps `host_servers` empty, which names no server.
         const servers = if (!serves_mcp) &.{} else try self.gpa.alloc(
             []const u8,
@@ -3849,6 +3858,7 @@ pub const Engine = struct {
         self.host_effects = effects;
         self.host_names = names;
         self.host_servers = servers;
+        self.host_waits = waits;
     }
 
     /// The most models that `spawn_agent` lists of one provider. OpenAI's 26 and Anthropic's 16 fit,
@@ -4175,6 +4185,8 @@ pub const Engine = struct {
         self.host_names = &.{};
         self.gpa.free(self.host_servers);
         self.host_servers = &.{};
+        self.gpa.free(self.host_waits);
+        self.host_waits = &.{};
     }
 
     /// A cell calls a host tool by its global name (`core.declaration`), so in Code Mode each
@@ -7065,6 +7077,7 @@ pub const Engine = struct {
         self.cell_loop.harness_tools = self.harness_tools;
         self.cell_loop.host_names = self.host_names;
         self.cell_loop.host_servers = self.host_servers;
+        self.cell_loop.host_waits = self.host_waits;
         self.cell_loop.frame = if (serves_mcp) &cells_mod.mcp_result.frame else null;
         self.cell_loop.all_tools = if (self.on(.codex)) self.host_all_tools else "";
         // J10: a journaled cell's waits carry snapshots, which a restart thaws. A hand's cells

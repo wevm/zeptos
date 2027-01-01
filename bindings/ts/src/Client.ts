@@ -335,7 +335,8 @@ export declare namespace create {
      * one whole attempt, and how long a tool call, a permit and a listener's answer may take. A
      * missed model deadline is a timeout the engine retries, and a second one fails the call.
      * `fetch` exposes no connect step, so the head deadline covers it. A tool call past `toolMs`
-     * is aborted and fails, and a permit past `permitMs` is denied. A listener past `hookMs` fails.
+     * is aborted and fails, unless its tool `waits`, and a permit past `permitMs` is denied. A
+     * listener past `hookMs` fails.
      * @default { attemptMs: 1_800_000, firstByteMs: 600_000, hookMs: 600_000, permitMs: 1_800_000, stallMs: 300_000, toolMs: 900_000 }
      */
     deadlines?: create.Deadlines | undefined

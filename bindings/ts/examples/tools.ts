@@ -25,6 +25,7 @@ const client = Client.create({
       name: 'weather',
       // A real host would look the city up.
       run: () => 'Sunny, 21 °C',
+      waits: true, // the call lasts until `run` ends, past any deadline
     }),
   ],
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],

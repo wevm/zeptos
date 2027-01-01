@@ -596,6 +596,10 @@ export async function create<
   const mcpTools = new Set(
     configured.definitions.filter((tool) => tool.server !== undefined).map((tool) => tool.name),
   )
+  // The tools whose calls no deadline ends.
+  const waits = new Set(
+    configured.definitions.filter((tool) => tool.waits).map((tool) => tool.name),
+  )
   const permit =
     shared.options.permit ?? (() => 'No permit handler is configured, so this call was denied.')
   /** `engine` with the listeners' events, which it learns now and whenever they change. */
@@ -1006,6 +1010,7 @@ export async function create<
             input_schema: tool.inputSchema,
             effect: tool.effect ?? 'external',
             ...(tool.server === undefined ? {} : { server: tool.server }),
+            ...(tool.waits ? { waits: true } : {}),
           })),
         }
       : {}),
@@ -1278,6 +1283,7 @@ export async function create<
               : run(call, childRoute),
           cells,
           deadlines,
+          waits,
           limiter: child.profile.limiter,
           limits,
           emit(json) {
@@ -1458,6 +1464,7 @@ export async function create<
     },
     cells,
     deadlines,
+    waits,
     limiter,
     limits,
     emit(json) {

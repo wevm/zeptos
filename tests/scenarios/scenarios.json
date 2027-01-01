@@ -694,6 +694,50 @@
     ]
   },
   {
+    "name": "claude-cell-waits",
+    "note": "A cell yields after 100 ms and awaits a host tool that takes 1 s, past the 500 ms that TypeScript and Swift give a tool. The tool waits, so the exec call returns the script's end, and the model never calls wait.",
+    "fixture": "zeptos/claude-cell-waits.json",
+    "codeMode": true,
+    "deadlines": {
+      "toolMs": 500
+    },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "delayMs": 1000,
+        "result": "Sunny, 21 C",
+        "waits": true
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "claude-cell-host-tools",
     "note": "Code Mode without a workspace: exec declares only the host's tools, and the cell's Bash call fails as TOOL_NOT_AVAILABLE.",
     "fixture": "zeptos/claude-cell-tool.json",

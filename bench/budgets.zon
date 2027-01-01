@@ -471,7 +471,9 @@
     // (2026-12-31, cancel note).
     // The label field of `spawn_agent`: 761,031 bytes on an orb, from 759,124,
     // plus 256 (2026-12-31, agent labels).
-    .wasm_bytes = 761_287,
+    // The `waits` field of a host tool, and the cell that holds for one: 761,798 bytes on an orb,
+    // from 761,031, plus 256 (2027-01-01, waiting tools).
+    .wasm_bytes = 762_054,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -1104,7 +1106,9 @@
     // A cancel without the note: 449,038 bytes on CI, plus 256 (2026-12-31, cancel note).
     // The label field of `spawn_agent`: 450,771 bytes on an orb, from 449,038,
     // plus 256 (2026-12-31, agent labels).
-    .wasm_anthropic_bytes = 451_027,
+    // The `waits` field of a host tool, and the cell that holds for one: 451,431 bytes on an orb,
+    // from 450,771, plus 256 (2027-01-01, waiting tools).
+    .wasm_anthropic_bytes = 451_687,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1229,7 +1233,9 @@
     // A cancel without the note: 541,983 bytes on CI, plus 256 (2026-12-31, cancel note).
     // The label field of `spawn_agent`: 543,636 bytes on an orb, from 541,983,
     // plus 256 (2026-12-31, agent labels).
-    .wasm_openai_bytes = 543_892,
+    // The `waits` field of a host tool, and the cell that holds for one: 544,287 bytes on an orb,
+    // from 543,636, plus 256 (2027-01-01, waiting tools).
+    .wasm_openai_bytes = 544_543,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1481,7 +1487,9 @@
     // A cancel without the note: 271,070 bytes on CI, plus 256 (2026-12-31, cancel note).
     // The label field of `spawn_agent`: 272,708 bytes on an orb, from 271,070,
     // plus 256 (2026-12-31, agent labels).
-    .wasm_chat_bytes = 272_964,
+    // The `waits` field of a host tool: 273,215 bytes on an orb,
+    // from 272,708, plus 256 (2027-01-01, waiting tools).
+    .wasm_chat_bytes = 273_471,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
@@ -1504,7 +1512,9 @@
     // A cancel without the note: 223,280 bytes on CI, plus 256 (2026-12-31, cancel note).
     // The label field of `spawn_agent`: 224,914 bytes on an orb, from 223,280,
     // plus 256 (2026-12-31, agent labels).
-    .wasm_gemini_bytes = 225_170,
+    // The `waits` field of a host tool: 225,375 bytes on an orb,
+    // from 224,914, plus 256 (2027-01-01, waiting tools).
+    .wasm_gemini_bytes = 225_631,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

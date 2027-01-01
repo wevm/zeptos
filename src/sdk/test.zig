@@ -11740,3 +11740,124 @@ fn refuse(opened: []const u8) void {
     var reader = stream.reader(io, &answer);
     _ = reader.interface.discardRemaining() catch {};
 }
+
+/// A tool that waits for `ms`, and notes a cancel.
+const Waiter = struct {
+    ms: u32,
+    cancelled: bool = false,
+
+    fn run(ctx: ?*anyopaque, _: zeptos.plugin.ToolCall) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *Waiter = @ptrCast(@alignCast(ctx.?));
+        io.sleep(.fromMilliseconds(self.ms), .awake) catch |err| {
+            self.cancelled = true;
+            return err;
+        };
+        return .{ .text = "Sunny, 21C" };
+    }
+
+    fn plugin(self: *Waiter) zeptos.Plugin {
+        return zeptos.plugins.tool(.{
+            .name = "weather",
+            .description = "Returns the weather in a city.",
+            .run = .{ .ctx = self, .call = run },
+            .waits = true,
+        });
+    }
+};
+
+test "a cancel sent through the inbox stops a host tool that waits" {
+    var mock: Mock = try .start("anthropic/tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    // Far longer than the test may take.
+    var tool: Waiter = .{ .ms = 60_000 };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{tool.plugin()},
+        .defaults = &.{},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "s1", .model = "claude-opus-5-5", .inbox = true });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    var cancel: HeldCancel = .{ .client = &client, .session_id = "s1" };
+    var sender = try io.concurrent(HeldCancel.run, .{&cancel});
+    const finished = try session.wait("r1");
+    sender.await(io);
+    try testing.expectEqual(.cancelled, cancel.answer.?);
+    try testing.expectEqual(.cancelled, finished.status);
+    try testing.expect(tool.cancelled);
+    try testing.expect(started.durationTo(.now(io, .awake)).raw.toMilliseconds() < 10_000);
+}
+
+/// Opens session `s1` after `after_ms`, as a second process would.
+const Rival = struct {
+    client: *const zeptos.Client,
+    after_ms: u32,
+    refused: bool = false,
+
+    fn run(self: *Rival) void {
+        io.sleep(.fromMilliseconds(self.after_ms), .awake) catch return;
+        const session = self.client.session(.{ .id = "s1", .inbox = true }) catch |err| {
+            self.refused = err == error.LeaseHeld;
+            return;
+        };
+        session.deinit();
+    }
+};
+
+test "a session keeps its lease while a host tool waits for longer than the lease lasts" {
+    var mock: Mock = try .start("anthropic/tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var tool: Waiter = .{ .ms = 5_000 };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{tool.plugin()},
+        .defaults = &.{},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(
+        .{ .id = "s1", .model = "claude-opus-5-5", .inbox = true, .lease_ms = 2_000 },
+    );
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+    // Past the lease's 2 s, and before the tool ends.
+    var rival: Rival = .{ .client = &client, .after_ms = 4_000 };
+    var task = try io.concurrent(Rival.run, .{&rival});
+    const finished = try session.wait("r1");
+    task.await(io);
+    try testing.expect(rival.refused);
+    try testing.expectEqual(.completed, finished.status);
+    try testing.expectEqualStrings("It is sunny in Paris.", finished.result.?.ok.message);
+}
+
+test "a host tool that waits stops with the script that started it" {
+    var mock: Mock = try .start("zeptos/claude-cell-leaves.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    // Far longer than the test may take.
+    var tool: Waiter = .{ .ms = 60_000 };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{ tool.plugin(), zeptos.plugins.codeMode() },
+        .defaults = &.{},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "say hi" });
+    var answered = false;
+    while (try session.next()) |event| if (event.payload == .assistant_message and
+        std.mem.eql(u8, event.payload.assistant_message.text, "Done."))
+    {
+        // The turn still runs, so its end did not stop the tool.
+        try testing.expect(tool.cancelled);
+        answered = true;
+    };
+    try testing.expect(answered);
+}

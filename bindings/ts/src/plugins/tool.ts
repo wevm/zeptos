@@ -69,6 +69,7 @@ export function tool(
     ...(action.effect ? { effect: action.effect } : {}),
     inputSchema: jsonSchema(name, action.input),
     name,
+    ...(action.waits ? { waits: true } : {}),
   }))
 
   return Plugin.from({
@@ -101,6 +102,7 @@ export declare namespace tool {
             effect?: Plugin.Tool['effect']
             input?: schemas[key]
             run: (input: Input<schemas[key]>, context: Context) => unknown
+            waits?: Plugin.Tool['waits']
           }
     }
     /** The tool's name, an identifier unique among the client's tools, such as `music`. */
@@ -128,6 +130,8 @@ export declare namespace tool {
     input?: schema
     /** Runs one call with its validated input. Its result reaches the model as `ops.tool`'s. */
     run: (input: Input<schema>, context: Context) => unknown
+    /** Whether a call lasts until its work ends, as {@link Plugin.Tool}'s `waits`. @default false */
+    waits?: Plugin.Tool['waits']
   }
 
   /** One tool, which the model calls `name`. */
@@ -175,6 +179,7 @@ type Action = {
   effect?: Plugin.Tool['effect']
   input?: tool.Schema | undefined
   run: (input: unknown, context: tool.Context) => unknown
+  waits?: Plugin.Tool['waits']
 }
 
 /** A name a cell can write after `tools.`, without the `__` that joins a name to its action. */

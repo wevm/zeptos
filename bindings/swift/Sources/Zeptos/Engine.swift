@@ -12,7 +12,7 @@ import Foundation
 /// answers before the operations queued after it, a failed response reports its retry headers,
 /// each attempt ends by `deadlines.attemptMs`, a throttled answer holds the provider's limiter, at
 /// most `maxRunning` tool calls run at once, a tool call past `deadlines.toolMs` fails, a permit
-/// past `deadlines.permitMs` is denied, and every `store` queued at one moment goes in one append.
+/// past `deadlines.permitMs` is denied, a tool in `waits` has no deadline, and every `store` queued at one moment goes in one append.
 ///
 /// JavaScript runs a promise's continuation as a microtask before the next event. Here the
 /// operations that TypeScript orders through microtasks, a cell and a 0 ms wait, go through one
@@ -38,6 +38,8 @@ import Foundation
     var selectHand: @ZeptosActor (String, AbortSignal) async -> String?
     var session: String
     var store: (@ZeptosActor ([[UInt8]]) async throws -> Void)?
+    /// The tools whose calls last until their work ends, past `deadlines.toolMs`.
+    var waits: Set<String> = []
   }
 
   /// How long a model request may wait for its head, between two reads, and in all, and how long
@@ -703,8 +705,9 @@ import Foundation
     calls[op.id] = calling
     running += 1
     let toolMs = host.deadlines.toolMs
+    let waits = host.waits.contains(call.name)
     Task { @ZeptosActor in
-      let answer = await Engine.bounded(toolMs, calling) {
+      let answer = await Engine.bounded(waits ? nil : toolMs, calling) {
         await self.host.call(call, calling.signal)
       }
       self.running -= 1
@@ -737,20 +740,22 @@ import Foundation
   }
 
   /// Runs `body`, which settles with its value, with `timedOut` once `ms` pass first, which aborts
-  /// `controller`, or with `aborted` once something else aborts it.
+  /// `controller`, or with `aborted` once something else aborts it. Without `ms` no time passes.
   private static func bounded<Value: Sendable>(
-    _ ms: Double, _ controller: AbortController,
+    _ ms: Double?, _ controller: AbortController,
     _ body: @escaping @ZeptosActor () async -> Value
   ) async -> Bounded<Value> {
     let ended = Future<Bounded<Value>>()
     let ran = Future<Bounded<Value>>.run { .value(await body()) }
-    let timer = Timer(ms: ms) {
-      ended.resolve(.timedOut)
-      controller.abort()
+    let timer = ms.map {
+      Timer(ms: $0) {
+        ended.resolve(.timedOut)
+        controller.abort()
+      }
     }
     let token = controller.signal.onAbort { ended.resolve(.aborted) }
     let result = await Future.race([ran, ended]).value
-    timer.cancel()
+    timer?.cancel()
     controller.signal.removeListener(token)
     return result
   }

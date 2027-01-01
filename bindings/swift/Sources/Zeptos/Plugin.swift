@@ -293,17 +293,22 @@ public struct Plugin: Sendable {
     public var name: String
     /// The MCP server that serves the tool, whose results arrive as an envelope.
     public var server: String?
+    /// Whether a call lasts until its work ends, however long that takes, as a clone does. A Code
+    /// Mode script that awaits the call does not yield, so the model never polls for it. The call's
+    /// `signal` aborts on a cancel. @default false
+    public var waits: Bool
 
     /// Creates a tool.
     public init(
       description: String, effect: String? = nil, inputSchema: JSON, name: String,
-      server: String? = nil
+      server: String? = nil, waits: Bool = false
     ) {
       self.description = description
       self.effect = effect
       self.inputSchema = inputSchema
       self.name = name
       self.server = server
+      self.waits = waits
     }
   }
 

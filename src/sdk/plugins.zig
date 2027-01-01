@@ -146,6 +146,8 @@ pub const ToolOptions = struct {
     input_schema: []const u8 = "{\"type\":\"object\"}",
     /// What running the tool does, without `actions`.
     effect: plugin.Effect = .external,
+    /// Whether a call lasts until its work ends, without `actions`, as `plugin.Tool.waits`.
+    waits: bool = false,
     /// Runs each call of the tool, needed without `actions`.
     run: ?plugin.Run = null,
 };
@@ -168,6 +170,7 @@ pub fn tool(options: ToolOptions) plugin.Plugin {
         .description = options.description,
         .input_schema = options.input_schema,
         .effect = options.effect,
+        .waits = options.waits,
         .run = options.run,
     } };
 }
