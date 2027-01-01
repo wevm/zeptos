@@ -212,7 +212,7 @@ uint32_t EXPORT(zw_result_text_len)(const zw_result *r) { return r == NULL ? 0 :
 #define PART(field, part) \
   const uint8_t *EXPORT(zw_result_##field##_ptr)(const zw_result *r) { return r == NULL ? NULL : r->texts[part].at; } \
   uint32_t EXPORT(zw_result_##field##_len)(const zw_result *r) { return r == NULL ? 0 : r->texts[part].len; }
-#define NUMBER(field, part, type) \
+#define COUNT(field, part, type) \
   type EXPORT(zw_result_##field)(const zw_result *r) { return r == NULL ? 0 : (type)r->numbers[part]; }
 
 PART(cwd, CWD)
@@ -220,15 +220,15 @@ PART(output, OUTPUT)
 PART(marker, MARKER)
 const uint8_t *EXPORT(zw_result_task_ptr)(const zw_result *r) { return r == NULL ? NULL : r->texts[TASK].at; }
 
-NUMBER(kind, KIND, uint32_t)
-NUMBER(is_error, IS_ERROR, uint32_t)
-NUMBER(keep_output, KEEP_OUTPUT, uint32_t)
-NUMBER(timeout_ms, TIMEOUT, uint64_t)
-NUMBER(stream_cap, STREAM_CAP, uint32_t)
-NUMBER(background, BACKGROUND, uint32_t)
-NUMBER(kill_on_timeout, KILL_ON_TIMEOUT, uint32_t)
-NUMBER(limit_ms, LIMIT, uint64_t)
-NUMBER(output_cap, OUTPUT_CAP, uint64_t)
+COUNT(kind, KIND, uint32_t)
+COUNT(is_error, IS_ERROR, uint32_t)
+COUNT(keep_output, KEEP_OUTPUT, uint32_t)
+COUNT(timeout_ms, TIMEOUT, uint64_t)
+COUNT(stream_cap, STREAM_CAP, uint32_t)
+COUNT(background, BACKGROUND, uint32_t)
+COUNT(kill_on_timeout, KILL_ON_TIMEOUT, uint32_t)
+COUNT(limit_ms, LIMIT, uint64_t)
+COUNT(output_cap, OUTPUT_CAP, uint64_t)
 
 // What a host writes in place of the chunk that passes the cap of a task file.
 static const uint8_t cap_marker[] = " [output truncated: exceeded 5GB disk cap] ";
