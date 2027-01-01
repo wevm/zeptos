@@ -1,0 +1,253 @@
+// The files that a prompt carries beside its text: images and PDFs, as base64, written into a user
+// message in each provider's content shape. Ports src/core/attachments.zig at 1ae7751b.
+//
+// - Anthropic Messages: an `image` or `document` block with a `base64` source, as Claude Code 2.1.337
+//   sends a pasted image.
+// - OpenAI Responses: an `input_image` item with a data URL and `detail: "high"`, the
+//   `DEFAULT_IMAGE_DETAIL` of Codex CLI rust-v0.174.0, and an `input_file` item for a PDF.
+// - Chat Completions: an `image_url` part and a `file` part, each with a data URL.
+// - Interactions: an `image` and a `document` part. The latter has no place for a file name.
+//
+// Attachments go before the prompt's text in every shape. Anthropic's vision guide recommends images
+// before text, and a host that sends one prompt with files cannot express another order.
+namespace core.attachments
+
+/// The media types that a prompt may carry: the four image types that every provider accepts, and PDF.
+@derive(Copy, Eq, Show)
+pub enum Kind { Png, Jpeg, Gif, Webp, Pdf }
+
+const KINDS: [Kind; 5] = [.Png, .Jpeg, .Gif, .Webp, .Pdf]
+
+pub fn Kind.media_type(kind: Kind) -> [u8] {
+    match kind {
+        .Png => b"image/png",
+        .Jpeg => b"image/jpeg",
+        .Gif => b"image/gif",
+        .Webp => b"image/webp",
+        .Pdf => b"application/pdf",
+    }
+}
+
+pub fn Kind.is_image(kind: Kind) -> bool { kind != .Pdf }
+
+/// The kind of a media type, or none for a type that no prompt carries.
+pub fn kind_of(media_type: [u8]) -> Option<Kind> {
+    for kind in KINDS { if kind.media_type() == media_type { return .Some(kind) } }
+    .None
+}
+
+/// One file of a prompt.
+@derive(Copy)
+pub struct Attachment {
+    pub kind: Kind
+    /// Standard base64 with padding, which `valid_base64` accepts.
+    pub data: [u8]
+    /// The file's name, which only a PDF sends. It may be empty.
+    pub name: [u8]
+    /// The digest of the decoded bytes. `input.accepted` reports it, so a host finds the file it stored
+    /// without an index of its own.
+    pub sha256: [u8; 32]
+}
+
+/// The most files one prompt carries, Anthropic's limit of images in one request.
+pub const MAX_COUNT: u64 = 20
+
+const OTHER: u8 = 255
+const VALUES: [u8; 256] = base64_values()
+
+fn base64_values() -> [u8; 256] {
+    let digits: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let table: [u8; 256] = [OTHER; 256]
+    for i in 0..digits.len() { table[digits[i].to_u64()] = i.to_u8() }
+    table
+}
+
+/// The number of `=` that end `data`.
+fn padding(data: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < data.len() && data[data.len() - 1 - n] == '=' { n += 1 }
+    n
+}
+
+/// Whether `data` is non-empty standard base64 with padding, whose unused last bits are zero (RFC 4648,
+/// section 3.5). A host's bytes pass this check before they go into a request without an escape.
+pub fn valid_base64(data: [u8]) -> bool {
+    if data.is_empty() || data.len() % 4 != 0 { return false }
+    let pads = padding(data)
+    if pads > 2 { return false }
+    let bad: u8 = 0
+    let body = data[..data.len() - pads]
+    // Only `OTHER` has the high bit.
+    for c in body { bad |= VALUES[c.to_u64()] }
+    if bad >= 0x80 { return false }
+    // One `=` leaves two unused bits in the last character, and two leave four.
+    let unused: u8 = if pads == 0 { 0 } else if pads == 1 { 3 } else { 15 }
+    VALUES[body[body.len() - 1].to_u64()] & unused == 0
+}
+
+/// The number of bytes that valid base64 decodes to.
+pub fn decoded_len(data: [u8]) -> u64 {
+    assert data.len() % 4 == 0
+    data.len() / 4 * 3 - padding(data)
+}
+
+/// The base64 characters that one block of `digest` decodes.
+const BLOCK: u64 = 1024
+
+/// The SHA-256 of the bytes that `data` encodes, which must be valid base64. It decodes a block at a
+/// time, so a large file needs no second buffer of its size.
+pub fn digest(data: [u8]) -> [u8; 32] {
+    assert valid_base64(data)
+    let hash = std.crypto.Sha256.new()
+    let bytes: [u8; 768] = [0; 768]
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + BLOCK, data.len())
+        let len: u64 = 0
+        for i in 0..(end - at) / 4 {
+            let from = at + i * 4
+            // A `=` has no value, and `decoded_len` drops the bytes it stands for.
+            let bits = value(data[from]) << 18 | value(data[from + 1]) << 12 | value(data[from + 2]) << 6 | value(data[from + 3])
+            bytes[len] = (bits >> 16).to_u8()
+            bytes[len + 1] = (bits >> 8).to_u8()
+            bytes[len + 2] = bits.to_u8()
+            len += 3
+        }
+        hash.update(bytes[..decoded_len(data[at..end])])
+        at = end
+    }
+    hash.finish()
+}
+
+@inline
+fn value(c: u8) -> u32 { (VALUES[c.to_u64()] & 63).to_u32() }
+
+/// Appends each file as an Anthropic content block, followed by a comma.
+pub fn push_messages(mut out: Vec<u8>, list: [Attachment]) {
+    for a in list {
+        out.push_bytes(if a.kind.is_image() { "{\"type\":\"image\"" } else { "{\"type\":\"document\"" })
+        out.push_bytes(",\"source\":{\"type\":\"base64\",\"media_type\":\"")
+        push_data(mut out, a)
+        out.push_bytes("\"}},")
+    }
+}
+
+/// Appends each file as a Responses input item, followed by a comma.
+pub fn push_responses(mut out: Vec<u8>, list: [Attachment]) {
+    for a in list {
+        if a.kind.is_image() {
+            out.push_bytes("{\"type\":\"input_image\",\"image_url\":")
+            push_url(mut out, a)
+            out.push_bytes(",\"detail\":\"high\"},")
+        } else {
+            out.push_bytes("{\"type\":\"input_file\",")
+            push_file(mut out, a)
+            out.push_bytes("},")
+        }
+    }
+}
+
+/// Appends each file as a Chat Completions content part, followed by a comma.
+pub fn push_chat(mut out: Vec<u8>, list: [Attachment]) {
+    for a in list {
+        if a.kind.is_image() {
+            out.push_bytes("{\"type\":\"image_url\",\"image_url\":{\"url\":")
+            push_url(mut out, a)
+        } else {
+            out.push_bytes("{\"type\":\"file\",\"file\":{")
+            push_file(mut out, a)
+        }
+        out.push_bytes("}},")
+    }
+}
+
+/// Appends each file as an Interactions content part, followed by a comma.
+pub fn push_interactions(mut out: Vec<u8>, list: [Attachment]) {
+    for a in list {
+        out.push_bytes(if a.kind.is_image() { "{\"type\":\"image\"" } else { "{\"type\":\"document\"" })
+        out.push_bytes(",\"mime_type\":\"")
+        push_data(mut out, a)
+        out.push_bytes("\"},")
+    }
+}
+
+fn push_data(mut out: Vec<u8>, a: Attachment) {
+    assert !a.data.is_empty()
+    out.push_bytes(a.kind.media_type())
+    out.push_bytes("\",\"data\":\"")
+    out.push_bytes(a.data)
+}
+
+fn push_file(mut out: Vec<u8>, a: Attachment) {
+    out.push_bytes("\"filename\":")
+    if a.name.is_empty() { out.push_bytes("\"document.pdf\"") } else { core.json.push_string(mut out, a.name) }
+    out.push_bytes(",\"file_data\":")
+    push_url(mut out, a)
+}
+
+fn push_url(mut out: Vec<u8>, a: Attachment) {
+    assert !a.data.is_empty()
+    out.push_bytes("\"data:")
+    out.push_bytes(a.kind.media_type())
+    out.push_bytes(";base64,")
+    out.push_bytes(a.data)
+    out.push('"')
+}
+
+/// The most bytes that a writer appends for `list`, which a request reserves.
+pub fn overhead(list: [Attachment]) -> u64 {
+    let n: u64 = 0
+    for a in list { n += a.data.len() + a.name.len() * 6 + 160 }
+    n
+}
+
+/// Appends `list` as one blob that a request owns and the journal stores whole: for each file its kind's
+/// byte, its digest, then its name and its data, each after a little-endian `u32` length.
+pub fn push_blob(mut out: Vec<u8>, list: [Attachment]) {
+    assert list.len() <= MAX_COUNT
+    for a in list {
+        out.push(match a.kind {
+            .Png => 0,
+            .Jpeg => 1,
+            .Gif => 2,
+            .Webp => 3,
+            .Pdf => 4,
+        })
+        out.push_bytes(a.sha256)
+        out.push_u32_le(a.name.len().to_u32())
+        out.push_bytes(a.name)
+        out.push_u32_le(a.data.len().to_u32())
+        out.push_bytes(a.data)
+    }
+}
+
+/// A blob that `push_blob` did not write.
+@derive(Copy)
+pub struct Corrupt {}
+
+/// The files of a blob, which they borrow. A stored blob comes from outside the process, so this checks
+/// every length, kind, name and data byte.
+pub fn read_blob(blob: [u8]) -> Vec<Attachment> from { blob } fails { Corrupt } {
+    let list: Vec<Attachment> = []
+    let at: u64 = 0
+    while at < blob.len() {
+        if list.len() == MAX_COUNT || blob[at] >= KINDS.len() || blob.len() - at < 33 { fail Corrupt {} }
+        let kind = KINDS[blob[at].to_u64()]
+        let sha256: [u8; 32] = [0; 32]
+        for i in 0..32 { sha256[i] = blob[at + 1 + i] }
+        let name = field(blob, at + 33)?
+        let data = field(blob, at + 37 + name.len())?
+        if !valid_base64(data) || !std.bytes.is_valid_utf8(name) { fail Corrupt {} }
+        at += 41 + name.len() + data.len()
+        list.push(Attachment { kind, data, name, sha256 })
+    }
+    list
+}
+
+/// The bytes after the length at `at`.
+fn field(blob: [u8], at: u64) -> [u8] from { blob } fails { Corrupt } {
+    if blob.len() - at < 4 { fail Corrupt {} }
+    let len = std.bytes.load_u32_le(blob, at).to_u64()
+    if blob.len() - at - 4 < len { fail Corrupt {} }
+    blob[at + 4..at + 4 + len]
+}

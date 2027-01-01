@@ -1,0 +1,297 @@
+// The live Code Mode cells of a turn: which call observes each cell, when a cell operation goes out,
+// when an observer's timer runs, and which call each result goes to. The engine reports an event, `step`
+// answers with a `Plan`, and the engine carries it out. Ports src/core/cells.zig at 1ae7751b.
+//
+// Model: specs/007-cells. Each rule below names its law (C1 to C11).
+//
+// An `exec` call starts a cell and observes it. The observer receives the cell's result when it ends, or
+// the running status once its yield timer fires, and the cell then runs on without an observer. A `wait`
+// call names a cell by id: it takes an ended cell's result, terminates the cell, or observes it until
+// its own timer. A cell waits on its nested calls between operations, and one settled call goes back to
+// it per operation.
+//
+// Bounds and edges:
+// - A turn holds at most `limit` live cells (C8). An `exec` past it waits while an observed cell can
+//   still free a slot, and is refused once none can (C11). The engine keeps the waiting calls in order
+//   and offers the oldest through `Next` after every event.
+// - Every cell ends with its turn, so no later turn waits on it.
+// - A steer yields every observed cell at once through `Fired`, as the `InstantInterrupt` of Codex CLI
+//   does on user input. A background notice does not.
+namespace core.cells
+
+/// The most live cells of a turn.
+pub const MAX_CELLS: u8 = 8
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Slot {
+    /// The cell's id in its session, or 0 for a free slot.
+    pub id: u32 = 0
+    /// The cell ended, and its result waits for a `wait` call.
+    pub ended: bool = false
+    /// The index of the call that observes the cell.
+    pub observer: Option<u16> = .None
+    /// A cell operation is in flight.
+    pub busy: bool = false
+    /// The observer's timer runs.
+    pub timer: bool = false
+    /// The yield time passed with nothing to report, so the observer waits until something is.
+    pub holding: bool = false
+    /// The nested calls that run.
+    pub nested: u16 = 0
+    /// The settled nested calls that the cell has not received.
+    pub settled: u16 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct State {
+    pub slots: [Slot; 8] = [Slot {}; 8]
+    /// The next cell's id. Ids count up in a session.
+    pub next_id: u32 = 1
+    /// The most live cells, up to `MAX_CELLS`.
+    pub limit: u8 = MAX_CELLS
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    /// An `exec` call starts a cell, waits for a slot, or is refused.
+    Exec { call: u16 }
+    /// The oldest waiting `exec` call starts a cell, waits on, or is refused.
+    Next { call: u16 }
+    /// A restart thaws cell `id` from its snapshot. It runs on without an observer, with the thaw as its
+    /// operation in flight. The id names no live cell.
+    Thaw { id: u32 }
+    /// The answer of a cell operation: the cell waits on `calls` new nested calls, or it `ended`.
+    /// `output` says that the report printed something, which ends a hold.
+    Report { slot: u8, ended: bool, calls: u16, output: bool }
+    /// A nested call of the slot's cell returned.
+    Settled { slot: u8 }
+    /// The slot's observer timer fired. `quiet` says that nothing was reported since the last yield and
+    /// that the observer's quiet time is not over.
+    Fired { slot: u8, quiet: bool }
+    /// A `wait` call names cell `id`.
+    Wait { call: u16, id: u32, terminate: bool }
+    /// The turn ends.
+    End
+}
+
+/// What the call named in a plan receives.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Answer {
+    None
+    /// The running status: the cell runs on without an observer.
+    Yielded
+    /// The cell's result.
+    Ended
+    Terminated
+    /// No live cell has the id.
+    NotFound
+    /// Another call observes the cell.
+    Observed
+    /// The turn's cells are at `limit`, and no observed cell can free a slot.
+    Full
+    /// The turn's cells are at `limit`, and the `exec` waits for an observed cell to free a slot.
+    Queued
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Timer {
+    None
+    /// Start the observer's yield timer.
+    Yield
+    /// Start the timer for the rest of the observer's quiet time.
+    Quiet
+    /// Cancel the running timer.
+    Cancel
+}
+
+/// What the engine does after a step. One step can ask for several of these.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Plan {
+    /// The slot the plan acts on.
+    pub slot: u8 = 0
+    /// Send the cell's first operation.
+    pub start: bool = false
+    /// Send the oldest settled nested call to the cell.
+    pub resolve: bool = false
+    pub timer: Timer = .None
+    /// Cancel the cell's last operation, which drops the cell on the host.
+    pub stop: bool = false
+    /// Cancel the nested calls that run, since their cell is gone.
+    pub abandon: bool = false
+    pub answer: Answer = .None
+    /// The call that `answer` goes to. A thaw past the limit has none.
+    pub call: Option<u16> = .None
+    /// The slot is free after the plan.
+    pub free: bool = false
+    /// After `End`, the slots whose cells the turn's end drops, one bit each.
+    pub dropped: u16 = 0
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    assert s.limit <= MAX_CELLS
+    match event {
+        .Exec(call) => {
+            if s.free_slot() is .Some(at) { return s.start(at, call) }
+            // C8, C11: past the limit the call waits while an observed cell can free a slot, since only
+            // the end of an observed cell frees one before the next reply.
+            Plan { answer: if s.observed() { .Queued } else { .Full }, call: .Some(call) }
+        },
+        .Next(call) => {
+            // C11: the oldest waiting call takes the first free slot. It is refused once no observed cell
+            // is left, so it never waits on a cell that no call watches.
+            if s.free_slot() is .Some(at) { return s.start(at, call) }
+            if s.observed() { Plan {} } else { Plan { answer: .Full, call: .Some(call) } }
+        },
+        .Thaw(id) => {
+            assert id != 0
+            for slot in s.slots { assert slot.id != id }
+            // C8: a thawed cell counts against the limit as a started one does.
+            let .Some(at) = s.free_slot() else { return Plan { answer: .Full } }
+            // C2, C6: the thaw is the cell's one operation, and no call observes it.
+            s.slots[at] = Slot { id, busy: true }
+            s.next_id = std.num.max(s.next_id, id + 1)
+            Plan { slot: at.to_u8(), start: true }
+        },
+        .Report { slot, ended, calls, output } => {
+            let at = slot.to_u64()
+            let cell = s.slots[at]
+            assert cell.id != 0
+            assert cell.busy
+            assert !cell.ended
+            if ended {
+                // C3, C5: the observer takes the result, or the result waits for a `wait` call.
+                // C6: an ended cell runs nothing, so its nested calls and its timer stop.
+                let watched = cell.observer.is_some()
+                s.slots[at] = if watched { Slot {} } else { Slot { id: cell.id, ended: true } }
+                return Plan {
+                    slot,
+                    abandon: cell.nested > 0,
+                    timer: if cell.timer { .Cancel } else { .None },
+                    answer: if watched { .Ended } else { .None },
+                    call: cell.observer,
+                    free: watched,
+                }
+            }
+            cell.nested += calls
+            // C9: a settled call waits only while an operation is in flight.
+            cell.busy = cell.settled > 0
+            if cell.busy { cell.settled -= 1 }
+            let plan = Plan { slot, resolve: cell.busy }
+            if output { yield_held(mut cell, mut plan) }
+            s.slots[at] = cell
+            plan
+        },
+        .Settled(slot) => {
+            let at = slot.to_u64()
+            let cell = s.slots[at]
+            assert cell.id != 0
+            assert !cell.ended
+            assert cell.nested > 0
+            cell.nested -= 1
+            // C2: one operation is in flight. C9: a settled call goes out when none is.
+            let plan = Plan { slot, resolve: !cell.busy }
+            if cell.busy { cell.settled += 1 }
+            cell.busy = true
+            yield_held(mut cell, mut plan)
+            s.slots[at] = cell
+            plan
+        },
+        .Fired { slot, quiet } => {
+            let at = slot.to_u64()
+            let cell = s.slots[at]
+            assert cell.id != 0
+            assert cell.timer
+            assert !cell.ended
+            assert cell.observer.is_some()
+            // With nothing to report at the yield, the observer holds once.
+            if quiet && !cell.holding {
+                s.slots[at].holding = true
+                return Plan { slot, timer: .Quiet }
+            }
+            // C4: the running status goes to the observer of a running cell.
+            let plan = Plan { slot }
+            cell.timer = false
+            yield_to(mut cell, mut plan)
+            s.slots[at] = cell
+            plan
+        },
+        .Wait { call, id, terminate } => {
+            let .Some(at) = s.find(id) else { return Plan { answer: .NotFound, call: .Some(call) } }
+            let cell = s.slots[at]
+            let plan = Plan { slot: at.to_u8() }
+            // C1: a cell has one observer.
+            if cell.observer.is_some() {
+                plan.answer = .Observed
+                plan.call = .Some(call)
+                return plan
+            }
+            // C3, C4, C5: the first `wait` that names an ended cell takes its result, never the running
+            // status. C6: a terminated cell runs nothing.
+            if cell.ended || terminate {
+                s.slots[at] = Slot {}
+                plan.stop = !cell.ended
+                plan.abandon = !cell.ended && cell.nested > 0
+                plan.answer = if cell.ended { .Ended } else { .Terminated }
+                plan.call = .Some(call)
+                plan.free = true
+                return plan
+            }
+            // C10: the observer's timer runs, so the call has an answer even if the cell never ends.
+            s.slots[at].observer = .Some(call)
+            s.slots[at].timer = true
+            s.slots[at].holding = false
+            plan.timer = .Yield
+            plan
+        },
+        .End => {
+            // C7: the turn's end drops every cell.
+            let plan = Plan {}
+            for i in 0..s.slots.len() {
+                if s.slots[i].id != 0 { plan.dropped |= 1 << i.to_u16() }
+                s.slots[i] = Slot {}
+            }
+            plan
+        },
+    }
+}
+
+/// The first free slot within `limit`.
+fn State.free_slot(s: State) -> Option<u64> {
+    for i in 0..s.limit.to_u64() { if s.slots[i].id == 0 { return .Some(i) } }
+    .None
+}
+
+fn State.find(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.slots.len() { if id != 0 && s.slots[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Whether a live cell has an observer, whose end or yield is still to come.
+fn State.observed(s: State) -> bool {
+    for slot in s.slots { if slot.id != 0 && slot.observer.is_some() { return true } }
+    false
+}
+
+/// C1, C2, C10: `call` observes a new cell in the free slot `at`, whose first operation is the only one,
+/// and its timer runs.
+fn State.start(mut s: State, at: u64, call: u16) -> Plan {
+    assert s.slots[at].id == 0
+    s.slots[at] = Slot { id: s.next_id, observer: .Some(call), busy: true, timer: true }
+    s.next_id += 1
+    Plan { slot: at.to_u8(), start: true, timer: .Yield }
+}
+
+/// An observer that holds takes the running status as soon as something is reported.
+fn yield_held(mut cell: Slot, mut plan: Plan) {
+    if !cell.holding { return }
+    plan.timer = .Cancel
+    cell.timer = false
+    yield_to(mut cell, mut plan)
+}
+
+fn yield_to(mut cell: Slot, mut plan: Plan) {
+    plan.answer = .Yielded
+    plan.call = cell.observer
+    cell.observer = .None
+    cell.holding = false
+}
