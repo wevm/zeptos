@@ -183,3 +183,19 @@ pub fn remote_may_read(session: [u8], scope: [u8]) -> u64 { verdict(remote.rules
 
 @export("zeptos_blood_remote_may_append")
 pub fn remote_may_append(session: [u8], scope: [u8], fence: [u8]) -> u64 { verdict(remote.rules.may_append(session, scope, fence)) }
+
+@export("zeptos_blood_remote_copy_length")
+pub fn remote_copy_length(device: u64) -> u64 { with_device(device) { d => d.copy_length().to_u64() } }
+
+@export("zeptos_blood_remote_files")
+pub fn remote_files(reply: u64, command: [u8]) -> u32 needs { Shim } {
+    let text: Vec<u8> = []
+    for file in remote.files.named(command) {
+        text.push_bytes(file.sha256)
+        for shift in 0..4 { text.push((file.bytes >> (shift * 8).to_u32()).to_u8()) }
+    }
+    Reply { text }.fill(reply)
+}
+
+@export("zeptos_blood_remote_route_session")
+pub fn remote_route_session(method: [u8], path: [u8], query: [u8]) -> u64 { remote.rules.route(method, path, query).session.len() }

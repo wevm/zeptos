@@ -61,6 +61,8 @@ uint64_t FN(answered)(uint64_t log);
 uint64_t FN(quiet)(uint64_t log);
 uint32_t FN(send)(uint64_t reply, uint64_t log, const uint8_t *command, size_t len, uint64_t now);
 uint64_t FN(sent)(uint64_t log, uint32_t expected);
+uint64_t FN(unclaimed)(uint64_t log);
+uint32_t FN(look)(uint64_t reply, uint64_t log);
 
 MEMORY(zi)
 TEXT(zi)
@@ -130,3 +132,26 @@ zi_result *EXPORT(zi_send)(zi_log *log, const uint8_t *command, uint32_t len, ui
   if (log == NULL || !given(command, len)) return NULL;
   RESULT(zi_result, FN(send)(REPLY, log->box, command, len, now));
 }
+
+#if !defined(__wasm__)
+// Where a log stands, for a native host (bindings/zig/inbox.zig).
+typedef struct {
+  // When the last lease row ends the lease, or 0.
+  uint64_t until;
+  uint32_t length;
+  // What this process is: idle 0, waiting 1, owning 2 or done 3.
+  uint32_t role;
+} zi_state;
+
+void zi_look(const zi_log *log, zi_state *out) {
+  *out = (zi_state){0};
+  if (log == NULL) return;
+  struct zeptos_blood_result r = {0};
+  FN(look)((uint64_t)(uintptr_t)&r, log->box);
+  CHECK();
+  *out = (zi_state){.until = r.id, .length = r.value, .role = r.kind};
+}
+
+// The messages that wait.
+uint32_t zi_unclaimed(const zi_log *log) { NUMBER(log, FN(unclaimed)(log->box)); }
+#endif
