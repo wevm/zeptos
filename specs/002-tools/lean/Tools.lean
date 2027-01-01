@@ -7,8 +7,8 @@ Lean with no library.
 reachable reply keeps: calls before the batch are done, calls after it wait, and an open reply has
 an open call in its batch. The laws follow from it and from two counters that only fall: the
 permits and the runs that a call has left. `rank` bounds the events that a reply can still accept
-by `1 + 2 * n` for `n` calls (`accepted_bounded`). `tests/labs/tools_model_lab.zig` compares `step`
-here with the Zig code.
+by `1 + 2 * n` for `n` calls (`accepted_bounded`). `tests/labs/tools/model.blood` compares `step`
+here with the core.
 -/
 
 inductive Phase where
@@ -109,7 +109,7 @@ def run (s : State) : List Event → State
   | [] => s
   | e :: es => run (step s e).1 es
 
-/-- A reply before its first event: `init` of the Zig code. -/
+/-- A reply before its first event: `Reply.new` of the core. -/
 def Fresh (s : State) : Prop :=
   0 < s.calls.length ∧ s.started = false ∧ s.cancelled = false ∧ s.finished = false ∧
     s.lo = 0 ∧ s.hi = 0 ∧ ∀ (i : Nat) (c : Call), s.calls[i]? = some c → c.phase = .waiting ∧ c.outcome = .none
@@ -974,8 +974,8 @@ theorem answer_moves (s : State) (h : Good s) (fin : s.finished = false) (e : Ev
 /-! ## The executable model
 
 `lean --run Tools.lean CASES` reads one case per line: the batching, the calls and the events. It
-prints the plan and every call after each event, and `tests/labs/tools_model_lab.zig` compares
-them with the Zig core's. -/
+prints the plan and every call after each event, and `tests/labs/tools/model.blood` compares
+them with the core's. -/
 
 def bit (b : Bool) : String := if b then "1" else "0"
 

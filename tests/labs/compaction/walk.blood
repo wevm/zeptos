@@ -1,0 +1,270 @@
+// The compaction core against specs/005-compaction/tla/Compaction.tla. The arguments are the config's `Limit`,
+// which is the threshold, and `Provider` as 1 or 0.
+//
+// The lab plays the engine and the host. It keeps history as the model's messages, rewrites it with `pack` when a
+// plan commits, counts the entries that the plans make, and stores one when the model does. At each state it also
+// sends the events that the model has no edge for, which must change nothing (probe.blood).
+namespace compaction_lab
+
+struct Lab {
+    s: core.compaction.State
+    /// Each message is the last letter of its name in the model: `p` a prompt, `0` to `3` a reply with that many
+    /// calls, `r` a batch's results, `s` a steer, `n` a notice, `S` the local summary and `B` the provider's block.
+    history: Vec<u8> = []
+    /// The entries that the plans made, and those that the host stored.
+    made: u32 = 0
+    stored: u32 = 0
+    /// The steers that wait for the next boundary, and the model calls of the turn.
+    pending: u8 = 0
+    steps: u32 = 0
+}
+
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 2 { return .Err("usage: labs compaction GRAPH LIMIT PROVIDER") }
+    if g.initials.len() != 1 { return .Err("the graph has ${g.initials.len()} initial states") }
+    let limit = graph.number_of(std.bytes.of_str(args[0])).to_u64()
+    let provider = args[1] == "1"
+    g.conform(1000) { path => replay(g, path, limit, provider) }
+}
+
+fn replay(g: graph.Graph, path: [u32], limit: u64, provider: bool) -> Option<graph.Mismatch> {
+    let lab = Lab { s: core.compaction.State { threshold: .Some(limit), provider } }
+    if lab.differs(g, g.start_of(path)) is .Some(field) { return .Some(lab.mismatch(0, field)) }
+    for i in 0..path.len() {
+        if !lab.apply(g.label(path[i])) { return .Some(lab.mismatch(i + 1, "plan")) }
+        if lab.differs(g, g.edges[path[i].to_u64()].to) is .Some(field) { return .Some(lab.mismatch(i + 1, field)) }
+        if probe(lab.s) is .Some(event) { return .Some(lab.mismatch(i + 1, "an ignored $event")) }
+    }
+    .None
+}
+
+fn Lab.mismatch(lab: Lab, at: u64, move field: str) -> graph.Mismatch {
+    graph.Mismatch { at, field, core: "${lab.s} history ${std.text.from_utf8_lossy(lab.history)}" }
+}
+
+/// Takes one action of the model. False when the plan is not the one for it.
+fn Lab.apply(mut lab: Lab, label: [u8]) -> bool {
+    if label == b"Done" { return true }
+    if label == b"Steer" {
+        lab.pending = 1
+        return true
+    }
+    if label == b"Prompt" {
+        lab.steps = 0
+        return lab.join('p', .Prompt(1))
+    }
+    if label.starts_with(b"Reply(") {
+        let call = label[6]
+        lab.steps += 1
+        return lab.join(call, .Reply { calls: call - '0', tokens: lab.history.len() + 1, message: true })
+    }
+    if label == b"Result" {
+        // The results of a batch join history as one message, with the estimate of the last one.
+        if lab.s.open == 1 { return lab.join('r', .Result(1)) }
+        lab.made += 1
+        return core.compaction.step(mut lab.s, .Result(0)) == .None
+    }
+    if label == b"Notice" {
+        lab.history.push('n')
+        return core.compaction.step(mut lab.s, .Appended { messages: 1, tokens: 1 }) == .None
+    }
+    if label == b"Switch" { return core.compaction.step(mut lab.s, .Switched(true)) == .None }
+    if label == b"Land" {
+        lab.stored += 1
+        return core.compaction.step(mut lab.s, .Stored) == .None
+    }
+    // A turn ends at a hold, or fails or is cancelled in a model call or a batch.
+    if label == b"Hold" || label == b"Stop" {
+        lab.close()
+        return core.compaction.step(mut lab.s, .End) == .None
+    }
+    lab.compact(label)
+}
+
+/// A message joins history with its entry.
+fn Lab.join(mut lab: Lab, message: u8, event: core.compaction.Event) -> bool {
+    lab.history.push(message)
+    lab.made += 1
+    core.compaction.step(mut lab.s, event) == .None
+}
+
+/// The turn is over, and its end is an entry.
+fn Lab.close(mut lab: Lab) {
+    lab.made += 1
+    lab.pending = 0
+}
+
+/// Takes an action that starts a compaction or ends one.
+fn Lab.compact(mut lab: Lab, label: [u8]) -> bool {
+    if label == b"Decide" { return lab.decide() }
+    if label == b"ManualCompact" { return lab.starts(.Compact, .Manual) }
+    if label == b"Refused" {
+        match core.compaction.step(mut lab.s, .Overflow) {
+            .Compact { mode, .. } => {
+                lab.made += 1
+                return mode == .Recovery
+            },
+            .Fail => {
+                lab.close()
+                return true
+            },
+            _ => return false,
+        }
+    }
+    if label == b"SummaryOk" { return lab.commits() }
+    if label == b"SummaryNoShrink" {
+        // C19: a summary as large as what it replaces never replaces it.
+        let held = lab.s.held.to_u64()
+        let event: core.compaction.Event = .Summarized(core.compaction.Summary { tokens: 1, summary: 1, replaced: 1, held })
+        match core.compaction.step(mut lab.s, event) {
+            .Discard(steers) => {
+                for _ in 0..steers { lab.history.push('s') }
+                lab.made += 1
+                return true
+            },
+            .Fail => {
+                lab.close()
+                return true
+            },
+            _ => return false,
+        }
+    }
+    if label == b"SummaryCancel" { return lab.fails(.Cancelled) }
+    assert label == b"SummaryFail"
+    // C16: a failed block asks for the local summary and makes no entry.
+    if lab.s.asking == .Provider { return core.compaction.step(mut lab.s, .Failed) == .Local }
+    lab.fails(.Failed)
+}
+
+fn Lab.fails(mut lab: Lab, event: core.compaction.Event) -> bool {
+    lab.close()
+    core.compaction.step(mut lab.s, event) == .Fail
+}
+
+fn Lab.starts(mut lab: Lab, event: core.compaction.Event, mode: core.compaction.Mode) -> bool {
+    lab.made += 1
+    core.compaction.step(mut lab.s, event) is .Compact { mode: started, .. } && started == mode
+}
+
+/// The check at the head of a round. C18: a block that the model cannot read compacts whatever the estimate.
+fn Lab.decide(mut lab: Lab) -> bool {
+    let wanted: core.compaction.Mode = if lab.s.foreign { .SwitchModel } else { .Auto }
+    let steers = lab.pending
+    lab.pending = 0
+    match core.compaction.step(mut lab.s, .Boundary { steers, tokens: steers.to_u64(), logged: .None }) {
+        .Compact { mode, .. } => {
+            lab.made += 1
+            mode == wanted
+        },
+        .Call(sent) => {
+            for _ in 0..sent { lab.history.push('s') }
+            lab.made += sent.to_u32()
+            true
+        },
+        _ => false,
+    }
+}
+
+fn Lab.commits(mut lab: Lab) -> bool {
+    let (cut, held) = (lab.s.cut, lab.s.held.to_u64())
+    // C19: the summary counts one token and replaces two, so it shrinks history.
+    let tokens = 1 + (lab.s.len - cut).to_u64() + held
+    let event: core.compaction.Event = .Summarized(core.compaction.Summary { tokens, summary: 1, replaced: 2, held })
+    let .Commit { cut: to, steers, block } = core.compaction.step(mut lab.s, event) else { return false }
+    if to != cut { return false }
+    core.compaction.pack(mut lab.history, to, if block { 'B' } else { 'S' })
+    for _ in 0..steers { lab.history.push('s') }
+    lab.made += 1
+    true
+}
+
+/// The first variable of the model that the core's state or the rebuilt world does not have. The other variables
+/// are the model's own checks and have no counterpart.
+fn Lab.differs(lab: Lab, g: graph.Graph, n: u32) -> Option<str> {
+    let s = lab.s
+    let hist = g.text(n, b"hist")
+    let count = lab.history.len()
+    if graph.tuple_len(hist) != count { return .Some("hist") }
+    for i in 0..count {
+        let message = graph.element(hist, i)
+        if message[message.len() - 1] != lab.history[i] { return .Some("hist") }
+    }
+    if s.len != count || s.estimate != count { return .Some("len") }
+    if s.summary != (count > 0 && (lab.history[0] == 'S' || lab.history[0] == 'B')) { return .Some("summary") }
+    if g.text(n, b"ph") != phase_name(s.phase) { return .Some("ph") }
+    if g.number(n, b"open") != s.open.to_u32() { return .Some("open") }
+    if g.number(n, b"steps") != lab.steps { return .Some("steps") }
+    if g.flag(n, b"fresh") != s.fresh { return .Some("fresh") }
+    if g.number(n, b"rapid") != s.rapid.to_u32() { return .Some("rapid") }
+    if g.number(n, b"rounds") != s.rounds.to_u32() { return .Some("rounds") }
+    if g.flag(n, b"recovered") != s.recovered { return .Some("recovered") }
+    if g.flag(n, b"foreign") != s.foreign { return .Some("foreign") }
+    if g.number(n, b"held") != s.held.to_u32() { return .Some("held") }
+    if g.number(n, b"pending") != lab.pending.to_u32() { return .Some("pending") }
+    if s.phase == .Compacting {
+        if g.number(n, b"ccut") != s.cut { return .Some("ccut") }
+        // The model calls `SwitchModel` "switch".
+        if g.text(n, b"mode") != (if s.mode == .SwitchModel { b"switch"[..] } else { mode_name(s.mode) }) { return .Some("mode") }
+        if g.text(n, b"asking") != asking_name(s.asking) { return .Some("asking") }
+    }
+    if (s.phase == .Tools || s.phase == .Call) && s.anchor != cut_of(lab.history) { return .Some("anchor") }
+    if s.made != lab.made || s.stored != lab.stored { return .Some("made") }
+    if items(g.text(n, b"unstored")) != (s.made - s.stored).to_u64() { return .Some("unstored") }
+    .None
+}
+
+/// The model's `Cut`: the messages before the last prompt or reply.
+fn cut_of(history: [u8]) -> u64 {
+    let at = history.len()
+    while at > 0 {
+        at -= 1
+        if history[at] == 'p' || history[at] >= '0' && history[at] <= '3' { return at }
+    }
+    0
+}
+
+/// The number of items in a tuple whose items may be tuples.
+fn items(tuple: [u8]) -> u64 {
+    if tuple == b"<<>>" { return 0 }
+    let (depth, count): (u32, u64) = (0, 1)
+    let at: u64 = 0
+    while at < tuple.len() {
+        let rest = tuple[at..]
+        if rest.starts_with(b"<<") {
+            depth += 1
+            at += 2
+        } else if rest.starts_with(b">>") {
+            depth -= 1
+            at += 2
+        } else {
+            if rest[0] == ',' && depth == 1 { count += 1 }
+            at += 1
+        }
+    }
+    count
+}
+
+fn phase_name(phase: core.compaction.Phase) -> [u8] {
+    match phase {
+        .Idle => b"idle",
+        .Tools => b"tools",
+        .Call => b"call",
+        .Compacting => b"compacting",
+    }
+}
+
+fn mode_name(mode: core.compaction.Mode) -> [u8] {
+    match mode {
+        .Auto => b"auto",
+        .Recovery => b"recovery",
+        .Manual => b"manual",
+        .SwitchModel => b"switch_model",
+    }
+}
+
+fn asking_name(asking: core.compaction.Asking) -> [u8] {
+    match asking {
+        .Provider => b"provider",
+        .Local => b"local",
+    }
+}

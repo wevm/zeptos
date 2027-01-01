@@ -1,0 +1,157 @@
+// The queue core against the executable model in specs/004-queue/lean/Queue.lean, whose laws hold for every limit.
+//
+// The cases are every sequence of 4 events over three requests under the smallest limits, and 3,000 seeded runs of
+// 80 events. A run draws both limits from 1 to `MAX_LIMIT`, and most of its commands name a request that waits. The
+// cases leave out the events that `step` asserts cannot happen: a send of a request that waits or runs, and the
+// completion of a turn with an unread steer.
+namespace queue_lab
+
+const EVENTS: [core.queue.Event; 14] = [
+    .Send { id: 1, steer: false },
+    .Send { id: 2, steer: false },
+    .Send { id: 3, steer: true },
+    .Resend { id: 1, steer: false },
+    .Resend { id: 2, steer: true },
+    .Steer(1),
+    .Move { id: 1, before: .None },
+    .Move { id: 2, before: .Some(1) },
+    .Cancel(1),
+    .Start,
+    .NextCall,
+    .Hold,
+    .End(.Completed),
+    .End(.Failed),
+]
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for a in EVENTS {
+        for b in EVENTS {
+            for c in EVENTS {
+                for d in EVENTS {
+                    let s = begin(mut lines, 2, 1)
+                    for event in [a, b, c, d] { step(mut lines, mut s, event) }
+                    lines.end_case()
+                }
+            }
+        }
+    }
+    let rng = std.rand.seeded(20261225)
+    let (full, capped): (u32, u32) = (0, 0)
+    for _ in 0..3000 {
+        let most = if rng.below(2) == 0 { 4 } else { core.queue.MAX_LIMIT.to_u64() }
+        let limit = rng.below(most).to_u8() + 1
+        let s = begin(mut lines, limit, rng.below(most).to_u8() + 1)
+        // The next id that no request has.
+        let next: u32 = 1
+        for _ in 0..80 {
+            let event = drawn(mut rng, mut next, s)
+            step(mut lines, mut s, event)
+        }
+        lines.end_case()
+        if s.queue.len() == s.limit { full += 1 }
+        if s.taken == s.steer_limit { capped += 1 }
+    }
+    // The runs reach both limits, or they do not test them.
+    assert full > 100
+    assert capped > 100
+    lines
+}
+
+fn drawn(mut rng: std.rand.Rng, mut next: u32, s: core.queue.State) -> core.queue.Event {
+    let kind = rng.below(16)
+    if kind < 7 {
+        next += 1
+        return .Send { id: next - 1, steer: rng.below(2) == 0 }
+    }
+    if kind == 7 { return .Resend { id: known(mut rng, next, s), steer: rng.below(2) == 0 } }
+    if kind < 10 { return .Steer(known(mut rng, next, s)) }
+    if kind < 12 {
+        let id = known(mut rng, next, s)
+        return .Move { id, before: if rng.below(3) == 0 { .None } else { .Some(known(mut rng, next, s)) } }
+    }
+    if kind == 12 { return .Cancel(known(mut rng, next, s)) }
+    if kind == 14 { return if rng.below(2) == 0 { .NextCall } else { .Hold } }
+    if kind == 13 || rng.below(2) == 0 { return .Start }
+    match rng.below(3) {
+        0 => .End(.Completed),
+        1 => .End(.Failed),
+        _ => .End(.Cancelled),
+    }
+}
+
+/// Mostly a request that waits, and else any id up to one that no request has.
+fn known(mut rng: std.rand.Rng, next: u32, s: core.queue.State) -> u32 {
+    if !s.queue.is_empty() && rng.below(8) != 0 { return s.queue[rng.below(s.queue.len())] }
+    rng.below(next.to_u64() + 1).to_u32()
+}
+
+fn begin(mut lines: lean.Lines, limit: u8, steer_limit: u8) -> core.queue.State {
+    lines.cases.push_bytes("$limit $steer_limit")
+    core.queue.State { limit, steer_limit }
+}
+
+fn may_happen(s: core.queue.State, event: core.queue.Event) -> bool {
+    match event {
+        .Send { id, .. } => !s.queue.contains(id) && (s.turn == .Idle || s.running != id),
+        .End(outcome) => outcome != .Completed || s.steers.is_empty(),
+        _ => true,
+    }
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut s: core.queue.State, event: core.queue.Event) {
+    if !may_happen(s, event) { return }
+    let plan = core.queue.step(mut s, event)
+    lines.cases.push_bytes(event_name(event))
+    lines.answers.push_bytes(plan_name(plan))
+    if plan is .Read(ids) { push_ids(mut lines.answers, ids) }
+    let running = if s.turn == .Idle { 0 } else { s.running }
+    lines.answers.push_bytes(match s.turn {
+        .Idle => "|idle",
+        .Accepting => "|accepting",
+        .Closing => "|closing",
+    })
+    lines.answers.push_bytes("|$running|${s.taken}|")
+    push_ids(mut lines.answers, s.queue)
+    lines.answers.push('|')
+    push_ids(mut lines.answers, s.steers)
+    lines.answers.push(' ')
+}
+
+fn push_ids(mut out: Vec<u8>, ids: [u32]) {
+    for i in 0..ids.len() { out.push_bytes(if i == 0 { "${ids[i]}" } else { ",${ids[i]}" }) }
+}
+
+fn event_name(event: core.queue.Event) -> str {
+    match event {
+        .Send { id, steer } => if steer { " S$id" } else { " s$id" },
+        .Resend { id, steer } => if steer { " R$id" } else { " r$id" },
+        .Steer(id) => " t$id",
+        .Move { id, before } => if before is .Some(b) { " m$id,$b" } else { " m$id,-" },
+        .Cancel(id) => " c$id",
+        .Start => " g",
+        .NextCall => " n",
+        .Hold => " h",
+        .End(outcome) => match outcome {
+            .Completed => " e0",
+            .Failed => " e1",
+            .Cancelled => " e2",
+        },
+    }
+}
+
+/// The name of a plan in the model, which the ids that it reads follow.
+fn plan_name(plan: core.queue.Plan) -> str {
+    match plan {
+        .None => "none",
+        .Start(id) => "start:$id",
+        .Read(_) => "read:",
+        .Complete => "complete",
+        .Steered => "steered",
+        .Dequeued => "dequeued",
+        .QueueFull => "queue_full",
+        .NotQueued => "not_queued",
+        .NotRunning => "not_running",
+    }
+}

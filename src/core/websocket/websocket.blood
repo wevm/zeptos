@@ -89,10 +89,10 @@ pub struct Reader {
     role: Role
     /// `buffer[..held]` holds the fragments of an unfinished message, or the message that the last call
     /// returned. `buffer[start..]` is unread input.
-    buffer: Vec<u8> = []
+    pub buffer: Vec<u8> = []
     limit: u64
-    held: u64 = 0
-    start: u64 = 0
+    pub held: u64 = 0
+    pub start: u64 = 0
     /// The opcode of the unfinished message, text or binary.
     message: Option<Opcode> = .None
     /// `buffer[checked..held]` of a text message is the start of one character.

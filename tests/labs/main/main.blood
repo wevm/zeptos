@@ -41,10 +41,14 @@ fn run(args: [str]) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } fa
 
 fn walk(packet: str, g: graph.Graph, args: [str]) -> Result<str, str> {
     match packet {
+        "compaction" => compaction_lab.walk(g, args),
         "delegate" => delegate_lab.walk(g, args),
         "follow" => follow_lab.walk(g, args),
         "inbox" => inbox_lab.walk(g, args),
         "journal" => journal_lab.walk(g, args),
+        "queue" => queue_lab.walk(g, args),
+        "retry" => retry_lab.walk(g, args),
+        "tools" => tools_lab.walk(g, args),
         "tree" => tree_lab.walk(g, args),
         "turn" => turn_lab.walk(g, args),
         _ => .Err("no lab $packet"),
@@ -54,15 +58,21 @@ fn walk(packet: str, g: graph.Graph, args: [str]) -> Result<str, str> {
 /// The cases of a Lean comparison.
 fn cases(name: str) -> Option<lean.Lines> {
     match name {
+        "compaction" => .Some(compaction_lab.cases()),
         "delegate" => .Some(delegate_lab.cases()),
         "follow" => .Some(follow_lab.cases()),
         "hooks" => .Some(hooks_lab.cases()),
         "inbox" => .Some(inbox_lab.cases()),
         "inbox_log" => .Some(inbox_lab.row_cases()),
         "journal" => .Some(journal_lab.cases()),
+        "queue" => .Some(queue_lab.cases()),
         "record" => .Some(delegate_lab.record_cases()),
+        "retry" => .Some(retry_lab.cases()),
+        "sse" => .Some(streams_lab.sse_cases()),
+        "tools" => .Some(tools_lab.cases()),
         "tree" => .Some(tree_lab.cases()),
         "turn" => .Some(turn_lab.cases()),
+        "websocket" => .Some(streams_lab.websocket_cases()),
         _ => .None,
     }
 }

@@ -1,0 +1,164 @@
+// The compaction core against the executable model in specs/005-compaction/lean/Compaction.lean, whose laws hold
+// for every history and every run.
+//
+// The cases are the threshold of 47 windows and 12 limits under each rule, `pack` at every cut of a history of up to
+// 12 messages, and 5,000 seeded runs of a session, whose events draw.blood picks. The runs meet every kind of plan
+// and a commit of every mode.
+namespace compaction_lab
+
+/// What the runs reached: a bit for each kind of plan, and one for each mode that committed.
+@derive(Copy)
+struct Seen {
+    plans: u32 = 0
+    commits: u32 = 0
+}
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    push_thresholds(mut lines)
+    push_packs(mut lines)
+    let rng = std.rand.seeded(20261225)
+    let seen = Seen {}
+    for _ in 0..5000 {
+        lines.cases.push('S')
+        let s = core.compaction.State {}
+        let limit: Option<u64> = match rng.below(8) {
+            0 => .None,
+            1 => .Some(std.u64.MAX),
+            _ => .Some(rng.below(11)),
+        }
+        set(mut lines, mut s, limit, rng.below(2) == 0)
+        for _ in 0..80 {
+            if rng.below(64) == 0 {
+                let changed = rng.below(13)
+                set(mut lines, mut s, .Some(changed), rng.below(2) == 0)
+            }
+            step(mut lines, mut seen, mut s, drawn(mut rng, s))
+        }
+        lines.end_case()
+    }
+    assert seen.plans == 0xFF
+    assert seen.commits == 0xF
+    lines
+}
+
+fn push_thresholds(mut lines: lean.Lines) {
+    let edges: [u64; 12] = [1, 9, 10, 11, 99, 100, 101, 32_999, 33_000, 33_001, 200_000, std.u64.MAX]
+    let limits: [Option<u64>; 12] = [
+        .None, .Some(0), .Some(1), .Some(9), .Some(10), .Some(90), .Some(100), .Some(32_999), .Some(33_001),
+        .Some(180_000), .Some(180_001), .Some(std.u64.MAX),
+    ]
+    let rules: [(core.compaction.Rule, str); 3] = [(.Claude, "claude"), (.Codex, "codex"), (.Generic, "generic")]
+    for i in 0u64..47 {
+        // Past the edges, the windows have different remainders by 10 and by 100.
+        let window = if i < edges.len() { edges[i] } else { 100_000 + 7 * i }
+        for limit in limits {
+            for (rule, name) in rules {
+                lines.cases.push_bytes("T $window ${optional(limit)} $name")
+                lines.answers.push_bytes("${core.compaction.threshold(window, limit, rule)}")
+                lines.end_case()
+            }
+        }
+    }
+}
+
+fn push_packs(mut lines: lean.Lines) {
+    for size in 1u32..13 {
+        for cut in 1..size + 1 {
+            let history: Vec<u8> = []
+            for i in 0..size { history.push('a' + i.to_u8()) }
+            lines.cases.push_bytes("P $cut")
+            for message in history { lines.cases.push_bytes([' ', message]) }
+            core.compaction.pack(mut history, cut, 'S')
+            for i in 0..history.len() {
+                if i > 0 { lines.answers.push(' ') }
+                lines.answers.push(history[i])
+            }
+            lines.end_case()
+        }
+    }
+}
+
+fn optional(n: Option<u64>) -> str { if n is .Some(v) { "$v" } else { "-" } }
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+/// The engine writes both settings between steps.
+fn set(mut lines: lean.Lines, mut s: core.compaction.State, threshold: Option<u64>, provider: bool) {
+    s.threshold = threshold
+    s.provider = provider
+    lines.cases.push_bytes(" settings:${optional(threshold)}:${bit(provider)}")
+    push_state(mut lines.answers, s)
+    lines.answers.push_bytes("none ")
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut seen: Seen, mut s: core.compaction.State, event: core.compaction.Event) {
+    let plan = core.compaction.step(mut s, event)
+    lines.cases.push_bytes(event_name(event))
+    push_state(mut lines.answers, s)
+    let (number, name): (u32, str) = match plan {
+        .None => (0, "none"),
+        .Call(steers) => (1, "call:$steers"),
+        .Compact { cut, mode, asking, steers } => {
+            lines.answers.push_bytes("compact:$cut:")
+            lines.answers.push_bytes(mode_name(mode))
+            lines.answers.push(':')
+            lines.answers.push_bytes(asking_name(asking))
+            (2, ":$steers")
+        },
+        .Local => (3, "local"),
+        .Commit { cut, steers, block } => {
+            seen.commits |= 1 << mode_number(s.mode)
+            (4, "commit:$cut:$steers:${bit(block)}")
+        },
+        .Discard(steers) => (5, "discard:$steers"),
+        .Fail => (6, "fail"),
+        .Busy => (7, "busy"),
+    }
+    seen.plans |= 1 << number
+    lines.answers.push_bytes(name)
+    lines.answers.push(' ')
+}
+
+fn mode_number(mode: core.compaction.Mode) -> u32 {
+    match mode {
+        .Auto => 0,
+        .Recovery => 1,
+        .Manual => 2,
+        .SwitchModel => 3,
+    }
+}
+
+fn push_state(mut out: Vec<u8>, s: core.compaction.State) {
+    out.push_bytes(phase_name(s.phase))
+    out.push(',')
+    out.push_bytes(mode_name(s.mode))
+    out.push(',')
+    out.push_bytes(asking_name(s.asking))
+    out.push_bytes(",${bit(s.summary)}${bit(s.fresh)}${bit(s.recovered)}${bit(s.foreign)}")
+    out.push_bytes(",${s.open},${s.held},${s.rapid},${s.rounds},${s.len},${s.anchor},${s.cut}")
+    out.push_bytes(",${s.made},${s.stored},${s.estimate},")
+}
+
+fn event_name(event: core.compaction.Event) -> str {
+    match event {
+        .Prompt(tokens) => " prompt:$tokens",
+        .Reply { calls, tokens, message } => " reply:$calls:$tokens:${bit(message)}",
+        .Result(tokens) => " result:$tokens",
+        .Appended { messages, tokens } => " appended:$messages:$tokens",
+        .Boundary { steers, tokens, logged } => match logged {
+            .None => " boundary:$steers:$tokens:none",
+            .Call => " boundary:$steers:$tokens:call",
+            .Compact => " boundary:$steers:$tokens:compact",
+        },
+        .Overflow => " overflow",
+        .Summarized(s) => " summarized:${s.tokens}:${s.summary}:${s.replaced}:${s.held}",
+        .Failed => " failed",
+        .Cancelled => " cancelled",
+        .Compact => " compact",
+        .End => " end",
+        .Stored => " stored",
+        .Switched(foreign) => " switched:${bit(foreign)}",
+    }
+}

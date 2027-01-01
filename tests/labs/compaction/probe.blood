@@ -1,0 +1,25 @@
+// The events that the model has no edge for. Each goes to a copy of the core, which must change nothing.
+namespace compaction_lab
+
+/// Sends each event that the model lacks in this state. Returns the one that did something.
+fn probe(s: core.compaction.State) -> Option<str> {
+    // C1: a boundary during a batch waits.
+    let boundary: core.compaction.Event = .Boundary { steers: 0, tokens: 0, logged: .None }
+    if s.phase == .Tools && s.open > 0 && !ignores(s, boundary, .None) { return .Some("Boundary") }
+    if s.phase != .Idle && !ignores(s, .Compact, .Busy) { return .Some("Compact") }
+    let least = if s.summary && !s.foreign { 1 } else { 0 }
+    if s.phase == .Idle && s.len <= least && !ignores(s, .Compact, .None) { return .Some("Compact") }
+    if s.phase != .Compacting || s.stored < s.made {
+        let early = core.compaction.Summary { tokens: 1, summary: 1, replaced: 2, held: 0 }
+        if !ignores(s, .Summarized(early), .None) { return .Some("Summarized") }
+    }
+    if s.phase == .Compacting { return .None }
+    if !ignores(s, .Failed, .None) { return .Some("Failed") }
+    if !ignores(s, .Cancelled, .None) { return .Some("Cancelled") }
+    .None
+}
+
+fn ignores(before: core.compaction.State, event: core.compaction.Event, plan: core.compaction.Plan) -> bool {
+    let after = before
+    core.compaction.step(mut after, event) == plan && after == before
+}

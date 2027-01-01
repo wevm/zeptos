@@ -1,0 +1,192 @@
+// The queue core against specs/004-queue/tla/Queue.tla. The arguments are the config's `Cap`, `MaxSteps` and
+// `MaxSteers`.
+//
+// The model also records the world: what each request became, its place in the order, and how often its prompt
+// reached the model. The lab rebuilds that from the events and the plans. At each state it also sends the events
+// that the model has no edge for, such as a send into a full queue, and requires a refusal that changes nothing
+// (probe.blood).
+namespace queue_lab
+
+/// The most requests of a config that the lab walks.
+const MAX_REQUESTS: u64 = 4
+
+/// The model's states of a request.
+@derive(Copy, Eq)
+enum Status { Absent, Queued, Running, Completed, Failed, Cancelled }
+
+/// Item `i` of each array is for request `i + 1`.
+struct Lab {
+    s: core.queue.State
+    max_steps: u32
+    status: [Status; 4] = [.Absent; 4]
+    rank: [u32; 4] = [0; 4]
+    clock: u32 = 1
+    steps: u32 = 0
+    into: [u32; 4] = [0; 4]
+    reads: [u32; 4] = [0; 4]
+    withdrawn: [bool; 4] = [false; 4]
+    /// A steer went into the turn while the queue was full.
+    slotless: bool = false
+}
+
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 3 { return .Err("usage: labs queue GRAPH CAP MAX_STEPS MAX_STEERS") }
+    if g.initials.len() != 1 { return .Err("the graph has ${g.initials.len()} initial states") }
+    assert graph.tuple_len(g.text(g.initials[0], b"state")) <= MAX_REQUESTS
+    let (cap, steps, steers) = (number(args[0]), number(args[1]), number(args[2]))
+    g.conform(1000) { path => replay(g, path, cap, steps, steers) }
+}
+
+fn number(arg: str) -> u32 { graph.number_of(std.bytes.of_str(arg)) }
+
+fn replay(g: graph.Graph, path: [u32], cap: u32, steps: u32, steers: u32) -> Option<graph.Mismatch> {
+    let state = core.queue.State { limit: cap.to_u8(), steer_limit: steers.to_u8() }
+    let lab = Lab { s: move state, max_steps: steps }
+    if lab.differs(g, g.start_of(path)) is .Some(field) { return .Some(lab.mismatch(0, field)) }
+    for i in 0..path.len() {
+        if !lab.apply(g.label(path[i])) { return .Some(lab.mismatch(i + 1, "plan")) }
+        let n = g.edges[path[i].to_u64()].to
+        if lab.differs(g, n) is .Some(field) { return .Some(lab.mismatch(i + 1, field)) }
+        if lab.probe(graph.tuple_len(g.text(n, b"state"))) is .Some(event) {
+            return .Some(lab.mismatch(i + 1, "a refused $event"))
+        }
+    }
+    .None
+}
+
+fn Lab.mismatch(lab: Lab, at: u64, move field: str) -> graph.Mismatch { graph.Mismatch { at, field, core: "${lab.s}" } }
+
+/// Takes one action of the model. False when the plan is not the one for it.
+fn Lab.apply(mut lab: Lab, label: [u8]) -> bool {
+    let (name, args) = core.text.cut(label, '(')
+    if args is .Some(rest) { return lab.apply_to(name, graph.number_of(rest[..rest.len() - 1])) }
+    if name == b"Idle" { return true }
+    if name == b"Start" {
+        let .Start(id) = core.queue.step(mut lab.s, .Start) else { return false }
+        lab.status[at(id)] = .Running
+        lab.reads[at(id)] += 1
+        lab.steps = 1
+        return true
+    }
+    if name == b"Round" {
+        let plan = core.queue.step(mut lab.s, .NextCall)
+        lab.call(plan)
+        return true
+    }
+    if name == b"Extra" {
+        let plan = core.queue.step(mut lab.s, .NextCall)
+        lab.call(plan)
+        return plan == .None
+    }
+    if name == b"Hold" {
+        let plan = core.queue.step(mut lab.s, .Hold)
+        if plan is .Read(_) { lab.call(plan) }
+        // After `Complete` the turn closes, and its end comes later.
+        return plan is .Read(_) || plan == .Complete
+    }
+    if name == b"End" { return lab.end(.Completed, .Completed) }
+    if name == b"Fail" { return lab.end(.Failed, .Failed) }
+    assert name == b"Cancel"
+    lab.end(.Cancelled, .Cancelled)
+}
+
+/// Takes an action that names request `id`.
+fn Lab.apply_to(mut lab: Lab, name: [u8], id: u32) -> bool {
+    let i = at(id)
+    if name == b"Send" {
+        if core.queue.step(mut lab.s, .Send { id, steer: false }) != .None { return false }
+        lab.status[i] = .Queued
+        lab.place(i)
+        return true
+    }
+    if name == b"SendSteer" {
+        let full = lab.s.queue.len() == lab.s.limit
+        lab.into[i] = lab.s.running
+        if core.queue.step(mut lab.s, .Send { id, steer: true }) != .Steered { return false }
+        lab.status[i] = .Cancelled
+        lab.place(i)
+        if full { lab.slotless = true }
+        return true
+    }
+    if name == b"Steer" {
+        lab.into[i] = lab.s.running
+        lab.status[i] = .Cancelled
+        return core.queue.step(mut lab.s, .Steer(id)) == .Steered
+    }
+    if name == b"MoveUp" {
+        let .Some(place) = lab.s.queue.find_index({ held => held == id }) else { return false }
+        if place == 0 { return false }
+        let ahead = lab.s.queue[place - 1]
+        let rank = lab.rank[i]
+        lab.rank[i] = lab.rank[at(ahead)]
+        lab.rank[at(ahead)] = rank
+        return core.queue.step(mut lab.s, .Move { id, before: .Some(ahead) }) == .None
+    }
+    assert name == b"CancelQueued"
+    lab.status[i] = .Cancelled
+    lab.withdrawn[i] = true
+    core.queue.step(mut lab.s, .Cancel(id)) == .Dequeued
+}
+
+/// The index of request `id`.
+fn at(id: u32) -> u64 { (id - 1).to_u64() }
+
+/// The request takes the next place in the host's order.
+fn Lab.place(mut lab: Lab, i: u64) {
+    lab.rank[i] = lab.clock
+    lab.clock += 1
+}
+
+/// The turn's next model call, which carries the steers that the plan reads.
+fn Lab.call(mut lab: Lab, plan: core.queue.Plan) {
+    if plan is .Read(ids) { for id in ids { lab.reads[at(id)] += 1 } }
+    // The model stops counting at `MaxSteps`, since a turn has no limit of steps.
+    if lab.steps < lab.max_steps { lab.steps += 1 }
+}
+
+fn Lab.end(mut lab: Lab, outcome: core.queue.Outcome, status: Status) -> bool {
+    lab.status[at(lab.s.running)] = status
+    lab.steps = 0
+    core.queue.step(mut lab.s, .End(outcome)) == .None
+}
+
+/// The first variable of the model that the core's state or the rebuilt world does not have. `stuck` is a planted
+/// defect of the model, which no config that the lab walks turns on.
+fn Lab.differs(lab: Lab, g: graph.Graph, n: u32) -> Option<str> {
+    for i in 0..graph.tuple_len(g.text(n, b"state")) {
+        if graph.element(g.text(n, b"state"), i) != status_name(lab.status[i]) { return .Some("state") }
+        if number_at(g, n, b"rank", i) != lab.rank[i] { return .Some("rank") }
+        if number_at(g, n, b"into", i) != lab.into[i] { return .Some("into") }
+        if number_at(g, n, b"reads", i) != lab.reads[i] { return .Some("reads") }
+        if graph.flag_of(graph.element(g.text(n, b"withdrawn"), i)) != lab.withdrawn[i] { return .Some("withdrawn") }
+    }
+    if !same_ids(g, n, b"queue", lab.s.queue) { return .Some("queue") }
+    if !same_ids(g, n, b"pending", lab.s.steers) { return .Some("pending") }
+    if g.number(n, b"turn") != (if lab.s.turn == .Idle { 0 } else { lab.s.running }) { return .Some("turn") }
+    if g.flag(n, b"accepting") != (lab.s.turn == .Accepting) { return .Some("accepting") }
+    if g.number(n, b"steps") != lab.steps { return .Some("steps") }
+    if g.number(n, b"clock") != lab.clock { return .Some("clock") }
+    if g.number(n, b"taken") != lab.s.taken.to_u32() { return .Some("taken") }
+    if g.flag(n, b"slotless") != lab.slotless { return .Some("slotless") }
+    if g.flag(n, b"stuck") { return .Some("stuck") }
+    .None
+}
+
+fn number_at(g: graph.Graph, n: u32, name: [u8], k: u64) -> u32 { graph.number_of(graph.element(g.text(n, name), k)) }
+
+fn same_ids(g: graph.Graph, n: u32, name: [u8], ids: [u32]) -> bool {
+    if graph.tuple_len(g.text(n, name)) != ids.len() { return false }
+    for k in 0..ids.len() { if number_at(g, n, name, k) != ids[k] { return false } }
+    true
+}
+
+fn status_name(status: Status) -> [u8] {
+    match status {
+        .Absent => b"absent",
+        .Queued => b"queued",
+        .Running => b"running",
+        .Completed => b"completed",
+        .Failed => b"failed",
+        .Cancelled => b"cancelled",
+    }
+}

@@ -33,7 +33,7 @@ i  the intent is stored               r  the result is stored
 
 ## Admission and dispatch
 
-Two conditions decide when a call may act. The [tools core](../../../src/core/tools.zig) **admits**
+Two conditions decide when a call may act. The [tools core](../../../src/core/tools/tools.blood) **admits**
 every call of a batch in one step. The journal then **dispatches** a call once its intent is
 stored. On the left, the core admits both calls, but the intent of call 2 waits for the result of
 call 1.

@@ -3,12 +3,12 @@ The attempts of one model call, for every seed, call index, Retry-After and sequ
 `Retry.tla` model-checks the laws for a few seeds, indices and Retry-After values. This file proves
 them for all, in core Lean with no library.
 
-`step` is `step` of `src/core/retry`, rule for rule, in `Nat`. The Zig code computes in `u64`
+`step` is `step` of `src/core/retry`, rule for rule, in `Nat`. The core computes in `u64`
 and saturates where a server's Retry-After could overflow. `sat` stands at the same places, and
 `no_overflow` shows that no other operation passes 2^64 - 1. `Good` bounds the time waited by the
 waits made, so a call waits at most 1,140 s (`waits_bounded`), a bound that one run reaches
 (`worst_wait`). Waits for a network count apart and total at most an hour (`offline_bounded`).
-`tests/labs/retry_model_lab.zig` compares `step` here with the Zig code.
+`tests/labs/retry/model.blood` compares `step` here with the core.
 -/
 
 inductive Kind where
@@ -68,7 +68,7 @@ def Phase.terminal : Phase → Bool
   | .completed | .failed | .cancelled => true
   | _ => false
 
-/-- The largest `u64`, where the Zig code's `+|` and `*|` stop. -/
+/-- The largest `u64`, where the core's saturating sums and products stop. -/
 def top : Nat := 2 ^ 64 - 1
 
 def sat (n : Nat) : Nat := min n top
@@ -192,7 +192,7 @@ theorem spread_exact (after j : Nat) : after / 100 * j + after % 100 * j / 100 =
     conv => lhs; rw [← Nat.div_add_mod after 100, Nat.add_mul, Nat.mul_assoc]
   omega
 
-/-- The spread as the Zig code computes it is the exact one, stopped at the largest `u64`. -/
+/-- The spread as the core computes it is the exact one, stopped at the largest `u64`. -/
 theorem hinted_exact (after j : Nat) :
     sat (sat (after / 100 * j) + after % 100 * j / 100) = sat (after * j / 100) := by
   rw [← spread_exact after j]
@@ -633,7 +633,7 @@ theorem answer_moves (c : Call) (s : State) :
 
 /-! ## No operation overflows -/
 
-/-- Every product and sum that `retry.zig` computes without saturation fits in a `u64`, for a
+/-- Every product and sum that the core computes without saturation fits in a `u64`, for a
 reachable call with a 32-bit seed and index. -/
 theorem no_overflow (c : Call) (s : State) (h : Good c s) (active : s.phase = .sending)
     (seed : c.seed < 2 ^ 32) (index : c.index < 2 ^ 32) (f : Failure) (after : Nat) :
@@ -809,8 +809,8 @@ theorem events_are_impatient (c : Call) (e : Streamed) : (streamed e).patient c 
 
 `lean --run Retry.lean CASES` reads one case per line: tools off, the call's index and seed, then
 the events. It prints the plan and the state after each event. A line that starts with `H` or `E`
-names an error, and the model prints its class. `tests/labs/retry_model_lab.zig` compares both with
-the Zig core's. -/
+names an error, and the model prints its class. `tests/labs/retry/model.blood` compares both with
+the core's. -/
 
 def bit (b : Bool) : String := if b then "1" else "0"
 

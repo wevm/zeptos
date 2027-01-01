@@ -4,6 +4,7 @@ Package {
     entry: "labs.main"
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
+        Dep { name: "compaction_lab" },
         Dep { name: "delegate_lab" },
         Dep { name: "follow_lab" },
         Dep { name: "graph" },
@@ -11,6 +12,10 @@ Package {
         Dep { name: "inbox_lab" },
         Dep { name: "journal_lab" },
         Dep { name: "lean" },
+        Dep { name: "queue_lab" },
+        Dep { name: "retry_lab" },
+        Dep { name: "streams_lab" },
+        Dep { name: "tools_lab" },
         Dep { name: "tree_lab" },
         Dep { name: "turn_lab" },
     ]

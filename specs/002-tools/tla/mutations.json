@@ -1,12 +1,12 @@
 {
-  "about": "Planted bugs in src/core/tools.zig, one per law of specs/002-tools/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/tools.zig",
+  "about": "Planted bugs in src/core/tools/tools.blood, one per law of specs/002-tools/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/tools/tools.blood",
   "code": [
     {
       "id": "start_next_batch_early",
       "breaks": "T1",
-      "find": "    for (reply.calls[reply.batch_start..reply.batch_end]) |call| if (call.phase != .done) return .{};",
-      "replace": "    for (reply.calls[reply.batch_end - 1 .. reply.batch_end]) |call| if (call.phase != .done) return .{};",
+      "find": "    for i in r.batch_start.to_u64()..r.batch_end.to_u64() {\n        if",
+      "replace": "    for i in r.batch_end.to_u64() - 1..r.batch_end.to_u64() {\n        if",
       "check": [
         "scenarios",
         "-Dscenario=bash-parallel-order"
@@ -15,8 +15,8 @@
     {
       "id": "unsafe_joins_batch",
       "breaks": "T2",
-      "find": "    const end = if (reply.parallel) count else begin + @max(1, safeRun(reply.calls[begin..]));",
-      "replace": "    const run = begin + @max(1, safeRun(reply.calls[begin..]));\n    const joins = run < count and !reply.calls[run].gated;\n    const end = if (reply.parallel) count else if (joins) run + 1 else run;",
+      "find": "        while to < count && r.calls[to].safe { to += 1 }\n    }\n",
+      "replace": "        while to < count && r.calls[to].safe { to += 1 }\n    }\n    if to < count && !r.calls[to].gated { to += 1 }\n",
       "check": [
         "scenarios",
         "-Dscenario=read-batches"
@@ -25,8 +25,8 @@
     {
       "id": "safe_batch_starts_unsafe",
       "breaks": "T2",
-      "find": "    const end = if (reply.parallel) count else begin + @max(1, safeRun(reply.calls[begin..]));",
-      "replace": "    const next = if (begin + 1 < count) safeRun(reply.calls[begin + 1 ..]) else 0;\n    const end = if (reply.parallel) count else begin + 1 + next;",
+      "find": "    } else if r.calls[from].safe {\n",
+      "replace": "    } else {\n",
       "check": [
         "scenarios",
         "-Dscenario=read-batches"
@@ -35,8 +35,8 @@
     {
       "id": "skip_permit",
       "breaks": "T3",
-      "find": "    for (reply.calls[begin..end]) |*call| call.phase = if (call.gated) .permitting else .running;",
-      "replace": "    for (reply.calls[begin..end]) |*call| call.phase = .running;",
+      "find": "r.calls[i].phase = if r.calls[i].gated { .Permitting } else { .Running }",
+      "replace": "r.calls[i].phase = .Running",
       "check": [
         "scenarios",
         "-Dscenario=tool-ask-denied"
@@ -45,22 +45,22 @@
     {
       "id": "rerun_on_duplicate_report",
       "breaks": "T4",
-      "find": "            // T4: a duplicate or late report changes nothing.\n            if (call.phase != .running) return .{};",
-      "replace": "            // T4: a duplicate or late report changes nothing.\n            if (call.phase == .done and (call.outcome == .ok or call.outcome == .failed)) {\n                call.phase = .running;\n                call.outcome = .none;\n                return .{ .run = r.index };\n            }\n            if (call.phase != .running) return .{};",
+      "find": "        .Ran { index, ok } => {\n            let at = index.to_u64()\n            // T4: a second or late report changes nothing.\n            if at >= r.calls.len() || r.calls[at].phase != .Running { return .None }\n",
+      "replace": "        .Ran { index, ok } => {\n            let at = index.to_u64()\n            // T4: a second or late report changes nothing.\n            if at < r.calls.len() && (r.calls[at].outcome == .Ok || r.calls[at].outcome == .Failed) {\n                r.calls[at].phase = .Running\n                r.calls[at].outcome = .None\n                return .Run(index)\n            }\n            if at >= r.calls.len() || r.calls[at].phase != .Running { return .None }\n",
       "unreachable": "the engine clears a call's op id on its first answer and drops an answer for a call that is done, two guards in series ahead of this one. The engine sim sends a duplicate answer to 1 in 20 tool calls, and with both engine guards removed by hand it still passes, because this guard holds, listed for jxom"
     },
     {
       "id": "permit_answered_twice",
       "breaks": "T3",
-      "find": "            // T4: an answer for a call that is not waiting for one changes nothing.\n            if (call.phase != .permitting) return .{};",
-      "replace": "            // T4: an answer for a call that is not waiting for one changes nothing.\n            if (call.phase != .permitting and call.phase != .running) return .{};",
+      "find": "if at >= r.calls.len() || r.calls[at].phase != .Permitting { return .None }",
+      "replace": "if at >= r.calls.len() || r.calls[at].phase != .Permitting && r.calls[at].phase != .Running { return .None }",
       "unreachable": "the engine clears a call's op id on its first answer, so a second permit answer matches no call. The engine sim answers permits twice"
     },
     {
       "id": "start_after_cancel",
       "breaks": "T5",
-      "find": "            reply.cancelled = true;\n            for (reply.calls) |*call| if (call.phase != .done) {\n                call.phase = .done;\n                call.outcome = .interrupted;\n            };\n            reply.finished = true;\n            return .{ .finished = true };",
-      "replace": "            const launched: Plan = if (reply.started and reply.batch_end < reply.calls.len) nextBatch(reply) else .{};\n            reply.cancelled = true;\n            for (reply.calls) |*call| if (call.phase != .done) {\n                call.phase = .done;\n                call.outcome = .interrupted;\n            };\n            reply.finished = true;\n            return .{ .started_begin = launched.started_begin, .started_end = launched.started_end, .finished = true };",
+      "find": "            r.cancelled = true\n",
+      "replace": "            r.cancelled = true\n            if r.started && r.batch_end.to_u64() < r.calls.len() { return next_batch(mut r) }\n",
       "check": [
         "scenarios",
         "-Dscenario=cancel-sequential"
@@ -69,8 +69,8 @@
     {
       "id": "finish_with_running_call",
       "breaks": "T6",
-      "find": "            call.outcome = if (r.ok) .ok else .failed;\n            return afterDone(reply);",
-      "replace": "            call.outcome = if (r.ok) .ok else .failed;\n            if (r.index == reply.calls.len - 1) {\n                reply.finished = true;\n                return .{ .finished = true };\n            }\n            return afterDone(reply);",
+      "find": "            finish_call(mut r, at, if ok { .Ok } else { .Failed })\n",
+      "replace": "            let plan = finish_call(mut r, at, if ok { .Ok } else { .Failed })\n            if at == r.calls.len() - 1 {\n                r.finished = true\n                return .Finished\n            }\n            plan\n",
       "check": [
         "scenarios",
         "-Dscenario=bash-parallel-order"
@@ -79,8 +79,8 @@
     {
       "id": "drop_permit_on_allow",
       "breaks": "T7",
-      "find": "                call.phase = .running;\n                return .{ .run = p.index };",
-      "replace": "                call.phase = .waiting;\n                return .{};",
+      "find": "                r.calls[at].phase = .Running\n                return .Run(index)\n",
+      "replace": "                r.calls[at].phase = .Waiting\n                return .None\n",
       "check": [
         "scenarios",
         "-Dscenario=tool-ask-allowed"

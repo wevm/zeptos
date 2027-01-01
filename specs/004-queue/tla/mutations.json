@@ -1,19 +1,19 @@
 {
-  "about": "Planted bugs in src/core/queue.zig, one per law of specs/004-queue/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/queue.zig",
+  "about": "Planted bugs in src/core/queue/queue.blood, one per law of specs/004-queue/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/queue/queue.blood",
   "code": [
     {
       "id": "start_while_running",
       "breaks": "Q1",
-      "find": "            if (state.turn != .idle) return .none;\n            if (state.queued == 0) return .none;",
-      "replace": "            if (state.queued == 0) return .none;",
-      "unreachable": "startNext in src/engine.zig asserts the engine is idle, and each caller checks that no turn runs, so the core never gets start during a run"
+      "find": "if s.turn != .Idle || s.queue.is_empty() { return .None }",
+      "replace": "if s.queue.is_empty() { return .None }",
+      "unreachable": "start_next in src/engine/queue.blood asserts the engine is idle, and each caller checks that no turn runs, so the core never gets start during a run"
     },
     {
       "id": "newest_first",
       "breaks": "Q2",
-      "find": "            const id = state.queue[0];\n            dequeue(state, 0);",
-      "replace": "            const id = state.queue[state.queued - 1];\n            dequeue(state, state.queued - 1);",
+      "find": "            let id = s.queue[0]\n            s.dequeue(0)\n",
+      "replace": "            let id = s.queue[s.queue.len() - 1]\n            s.dequeue(s.queue.len() - 1)\n",
       "check": [
         "scenarios",
         "-Dscenario=queue-full"
@@ -22,8 +22,8 @@
     {
       "id": "resend_enqueues",
       "breaks": "Q3",
-      "find": "            if (!sent.steer or indexOf(state.queue[0..state.queued], sent.id) == null) return .none;",
-      "replace": "            if (state.queued < state.limit and indexOf(state.queue[0..state.queued], sent.id) != null) {\n                state.queue[state.queued] = sent.id;\n                state.queued += 1;\n            }\n            if (!sent.steer or indexOf(state.queue[0..state.queued], sent.id) == null) return .none;",
+      "find": "            if steer && s.steer(id) == .Steered",
+      "replace": "            if s.queue.len() < s.limit && s.queue.contains(id) { s.queue.push(id) }\n            if steer && s.steer(id) == .Steered",
       "check": [
         "sim",
         "-Dsim=engine"
@@ -32,8 +32,8 @@
     {
       "id": "steer_and_run",
       "breaks": "Q4",
-      "find": "    dequeue(state, at);\n    take(state, id);",
-      "replace": "    _ = at;\n    take(state, id);",
+      "find": "    s.dequeue(at)\n    s.take(id)\n",
+      "replace": "    assert at < s.queue.len()\n    s.take(id)\n",
       "check": [
         "scenarios",
         "-Dscenario=queue-steer"
@@ -42,8 +42,8 @@
     {
       "id": "complete_with_pending",
       "breaks": "Q5",
-      "find": "            if (state.pending == 0) {\n                state.turn = .closing;\n                return .complete;",
-      "replace": "            if (true) {\n                state.turn = .closing;\n                return .complete;",
+      "find": "            if !s.steers.is_empty() { return s.read() }\n",
+      "replace": "",
       "check": [
         "sim",
         "-Dsim=engine"
@@ -52,15 +52,18 @@
     {
       "id": "steer_after_close",
       "breaks": "Q5",
-      "find": "    return state.turn == .accepting and state.taken < state.steer_limit;\n",
-      "replace": "    return state.turn != .idle and state.taken < state.steer_limit;\n",
-      "check": ["scenarios", "-Dscenario=queue-closing"]
+      "find": "fn State.takes(s: State) -> bool { s.turn == .Accepting && s.taken < s.steer_limit }",
+      "replace": "fn State.takes(s: State) -> bool { s.turn != .Idle && s.taken < s.steer_limit }",
+      "check": [
+        "scenarios",
+        "-Dscenario=queue-closing"
+      ]
     },
     {
       "id": "run_cancelled",
       "breaks": "Q6",
-      "find": "            const at = indexOf(state.queue[0..state.queued], id) orelse return .not_queued;\n            dequeue(state, at);\n            return .dequeued;",
-      "replace": "            _ = indexOf(state.queue[0..state.queued], id) orelse return .not_queued;\n            return .dequeued;",
+      "find": "            let .Some(at) = s.place(id) else { return .NotQueued }\n            s.dequeue(at)\n            .Dequeued\n",
+      "replace": "            if s.place(id) is .None { return .NotQueued }\n            .Dequeued\n",
       "check": [
         "sim",
         "-Dsim=engine"
@@ -69,7 +72,7 @@
     {
       "id": "no_cap",
       "breaks": "Q7",
-      "find": "            if (state.queued >= state.limit) return .queue_full;\n",
+      "find": "            if s.queue.len() >= s.limit { return .QueueFull }\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -79,8 +82,8 @@
     {
       "id": "stuck_after_finish",
       "breaks": "Q8",
-      "find": "            state.taken = 0;\n            state.turn = .idle;",
-      "replace": "            state.taken = 0;\n            state.turn = .closing;",
+      "find": "            s.taken = 0\n            s.turn = .Idle\n",
+      "replace": "            s.taken = 0\n            s.turn = .Closing\n",
       "check": [
         "scenarios",
         "-Dscenario=two-turns"
@@ -89,8 +92,8 @@
     {
       "id": "steer_needs_slot",
       "breaks": "Q7",
-      "find": "            if (sent.steer and takes(state)) {\n",
-      "replace": "            if (state.queued >= state.limit) return .queue_full;\n            if (sent.steer and takes(state)) {\n",
+      "find": "            if steer && s.takes() {\n",
+      "replace": "            if s.queue.len() >= s.limit { return .QueueFull }\n            if steer && s.takes() {\n",
       "check": [
         "scenarios",
         "-Dscenario=queue-full"
@@ -99,8 +102,8 @@
     {
       "id": "no_steer_cap",
       "breaks": "Q9",
-      "find": "    return state.turn == .accepting and state.taken < state.steer_limit;\n",
-      "replace": "    return state.turn == .accepting;\n",
+      "find": "fn State.takes(s: State) -> bool { s.turn == .Accepting && s.taken < s.steer_limit }",
+      "replace": "fn State.takes(s: State) -> bool { s.turn == .Accepting }",
       "check": [
         "scenarios",
         "-Dscenario=queue-steer-cap"

@@ -24,13 +24,13 @@ pub struct Event {
 
 pub struct Framer {
     /// `buffer[start..]` is unread input. The bytes before `start` belong to the last event.
-    buffer: Vec<u8>
-    start: u64 = 0
+    pub buffer: Vec<u8>
+    pub start: u64 = 0
     /// The most bytes `buffer` holds.
     cap: u64
-    first: bool = true
+    pub first: bool = true
     /// The previous line ended in CR, so a leading LF belongs to it.
-    skip_lf: bool = false
+    pub skip_lf: bool = false
     name: Vec<u8>
 }
 

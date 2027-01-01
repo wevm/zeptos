@@ -2,17 +2,11 @@
 //! after init. `zig build tidy` enforces it.
 pub const json = @import("json.zig");
 pub const digest = @import("digest.zig");
-pub const sse = @import("sse.zig");
 pub const events = @import("events.zig");
-pub const tools = @import("tools.zig");
 pub const price = @import("price.zig");
-pub const retry = @import("retry.zig");
-pub const queue = @import("queue.zig");
 pub const journal = @import("journal.zig");
-pub const compaction = @import("compaction.zig");
 pub const login = @import("login.zig");
 pub const catalog = @import("catalog.zig");
-pub const websocket = @import("websocket.zig");
 pub const hands = @import("hands.zig");
 pub const offload = @import("offload.zig");
 pub const remote = @import("remote.zig");
@@ -38,18 +32,12 @@ test {
     @import("std").testing.refAllDecls(@This());
     _ = json;
     _ = digest;
-    _ = sse;
     _ = events;
     _ = turn;
-    _ = tools;
     _ = price;
-    _ = retry;
-    _ = queue;
     _ = journal;
-    _ = compaction;
     _ = login;
     _ = catalog;
-    _ = websocket;
     _ = hands;
     _ = remote;
     _ = codemode;

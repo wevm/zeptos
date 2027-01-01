@@ -23,7 +23,7 @@ that the provider cannot postpone.
 An **attempt** is one request and its reply. A **call** is the series of attempts that answers one
 question of the [turn](../001-turn/README.md). The turn observes only the call's end.
 
-The [core](../../src/core/retry.zig) keeps the attempt number $n$, the time $W$ waited so far and
+The [core](../../src/core/retry/retry.blood) keeps the attempt number $n$, the time $W$ waited so far and
 whether an attempt has timed out. The engine classifies a failure into one of seven kinds, and the
 core decides from the kind.
 
@@ -325,7 +325,7 @@ show that the graph reaches the eleventh attempt, a patient wait above 60 s, a r
 body and a whole hour offline.
 
 Fifteen planted faults in the model each violate their law. The
-[lab](../../tests/labs/retry_lab.zig) walks the core along every edge of `retry-throttled-lab`,
+[lab](../../tests/labs/retry/walk.blood) walks the core along every edge of `retry-throttled-lab`,
 `retry-lab`, `retry-tools-off`, `retry-hint` and `retry-offline`. It compares each wait to the
 millisecond.
 
@@ -340,11 +340,11 @@ and Retry-After that fits a `u64`. It also proves what the model only checks at 
 - A status that no lane retries ends the call, and the lanes agree on every status but five.
 
 The proof speaks about a Lean copy of `step` and `classify`. The
-[differential lab](../../tests/labs/retry_model_lab.zig) gives 267,769 cases to the copy and to the
+[differential lab](../../tests/labs/retry/model.blood) gives 267,769 cases to the copy and to the
 core, and requires equal plans, states and classes. Eighteen planted faults in the copy each break a
 proof.
 
-Seventeen planted faults in the core fail a lab or, for R8, a unit test over every event. Fifteen
+Seventeen planted faults in the core fail a lab, which for R8 sends every event to each ended call. Fifteen
 also fail the scenario or simulation in their row. An eighteenth sits in the engine and fails its
 scenario.
 
@@ -390,7 +390,7 @@ zig build mutate -Dpackets=sim-retry
 
 ## References
 
-- [Core](../../src/core/retry.zig): `Kind`, `Failure`, `State`, `Plan`, `step`, `classify`
+- [Core](../../src/core/retry/retry.blood): `Kind`, `Failure`, `State`, `Plan`, `step`, and [classifiers](../../src/core/retry/classify.blood): `classify`
 - [Engine](../../src/engine.zig): `attemptFailed`, `backoff`, `send`
 - Hosts: [native deadlines and limiter](../../src/host/net.zig), [native timers](../../src/host/drive.zig), [TypeScript](../../bindings/ts/src/internal/Engine.ts) with its [limiter](../../bindings/ts/src/Provider.ts), and [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift)
 - [Turns](../001-turn/README.md), [compaction](../005-compaction/README.md) and [journal](../006-journal/README.md)

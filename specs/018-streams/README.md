@@ -27,7 +27,7 @@ reads a clock, opens a socket or allocates.
 
 ### Server-sent events
 
-The [framer](../../src/core/sse.zig) reads model replies. A line ends in CRLF, LF or CR. A blank line
+The [framer](../../src/core/sse/sse.blood) reads model replies. A line ends in CRLF, LF or CR. A blank line
 ends an event, and the `data` lines of an event join with LF.
 
 Two facts outlive a read. The first is whether the previous line ended in CR, since a LF that opens
@@ -41,7 +41,7 @@ rather than a shorter name.
 
 ### WebSocket frames
 
-The [reader](../../src/core/websocket.zig) carries the [hands](../011-hands/README.md) wire. It holds
+The [reader](../../src/core/websocket/websocket.blood) carries the [hands](../011-hands/README.md) wire. It holds
 the fragments of an open message in front of the unread input, in one buffer. With $c$ bytes of
 buffer and $h$ bytes of fragments, the next frame may use a window of
 
@@ -115,8 +115,8 @@ mean the same to a host. The price is that fragments narrow the window of the fr
 every split and every buffer size. No model checker runs here, since the laws quantify over byte
 strings.
 
-The proofs speak about Lean copies of the two cores. The [event lab](../../tests/labs/sse_model_lab.zig)
-gives 18,641 streams to a copy and its core, and the [frame lab](../../tests/labs/websocket_model_lab.zig)
+The proofs speak about Lean copies of the two cores. The [event lab](../../tests/labs/streams/sse.blood)
+gives 18,641 streams to a copy and its core, and the [frame lab](../../tests/labs/streams/websocket.blood)
 6,326. Both require equal results after every read.
 
 Nineteen planted faults in the copies each break a proof. Eighteen planted faults in the cores each
@@ -151,7 +151,7 @@ zig build mutate -Dpackets=sim-streams
 
 ## References
 
-- Cores: [events](../../src/core/sse.zig) and [frames](../../src/core/websocket.zig)
+- Cores: [events](../../src/core/sse/sse.blood) and [frames](../../src/core/websocket/websocket.blood)
 - [Engine](../../src/engine.zig): `onFinished`, `answerUnrun`, `checkArguments`
 - [Retries](../003-retry/README.md), [remote hands](../011-hands/README.md) and [tool calls](../002-tools/README.md)
 - Planted bugs in the proofs ([events](lean/sse.mutations.json), [frames](lean/websocket.mutations.json)) and [in the code](dst)

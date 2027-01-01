@@ -1,19 +1,19 @@
 {
-  "about": "Planted bugs in src/core/compaction.zig, one or more per law of specs/005-compaction/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/compaction.zig",
+  "about": "Planted bugs in src/core/compaction/compaction.blood, one or more per law of specs/005-compaction/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/compaction/compaction.blood",
   "code": [
     {
       "id": "start_mid_batch",
       "breaks": "C1",
-      "find": "    if (state.open != 0) return .none;\n",
-      "replace": "",
-      "unreachable": "the engine sends the boundary event only from nextCall, which runs after the last result of a batch, so no boundary arrives with a tool call open (compact-batch runs two parallel calls in the due reply)"
+      "find": "if s.phase != .Tools || s.open != 0 { return .None }",
+      "replace": "if s.phase != .Tools { return .None }",
+      "unreachable": "the engine sends the boundary event only from next_call, which runs after the last result of a batch, so no boundary arrives with a tool call open (compact-batch runs two parallel calls in the due reply)"
     },
     {
       "id": "drop_kept",
       "breaks": "C2",
-      "find": "    return history[0 .. 1 + kept.len];",
-      "replace": "    return history[0..kept.len];",
+      "find": "    history[0] = move summary\n",
+      "replace": "    history[0] = move summary\n    history.truncate(history.len() - 1)\n",
       "check": [
         "scenarios",
         "-Dscenario=compact-auto"
@@ -22,8 +22,8 @@
     {
       "id": "reorder_kept",
       "breaks": "C2",
-      "find": "    @memmove(history[1..][0..kept.len], kept);\n",
-      "replace": "    @memmove(history[1..][0..kept.len], kept);\n    std.mem.reverse(T, history[1..][0..kept.len]);\n",
+      "find": "    history[0] = move summary\n",
+      "replace": "    history[0] = move summary\n    for i in 1..(history.len() + 1) / 2 { history.swap(i, history.len() - i) }\n",
       "check": [
         "scenarios",
         "-Dscenario=compact-auto"
@@ -32,8 +32,8 @@
     {
       "id": "split_pair",
       "breaks": "C3",
-      "find": "return start(state, .auto, state.anchor, b.steers);",
-      "replace": "return start(state, .auto, state.anchor + 1, b.steers);",
+      "find": "return start(mut s, if s.foreign { .SwitchModel } else { .Auto }, s.anchor, steers)",
+      "replace": "return start(mut s, if s.foreign { .SwitchModel } else { .Auto }, s.anchor + 1, steers)",
       "check": [
         "scenarios",
         "-Dscenario=compact-auto"
@@ -42,8 +42,8 @@
     {
       "id": "count_each_result",
       "breaks": "C3",
-      "find": "            if (state.open == 0) state.len += 1;\n",
-      "replace": "            state.len += 1;\n",
+      "find": "            if s.open == 0 { s.len += 1 }\n",
+      "replace": "            s.len += 1\n",
       "check": [
         "scenarios",
         "-Dscenario=compact-after-batch"
@@ -52,8 +52,8 @@
     {
       "id": "replace_before_summary",
       "breaks": "C4",
-      "find": "    state.cut = cut;\n",
-      "replace": "    state.cut = cut;\n    state.len = 1 + (state.len - cut) + steers;\n    state.summary = true;\n",
+      "find": "    s.cut = cut\n",
+      "replace": "    s.cut = cut\n    s.len = 1 + (s.len - cut) + steers.to_u32()\n    s.summary = true\n",
       "check": [
         "scenarios",
         "-Dscenario=compact-refused"
@@ -62,8 +62,8 @@
     {
       "id": "compact_twice",
       "breaks": "C7",
-      "find": "    if (state.fresh) return false;\n",
-      "replace": "",
+      "find": "{ !s.fresh && (s.rapid < RAPID_LIMIT || s.rounds >= RAPID_ROUNDS) }",
+      "replace": "{ s.rapid < RAPID_LIMIT || s.rounds >= RAPID_ROUNDS }",
       "check": [
         "scenarios",
         "-Dscenario=compact-discard"
@@ -72,8 +72,8 @@
     {
       "id": "no_rapid_cap",
       "breaks": "C8",
-      "find": "    if (state.rapid >= rapid_limit and state.rounds < rapid_rounds) return false;\n",
-      "replace": "",
+      "find": "{ !s.fresh && (s.rapid < RAPID_LIMIT || s.rounds >= RAPID_ROUNDS) }",
+      "replace": "{ !s.fresh }",
       "check": [
         "scenarios",
         "-Dscenario=compact-rapid"
@@ -82,8 +82,8 @@
     {
       "id": "recover_twice",
       "breaks": "C9",
-      "find": "            if (state.recovered) return fail(state);\n",
-      "replace": "",
+      "find": "if s.recovered || !s.summarizable(s.anchor) { return fail_turn(mut s) }",
+      "replace": "if !s.summarizable(s.anchor) { return fail_turn(mut s) }",
       "check": [
         "scenarios",
         "-Dscenario=codex-overflow-twice"
@@ -92,8 +92,8 @@
     {
       "id": "skip_due",
       "breaks": "C10",
-      "find": "state.estimate +| b.tokens >= t else false",
-      "replace": "state.estimate +| b.tokens > t else false",
+      "find": "s.estimate.saturating_add(tokens) >= most",
+      "replace": "s.estimate.saturating_add(tokens) > most",
       "check": [
         "scenarios",
         "-Dscenario=compact-due"
@@ -102,8 +102,8 @@
     {
       "id": "reserve_off_by_one",
       "breaks": "C10",
-      "find": "    return window - reserved_tokens;",
-      "replace": "    return window - (reserved_tokens - 1);",
+      "find": "else { window - RESERVED_TOKENS }",
+      "replace": "else { window - (RESERVED_TOKENS - 1) }",
       "check": [
         "scenarios",
         "-Dscenario=compact"
@@ -112,8 +112,8 @@
     {
       "id": "drop_steer",
       "breaks": "C11",
-      "find": "fn commit(state: *State, s: Summary) Plan {\n    const steers = state.held;\n",
-      "replace": "fn commit(state: *State, s: Summary) Plan {\n    const steers: u8 = 0;\n",
+      "find": "    assert s.cut <= s.len\n    let steers = s.held\n",
+      "replace": "    assert s.cut <= s.len\n    let steers: u8 = 0\n",
       "check": [
         "scenarios",
         "-Dscenario=compact-steer"
@@ -122,7 +122,7 @@
     {
       "id": "stuck_summarizing",
       "breaks": "C15",
-      "find": "    state.phase = if (state.mode == .manual) .idle else .tools;\n",
+      "find": "    s.phase = if s.mode == .Manual { .Idle } else { .Tools }\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -132,7 +132,7 @@
     {
       "id": "no_fallback",
       "breaks": "C16",
-      "find": "            if (state.asking == .provider) {\n                state.asking = .local;\n                return .local;\n            }\n",
+      "find": "            if s.asking == .Provider {\n                s.asking = .Local\n                return .Local\n            }\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -142,8 +142,8 @@
     {
       "id": "recovery_asks_provider",
       "breaks": "C17",
-      "find": "    state.asking = if (state.provider and mode != .recovery) .provider else .local;",
-      "replace": "    state.asking = if (state.provider) .provider else .local;",
+      "find": "if s.provider && mode != .Recovery { .Provider }",
+      "replace": "if s.provider { .Provider }",
       "check": [
         "scenarios",
         "-Dscenario=codex-overflow"
@@ -152,8 +152,8 @@
     {
       "id": "skip_switch",
       "breaks": "C18",
-      "find": "    if (state.foreign) return start(state, .switch_model, state.anchor, b.steers);\n",
-      "replace": "",
+      "find": "        .None => s.foreign || due &&",
+      "replace": "        .None => due &&",
       "check": [
         "scenarios",
         "-Dscenario=codex-switch-compaction"
@@ -162,8 +162,8 @@
     {
       "id": "always_shrinks",
       "breaks": "C19",
-      "find": "    return s.summary < s.replaced;\n",
-      "replace": "    _ = s;\n    return true;\n",
+      "find": " || summary.summary < summary.replaced",
+      "replace": " || summary.summary < std.u64.MAX",
       "check": [
         "scenarios",
         "-Dscenario=generic-overflow"
@@ -172,8 +172,8 @@
     {
       "id": "discard_not_fresh",
       "breaks": "C7",
-      "find": "    // C7: no automatic compaction before the next reply.\n    state.fresh = true;\n    state.phase = .tools;\n    return .{ .discard",
-      "replace": "    state.phase = .tools;\n    return .{ .discard",
+      "find": "    s.fresh = true\n    s.phase = .Tools\n    .Discard(steers)",
+      "replace": "    s.phase = .Tools\n    .Discard(steers)",
       "check": [
         "scenarios",
         "-Dscenario=compact-discard"
