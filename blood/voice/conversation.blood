@@ -1,0 +1,532 @@
+// A realtime voice in front of one session: the user talks to the voice, and the voice passes each
+// request to the session's agent and speaks the gist of the agent's answer. This package makes every
+// decision, so each host sends the voice model the same bytes. Ports src/voice/conversation.zig at
+// 1ae7751b.
+//
+// The browser owns the audio and the connection to the voice model. The host relays each server event to
+// `step` as `.Live` and sends each `.Send` action back. A `Dialect` names the protocol:
+//
+// - **GPT-Live** runs on a WebRTC peer with the `oai-events` data channel. It uses client delegation with no
+//   tools. Its `session.delegation.created` carries only an id and an `offset_ms`, so the prompt is every
+//   transcript line that started before the offset and was not in an earlier prompt, keeping the user's
+//   lines. Session events reach it as silent `session.thinking.append` context. It speaks an answer from
+//   `session.commentary.append` under the delegation's id.
+// - **Gemini Live** runs on a WebSocket (ai.google.dev/api/live). It delegates through one `NON_BLOCKING`
+//   function, `delegate`. Its transcriptions carry no time, so the prompt is every user line before the
+//   `toolCall`, or the call's `request` argument when no words came. Session events reach it as
+//   `clientContent` without `turnComplete`, and an answer is the call's function response with `WHEN_IDLE`
+//   scheduling. A `toolCallCancellation` settles its delegation as cancelled. Gemini has no close event and
+//   reports errors as the socket's close, which the host steps as `.Disconnected`.
+//
+// Each prompt goes to the session with `steer`, which starts a request when the session is idle and steers
+// the running one otherwise. The host steps the outcome as `.Routed`. The end of the request that took a
+// prompt answers its delegation.
+//
+// Sends wait in an outbox until the session starts. The thread so far goes out this way as context, only its
+// newest `MAX_HISTORY` bytes, so the context does not pile up.
+namespace voice
+
+/// The most bytes in one append. GPT-Live takes at most 500 tokens in one, and a token has a byte or more.
+const MAX_APPEND: u64 = 500
+/// The most bytes of the thread so far sent when the voice starts, eight appends. GPT-Live injects appends
+/// along its timeline and refuses more once too many wait (`too_many_pending_appends`).
+const MAX_HISTORY: u64 = 4000
+/// The first words of the thread so far.
+const HISTORY_HEADER: str = "The thread so far, before this voice session started:"
+/// What follows the header when older messages of the thread are left out.
+const HISTORY_OMITTED: str = " (older messages are left out)"
+/// The outcome of a delegation Gemini cancelled, which no answer reaches.
+const CANCELLED: str = "The voice model cancelled the delegation."
+const SPACE: [u8; 4] = b" \t\r\n"
+
+/// What the session's agent did, reduced from one session event.
+pub enum Event {
+    /// `input.accepted` with kind `prompt`: a request's own prompt.
+    Prompt { request_id: Vec<u8>, text: Vec<u8> }
+    /// `input.accepted` with kind `steer`: the running request `request_id` read the prompt of `from`.
+    Steered { request_id: Vec<u8>, from: Vec<u8> }
+    /// `run.started`.
+    Started
+    /// `assistant.message`.
+    Message { request_id: Vec<u8>, text: Vec<u8> }
+    /// `tool.call`.
+    Tool { tool: Vec<u8> }
+    /// `run.completed`.
+    Completed { request_id: Vec<u8> }
+    /// `run.failed`, or `result` for a queued request cancelled without a steer.
+    Failed { request_id: Vec<u8>, reason: Vec<u8> }
+}
+
+/// How the host's send of a prompt ended.
+pub enum Sent {
+    Request { id: Vec<u8> }
+    Failed { reason: Vec<u8> }
+}
+
+pub enum Input {
+    /// One server event as JSON text: a GPT-Live data-channel message, or a Gemini WebSocket message.
+    Live { json: Vec<u8> }
+    /// The transport closed, with its reason, such as a WebSocket close frame's.
+    Disconnected { reason: Vec<u8> }
+    /// A session event from before the voice started.
+    History { event: Event }
+    /// A session event as the session publishes it.
+    Event { event: Event }
+    /// The end of the send that a `.Route` with this id asked for.
+    Routed { id: Vec<u8>, sent: Sent }
+    /// End the voice. On GPT-Live the first sends `session.close`, and a second ends it without waiting.
+    /// Gemini has no close event, so the voice ends at once and the host closes the socket.
+    Close
+}
+
+/// How the agent answered one or more delegations.
+pub enum Outcome {
+    /// The request's last assistant message.
+    Answered { text: Vec<u8> }
+    /// Why there is no answer.
+    Failed { reason: Vec<u8> }
+}
+
+/// One thing the host does.
+pub enum Action {
+    /// Send this client event to the voice model.
+    Send { event: Vec<u8> }
+    /// Send `prompt` to the session with `steer`, then step `.Routed` with the same `id`.
+    Route { id: Vec<u8>, prompt: Vec<u8> }
+    /// The voice model delegated `id`. Without a prompt no words came before it, so it waits for the next
+    /// request to end.
+    Delegated { id: Vec<u8>, prompt: Option<Vec<u8>> }
+    /// The host's send of a delegation's prompt ended.
+    Routed { id: Vec<u8>, prompt: Vec<u8>, sent: Sent }
+    /// An answer reached the delegations `ids`, spoken under the last one while the voice is open.
+    Settled { ids: Vec<Vec<u8>>, outcome: Outcome }
+    /// The voice model reported an error.
+    LiveError { code: Option<Vec<u8>>, message: Vec<u8> }
+    /// An input this voice cannot use, such as one after the end.
+    Unexpected { text: Vec<u8> }
+    /// The voice ended, with the reason of `session.closed` or the transport, or `client_closed`.
+    Ended { reason: Vec<u8> }
+}
+
+@derive(Copy, Eq)
+enum Speaker { User, Assistant }
+
+struct Line {
+    speaker: Speaker
+    start_ms: i64
+    text: Vec<u8>
+}
+
+/// What a delegation waits for.
+enum Waiting {
+    /// The host sends the prompt.
+    Sending
+    /// The end of the request that holds the prompt.
+    Request { id: Vec<u8> }
+    /// The next request that ends.
+    Next
+}
+
+struct Pending {
+    id: Vec<u8>
+    /// None exactly when it waits for the next request to end.
+    prompt: Option<Vec<u8>>
+    waiting: Waiting
+    /// Gemini cancelled it while the host sends its prompt, so the route's result ends it.
+    cancelled: bool = false
+}
+
+/// An assistant message and its request.
+struct Message {
+    request_id: Vec<u8>
+    text: Vec<u8>
+}
+
+@derive(Copy, Eq)
+enum State { Open, Closing, Ended }
+
+pub struct Conversation {
+    dialect: Dialect
+    state: State = .Open
+    /// Whether the voice model started the session: GPT-Live's `session.started` or Gemini's
+    /// `setupComplete`.
+    started: bool = false
+    /// Sends from before the session started.
+    outbox: Vec<Vec<u8>> = []
+    /// Transcript lines no prompt took yet.
+    lines: Vec<Line> = []
+    pending: Vec<Pending> = []
+    /// The thread so far that is not yet sent.
+    history: Vec<u8> = []
+    last: Option<Message> = .None
+    /// Appends made, which number their event ids.
+    appends: u64 = 0
+    /// What the current step returns.
+    actions: Vec<Action> = []
+}
+
+pub fn Conversation.new(dialect: Dialect) -> Conversation { Conversation { dialect } }
+
+/// Takes one input and returns what the host does, in order.
+pub fn Conversation.step(mut c: Conversation, input: Input) -> Vec<Action> {
+    assert c.actions.is_empty()
+    if c.state == .Ended {
+        c.actions.push(.Unexpected(b"input after the voice session ended"))
+        return std.mem.take(mut c.actions)
+    }
+    match input {
+        .History(event) => c.add_history(event),
+        .Live(json) => {
+            c.flush_history()
+            match c.dialect {
+                .GptLive => c.on_live(json),
+                .Gemini => c.on_gemini(json),
+            }
+        },
+        .Event(event) => {
+            c.flush_history()
+            c.on_event(event)
+        },
+        .Disconnected(reason) => c.finish(reason),
+        .Routed { id, sent } => c.on_routed(id, sent),
+        .Close => c.on_close(),
+    }
+    // Held sends go out when the session starts, and a close drops them.
+    if c.started || c.state != .Open { assert c.outbox.is_empty() }
+    std.mem.take(mut c.actions)
+}
+
+fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let text = a.to_vec()
+    text.push_bytes(b)
+    text
+}
+
+fn Conversation.add_history(mut c: Conversation, event: Event) {
+    let (block, text): ([u8], [u8]) = match event {
+        .Prompt { text, .. } => (b"\n\nUser: "[..], text[..]),
+        .Message { text, .. } => (b"\n\nAgent: "[..], text[..]),
+        _ => { return },
+    }
+    if c.history.is_empty() { c.history.push_bytes(HISTORY_HEADER) }
+    c.history.push_bytes(block)
+    c.history.push_bytes(text)
+}
+
+fn Conversation.flush_history(mut c: Conversation) {
+    if c.history.is_empty() { return }
+    let history = std.mem.take(mut c.history)
+    let from = recent_from(history)
+    if from == 0 {
+        c.think(history)
+        return
+    }
+    let text = joined(HISTORY_HEADER, HISTORY_OMITTED)
+    text.push_bytes(history[from..])
+    assert text.len() <= MAX_HISTORY
+    c.think(text)
+}
+
+/// Where the part of `history` that is sent starts: at 0 when all of it fits, or else at the first block that
+/// fits with all after it beside the header, or at a character when one block alone is too long.
+fn recent_from(history: [u8]) -> u64 {
+    if history.len() <= MAX_HISTORY { return 0 }
+    let from = history.len() - (MAX_HISTORY - HISTORY_HEADER.len() - HISTORY_OMITTED.len())
+    let block = std.bytes.find(history, from, history.len(), b"\n\n")
+    if block < history.len() { return block }
+    while from < history.len() && is_continuation(history[from]) { from += 1 }
+    from
+}
+
+/// Whether `b` is a later byte of a UTF-8 character.
+fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
+
+/// Sends `text` as silent context. Gemini's `clientContent` without `turnComplete` adds context without
+/// starting a turn (ai.google.dev, Live API session management, mid-session updates).
+fn Conversation.think(mut c: Conversation, text: [u8]) {
+    match c.dialect {
+        .GptLive => c.append("session.thinking.append", .None, text),
+        .Gemini => {
+            let event: Vec<u8> = b"{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":"
+            core.value.push_text(mut event, text)
+            event.push_bytes("}]}],\"turnComplete\":false}}")
+            c.send(move event)
+        },
+    }
+}
+
+/// Sends a client event, or holds it until the session starts. A closing voice sends nothing.
+fn Conversation.send(mut c: Conversation, move event: Vec<u8>) {
+    if c.state != .Open { return }
+    if c.started { c.actions.push(.Send(move event)) } else { c.outbox.push(move event) }
+}
+
+/// Sends `text` as appends of at most `MAX_APPEND` bytes, which join back to `text`.
+fn Conversation.append(mut c: Conversation, kind: [u8], delegation: Option<[u8]>, text: [u8]) {
+    let from: u64 = 0
+    while from < text.len() {
+        let to = from + chunk_len(text[from..])
+        c.appends += 1
+        let event: Vec<u8> = b"{\"type\":"
+        core.json.push_string(mut event, kind)
+        event.push_bytes(",\"event_id\":\"zeptos-voice-")
+        core.json.push_uint(mut event, c.appends)
+        event.push_bytes("\",\"delegation_id\":")
+        push_nullable(mut event, delegation)
+        event.push_bytes(",\"content\":")
+        core.value.push_text(mut event, text[from..to])
+        event.push('}')
+        c.send(move event)
+        from = to
+    }
+}
+
+fn push_nullable(mut out: Vec<u8>, text: Option<[u8]>) {
+    match text {
+        .Some(t) => core.value.push_text(mut out, t),
+        .None => { out.push_bytes("null") },
+    }
+}
+
+/// The bytes of the next append of `rest`: all of it when it fits, or else the most that fits and ends after a
+/// space or line break, or else the most that ends with a character.
+fn chunk_len(rest: [u8]) -> u64
+    requires rest.len() > 0
+    ensures { n => n > 0 && n <= rest.len() }
+{
+    if rest.len() <= MAX_APPEND { return rest.len() }
+    let end = MAX_APPEND
+    while end > 0 && is_continuation(rest[end]) { end -= 1 }
+    if end == 0 { end = MAX_APPEND }
+    let cut = end
+    // A space at the start is no cut.
+    while cut > 1 && rest[cut - 1] != ' ' && rest[cut - 1] != '\n' { cut -= 1 }
+    if cut > 1 { cut } else { end }
+}
+
+fn Conversation.on_live(mut c: Conversation, json: [u8]) {
+    let .Ok(event) = try read_live(json) else {
+        c.actions.push(.Unexpected(joined("a GPT-Live event this voice cannot read: ", json)))
+        return
+    }
+    match event {
+        .Started => c.start(),
+        .Words { speaker, start_ms, text } => c.add_words(speaker, start_ms, text),
+        .Delegation { id, target, offset_ms } => {
+            match id {
+                .None => { c.actions.push(.Unexpected(joined("a delegation without an id: ", json))) },
+                .Some(name) => {
+                    if target == b"client" {
+                        c.delegate(name, offset_ms, b"")
+                    } else {
+                        let text = joined("a delegation to the ", target)
+                        text.push_bytes(" target, which this voice does not configure")
+                        c.actions.push(.Unexpected(move text))
+                    }
+                },
+            }
+        },
+        .Closed(reason) => c.finish(reason),
+        .Error { code, message } => { c.actions.push(.LiveError { code: code.clone(), message: message.clone() }) },
+        .Other => {},
+    }
+}
+
+/// The voice model started the session: what waits in the outbox goes out, in order.
+fn Conversation.start(mut c: Conversation) {
+    c.started = true
+    for event in std.mem.take(mut c.outbox) { c.actions.push(.Send(event.clone())) }
+}
+
+fn Conversation.on_gemini(mut c: Conversation, json: [u8]) {
+    let .Ok(m) = try read_gemini(json) else {
+        c.actions.push(.Unexpected(joined("a Gemini message this voice cannot read: ", json)))
+        return
+    }
+    if m.started { c.start() }
+    // Gemini's transcriptions carry no time, so a call's prompt is every line before it.
+    if m.user is .Some(text) { c.add_words(.User, 0, text) }
+    if m.assistant is .Some(text) { c.add_words(.Assistant, 0, text) }
+    for call in m.calls {
+        if call.name != b"delegate"[..] {
+            let text = joined("a call to the ", call.name)
+            text.push_bytes(" function, which this voice does not declare")
+            c.actions.push(.Unexpected(move text))
+            continue
+        }
+        match call.id {
+            .Some(id) => c.delegate(id, std.i64.MAX, call.request),
+            .None => { c.actions.push(.Unexpected(joined("a call without an id: ", json))) },
+        }
+    }
+    for id in m.cancelled { c.cancel(id) }
+}
+
+/// Gemini cancelled delegation `id`, which happens when the user interrupts it. Its prompt may already be with
+/// the agent, so the request runs on and its answer reaches no one.
+fn Conversation.cancel(mut c: Conversation, id: [u8]) {
+    let .Some(at) = c.pending.find_index({ p => !p.cancelled && p.id == id }) else { return }
+    if c.pending[at].waiting is .Sending { c.pending[at].cancelled = true } else { let _ = c.pending.try_remove(at) }
+    c.actions.push(.Settled { ids: [id.to_vec()], outcome: .Failed(joined(CANCELLED, "")) })
+}
+
+/// Adds transcribed words. They join the last line when it has the same speaker, or start a new one. The lines
+/// a prompt took are gone, so words after them start a new line.
+fn Conversation.add_words(mut c: Conversation, speaker: Speaker, start_ms: i64, words: [u8]) {
+    let count = c.lines.len()
+    if count > 0 && c.lines[count - 1].speaker == speaker {
+        c.lines[count - 1].text.push_bytes(words)
+        return
+    }
+    c.lines.push(Line { speaker, start_ms, text: words.to_vec() })
+}
+
+/// Takes delegation `id`. Its prompt is the user's lines that started before the offset, trimmed, one per line,
+/// or `fallback`, trimmed, when they hold no words.
+fn Conversation.delegate(mut c: Conversation, id: [u8], offset_ms: i64, fallback: [u8]) {
+    let prompt: Vec<u8> = []
+    for line in c.lines {
+        if line.start_ms >= offset_ms || line.speaker != .User { continue }
+        let words = core.text.trim(line.text, SPACE)
+        if words.is_empty() { continue }
+        if !prompt.is_empty() { prompt.push('\n') }
+        prompt.push_bytes(words)
+    }
+    c.lines.retain { line => line.start_ms >= offset_ms }
+    if prompt.is_empty() { prompt.push_bytes(core.text.trim(fallback, SPACE)) }
+    if prompt.is_empty() {
+        c.pending.push(Pending { id: id.to_vec(), prompt: .None, waiting: .Next })
+        c.actions.push(.Delegated { id: id.to_vec(), prompt: .None })
+        return
+    }
+    c.pending.push(Pending { id: id.to_vec(), prompt: .Some(prompt.clone()), waiting: .Sending })
+    c.actions.push(.Delegated { id: id.to_vec(), prompt: .Some(prompt.clone()) })
+    c.actions.push(.Route { id: id.to_vec(), prompt })
+}
+
+fn Conversation.on_routed(mut c: Conversation, id: [u8], sent: Sent) {
+    let .Some(at) = c.pending.find_index({ p => p.waiting is .Sending && p.id == id }) else {
+        let text = joined("a route for ", id)
+        text.push_bytes(", which waits for none")
+        c.actions.push(.Unexpected(move text))
+        return
+    }
+    let prompt = c.pending[at].prompt.clone() ?? []
+    // The cancel of a delegation settled it already, so the result only reaches the host.
+    let cancelled = c.pending[at].cancelled
+    c.actions.push(.Routed { id: id.to_vec(), prompt, sent: sent.clone() })
+    match sent {
+        .Request(request) => {
+            if !cancelled {
+                c.pending[at].waiting = .Request(request.clone())
+                return
+            }
+        },
+        .Failed(_) => {},
+    }
+    let _ = c.pending.try_remove(at)
+    if cancelled { return }
+    if sent is .Failed(reason) { c.speak([id.to_vec()], .Failed(joined("Could not send that to the agent: ", reason))) }
+}
+
+fn Pending.waits_on(p: Pending, request_id: [u8]) -> bool {
+    match p.waiting {
+        .Request(id) => id == request_id,
+        .Sending | .Next => false,
+    }
+}
+
+fn Conversation.on_event(mut c: Conversation, event: Event) {
+    match event {
+        .Prompt { request_id, text } => {
+            // The voice knows a prompt that it sent itself.
+            if c.pending.any({ p => p.waits_on(request_id) }) { return }
+            c.think(joined("The user sent the agent: ", text))
+        },
+        .Steered { request_id, from } => {
+            for p in mut c.pending { if p.waits_on(from) { p.waiting = .Request(request_id.clone()) } }
+        },
+        .Started => c.think("The agent started a turn."),
+        .Message { request_id, text } => {
+            c.last = .Some(Message { request_id: request_id.clone(), text: text.clone() })
+            c.think(joined("The agent said: ", text))
+        },
+        .Tool(tool) => {
+            let text = joined("The agent called the ", tool)
+            text.push_bytes(" tool.")
+            c.think(text)
+        },
+        .Completed(request_id) => {
+            c.think("The agent finished its turn.")
+            let outcome: Outcome = .Failed(b"The agent finished without a reply.")
+            if c.last is .Some(message) { if message.request_id == request_id { outcome = .Answered(message.text.clone()) } }
+            c.settle(request_id, move outcome)
+        },
+        .Failed { request_id, reason } => {
+            let text = joined("The agent's turn failed: ", reason)
+            c.think(text)
+            c.settle(request_id, .Failed(move text))
+        },
+    }
+}
+
+/// Answers every delegation that waits on `request_id` or on the next request to end. A prompt the host still
+/// sends waits for its own request.
+fn Conversation.settle(mut c: Conversation, request_id: [u8], move outcome: Outcome) {
+    let ids: Vec<Vec<u8>> = []
+    for p in c.pending { if p.waiting is .Next || p.waits_on(request_id) { ids.push(p.id.clone()) } }
+    if ids.is_empty() { return }
+    c.pending.retain { p => !(p.waiting is .Next || p.waits_on(request_id)) }
+    c.speak(move ids, move outcome)
+}
+
+/// Speaks `outcome` under the newest of `ids`, the last one, and reports it. Gemini takes it as each call's
+/// function response: the newest is spoken once the voice is idle (`WHEN_IDLE`), and the others only join
+/// the context (`SILENT`).
+fn Conversation.speak(mut c: Conversation, move ids: Vec<Vec<u8>>, move outcome: Outcome) {
+    assert !ids.is_empty()
+    let (key, text): (str, [u8]) = match outcome {
+        .Answered(text) => ("result", text[..]),
+        .Failed(reason) => ("error", reason[..]),
+    }
+    match c.dialect {
+        .GptLive => c.append("session.commentary.append", .Some(ids[ids.len() - 1]), text),
+        .Gemini => {
+            let event: Vec<u8> = b"{\"toolResponse\":{\"functionResponses\":["
+            for i in 0..ids.len() {
+                event.push_bytes(if i == 0 { "{\"id\":" } else { ",{\"id\":" })
+                core.value.push_text(mut event, ids[i])
+                event.push_bytes(",\"name\":\"$DELEGATE\",\"response\":{\"$key\":")
+                core.value.push_text(mut event, text)
+                event.push_bytes(",\"scheduling\":\"")
+                event.push_bytes(if i + 1 == ids.len() { "WHEN_IDLE" } else { "SILENT" })
+                event.push_bytes("\"}}")
+            }
+            event.push_bytes("]}}")
+            c.send(move event)
+        },
+    }
+    c.actions.push(.Settled { ids: move ids, outcome: move outcome })
+}
+
+fn Conversation.on_close(mut c: Conversation) {
+    if c.state == .Open && c.dialect == .GptLive {
+        // The close goes out at once, and what waits for the session's start never does.
+        c.actions.push(.Send(b"{\"type\":\"session.close\"}"))
+        c.outbox.clear()
+        c.state = .Closing
+        return
+    }
+    c.finish(b"client_closed")
+}
+
+/// Ends the voice, and drops what it holds for the future.
+fn Conversation.finish(mut c: Conversation, reason: [u8]) {
+    c.state = .Ended
+    c.outbox = []
+    c.lines = []
+    c.pending = []
+    c.history = []
+    c.last = .None
+    c.actions.push(.Ended(reason.to_vec()))
+}

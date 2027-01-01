@@ -1,0 +1,8 @@
+/// The voice in front of a session: the prompts it takes from a realtime model, and the answers it
+/// speaks.
+Package {
+    name: "voice"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

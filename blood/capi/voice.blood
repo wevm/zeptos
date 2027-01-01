@@ -1,0 +1,164 @@
+// The voice behind `zv_*` (voice.c): its inputs and actions as JSON. Each function returns 0 for a result
+// the host does not get.
+namespace capi
+
+const VOICE: std.hot.BoxKey<voice.Conversation> = std.hot.box_key<voice.Conversation>()
+
+@export("zeptos_blood_voice_open")
+pub fn voice_open(dialect: u32) -> u64 {
+    let chosen: voice.Dialect = match dialect {
+        0 => .GptLive,
+        1 => .Gemini,
+        _ => { return 0 },
+    }
+    match move std.hot.try_box_new_shared<voice.Conversation>(voice.Conversation.new(chosen)) {
+        .Ok(raw) => raw,
+        .Err(_) => 0,
+    }
+}
+
+@export("zeptos_blood_voice_close")
+pub fn voice_close(raw: u64) { let _ = std.hot.try_box_drop<voice.Conversation>(raw) }
+
+@export("zeptos_blood_voice_step")
+pub fn voice_step(reply: u64, raw: u64, json: [u8]) -> u32 needs { Shim } {
+    let .Ok(.Some(input)) = try read_voice_input(json) else { return 0 }
+    match move std.hot.try_box_lease<voice.Conversation>(raw, VOICE) {
+        .Claimed((lease, c)) => {
+            let actions = c.step(input)
+            std.hot.box_restore(move lease, move c)
+            let out: Vec<u8> = b"["
+            for action in actions {
+                if out.len() > 1 { out.push(',') }
+                push_action(mut out, action)
+            }
+            out.push(']')
+            Shim.give(reply, out)
+        },
+        .Busy | .Invalid => 0,
+    }
+}
+
+/// The input that `json` holds, or none for a kind the voice does not know. A member of another kind must
+/// have its type too.
+fn read_voice_input(json: [u8]) -> Option<voice.Input> fails { core.json.Malformed } {
+    let n = core.json.ROOT
+    let d = core.json.parse(json)?
+    core.record.expect_object(d, n)?
+    if core.record.member(d, n, "type")? is .None { fail core.json.Malformed {} }
+    let kind = core.record.text_or(d, n, "type", b"")?
+    let live = core.record.text_or(d, n, "json", b"")?
+    let event = core.record.text_or(d, n, "kind", b"")?
+    let request = core.record.optional_text(d, n, "request_id")?
+    let text = core.record.text_or(d, n, "text", b"")?
+    let from = core.record.text_or(d, n, "from", b"")?
+    let tool = core.record.text_or(d, n, "tool", b"")?
+    let reason = core.record.text_or(d, n, "reason", b"")?
+    let id = core.record.text_or(d, n, "id", b"")?
+    let failed = core.record.optional_text(d, n, "failed")?
+    if kind == b"live" { return .Some(.Live(live)) }
+    if kind == b"close" { return .Some(.Close) }
+    if kind == b"disconnected" { return .Some(.Disconnected(reason)) }
+    if kind == b"routed" {
+        if failed is .Some(why) { return .Some(.Routed { id, sent: .Failed(why.clone()) }) }
+        let .Some(request_id) = request else { return .None }
+        return .Some(.Routed { id, sent: .Request(request_id.clone()) })
+    }
+    let .Some(request_id) = request.clone() else { return .None }
+    let happened: voice.Event = if event == b"prompt" {
+        .Prompt { request_id, text }
+    } else if event == b"steered" {
+        .Steered { request_id, from }
+    } else if event == b"started" {
+        .Started
+    } else if event == b"message" {
+        .Message { request_id, text }
+    } else if event == b"tool" {
+        .Tool(tool)
+    } else if event == b"completed" {
+        .Completed(request_id)
+    } else if event == b"failed" {
+        .Failed { request_id, reason }
+    } else {
+        return .None
+    }
+    if kind == b"history" { return .Some(.History(happened)) }
+    if kind == b"event" { return .Some(.Event(happened)) }
+    .None
+}
+
+/// Appends `prefix`, which ends in a member's name, and the member's text or null.
+fn push_voice_text(mut out: Vec<u8>, prefix: str, text: Option<[u8]>) {
+    out.push_bytes(prefix)
+    match text {
+        .Some(t) => core.value.push_text(mut out, t),
+        .None => { out.push_bytes("null") },
+    }
+}
+
+fn push_action(mut out: Vec<u8>, action: voice.Action) {
+    match action {
+        .Send(event) => push_voice_text(mut out, r#"{"type":"send","event":"#, .Some(event)),
+        .Route { id, prompt } => {
+            push_voice_text(mut out, r#"{"type":"route","id":"#, .Some(id))
+            push_voice_text(mut out, r#","prompt":"#, .Some(prompt))
+        },
+        .Delegated { id, prompt } => {
+            push_voice_text(mut out, r#"{"type":"delegated","id":"#, .Some(id))
+            match prompt {
+                .Some(text) => push_voice_text(mut out, r#","prompt":"#, .Some(text)),
+                .None => push_voice_text(mut out, r#","prompt":"#, .None),
+            }
+        },
+        .Routed { id, prompt, sent } => {
+            push_voice_text(mut out, r#"{"type":"routed","id":"#, .Some(id))
+            push_voice_text(mut out, r#","prompt":"#, .Some(prompt))
+            match sent {
+                .Request(request) => {
+                    push_voice_text(mut out, r#","request_id":"#, .Some(request))
+                    out.push_bytes(r#","failed":null"#)
+                },
+                .Failed(why) => push_voice_text(mut out, r#","request_id":null,"failed":"#, .Some(why)),
+            }
+        },
+        .Settled { ids, outcome } => {
+            out.push_bytes(r#"{"type":"settled","ids":["#)
+            for i in 0..ids.len() { push_voice_text(mut out, if i == 0 { "" } else { "," }, .Some(ids[i])) }
+            match outcome {
+                .Answered(text) => push_voice_text(mut out, r#"],"outcome":"answered","text":"#, .Some(text)),
+                .Failed(why) => push_voice_text(mut out, r#"],"outcome":"failed","text":"#, .Some(why)),
+            }
+        },
+        .LiveError { code, message } => {
+            match code {
+                .Some(text) => push_voice_text(mut out, r#"{"type":"live_error","code":"#, .Some(text)),
+                .None => push_voice_text(mut out, r#"{"type":"live_error","code":"#, .None),
+            }
+            push_voice_text(mut out, r#","message":"#, .Some(message))
+        },
+        .Unexpected(text) => push_voice_text(mut out, r#"{"type":"unexpected","text":"#, .Some(text)),
+        .Ended(reason) => push_voice_text(mut out, r#"{"type":"ended","reason":"#, .Some(reason)),
+    }
+    out.push('}')
+}
+
+@export("zeptos_blood_voice_config")
+pub fn voice_config(reply: u64, json: [u8]) -> u32 needs { Shim } {
+    let .Ok(.Some(config)) = try read_voice_config(json) else { return 0 }
+    let out: Vec<u8> = []
+    voice.push_session_config(mut out, config)
+    Shim.give(reply, out)
+}
+
+/// The config that `json` holds, or none for a dialect the voice does not speak.
+fn read_voice_config(json: [u8]) -> Option<voice.Config> fails { core.json.Malformed } {
+    let n = core.json.ROOT
+    let d = core.json.parse(json)?
+    core.record.expect_object(d, n)?
+    let name = core.record.text_or(d, n, "dialect", b"gpt-live")?
+    let model = core.record.optional_text(d, n, "model")?
+    let voice_name = core.record.optional_text(d, n, "voice")?
+    let instructions = core.record.optional_text(d, n, "instructions")?
+    let dialect: voice.Dialect = if name == b"gpt-live" { .GptLive } else if name == b"gemini" { .Gemini } else { return .None }
+    .Some(voice.Config { dialect, model, voice: voice_name, instructions })
+}
