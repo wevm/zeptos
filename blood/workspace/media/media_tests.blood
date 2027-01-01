@@ -1,0 +1,63 @@
+// The media reader on hand-made headers and damaged notebooks.
+namespace workspace.media
+
+const PNG: [u8; 24] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x02\x00\x00\x00\x03"
+const JPEG: [u8; 16] = b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\x00\x03\x00"
+
+fn is(b: [u8], f: Format, width: u32, height: u32) -> bool {
+    format_of(b) == .Some(f) && size_of(f, b) is .Some(s) && s.width == width && s.height == height
+}
+
+test "a header names its format and its size" {
+    assert is(PNG, .Png, 2, 3)
+    let jpeg: Vec<u8> = JPEG[..].to_vec()
+    assert size_of(.Jpeg, jpeg) is .None
+    jpeg.push(2)
+    assert is(jpeg, .Jpeg, 2, 3)
+    assert is(b"GIF89a\x02\x01\x03\x00", .Gif, 258, 3)
+    assert is(b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00\x02\x00\x00", .Webp, 258, 3)
+    assert size_of(.Gif, b"GIF89a\x00\x00\x03\x00") is .None
+    assert detected(b" <HTML>\x01\xff") == b"HTML document (starts with \" <HTML>..\")"
+    assert detected(b"\x00\xff") == b"unrecognized bytes (hex: 00 ff)"
+}
+
+test "the largest count of the page tree is the PDF's" {
+    assert pages_of(b"%PDF-1.4\n<</Type /Pages/Count 2>>endobj<</Type/Pages/Count\n 12>>endobj") == .Some(12u64)
+    // Bookmarks and the text of a page count something else.
+    assert pages_of(b"<</Type/Outlines/Count 9>>endobj<<>>stream/Type/Pages/Count 9 endobj") is .None
+    assert pages_of(b"<</Type/Pages/Count 4294967296>>") is .None
+}
+
+fn shown(text: str) -> Vec<u8> {
+    match try notebook(text) { .Ok(.Some(r)) => r.clone(), .Ok(.None) => b"none", .Err(e) => std.bytes.of_str(e.text) }
+}
+
+test "a notebook shows its cells, its outputs and its images" {
+    let png: Vec<u8> = []
+    core.text.push_base64(mut png, PNG)
+    let data = std.bytes.to_str(png)?
+    assert std.bytes.eq(shown("{\"metadata\":{\"language_info\":{\"name\":\"R\"}},\"cells\":[{\"source\":[\"a\",\"b\"],\"outputs\":[{\"output_type\":\"error\",\"ename\":\"E\",\"traceback\":[\"t\",1]},{\"output_type\":\"display_data\",\"data\":{\"image/png\":\"$data\"}},{}]},{\"cell_type\":\"markdown\",\"id\":\"m\",\"source\":\"x\",\"outputs\":[{}]}]}"), "{\"content\":[{\"text\":\"<cell id=\\\"cell-0\\\"><language>R</language>ab</cell id=\\\"cell-0\\\">\\n\\nE: \\nt\",\"type\":\"input_text\"},{\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,$data\",\"type\":\"input_image\"},{\"text\":\"\\nOutputs of an unknown type are not shown.\\n<cell id=\\\"m\\\"><cell_type>markdown</cell_type>x</cell id=\\\"m\\\">\",\"type\":\"input_text\"}]}")
+    assert shown("{\"cells\":[]}") == b"none"
+    assert std.bytes.eq(shown("{\"cells\":[{\"source\":1}]}"), NOT_NOTEBOOK)
+    assert std.bytes.eq(shown("{\"cells\":[],\"cells\":[]}"), NOT_JSON)
+}
+
+const PIECES: [str; 24] = [
+    "{\"cells\":[", "{\"source\":\"s\"", "{\"source\":[\"a\\n\",\"b\"]", ",\"outputs\":[", "{\"output_type\":\"stream\",\"text\":\"\\u001b[1m\"}"
+    "{\"output_type\":\"display_data\",\"data\":{\"image/png\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB\"}}", "{\"output_type\":\"error\"}", "]", "}", "]}", ","
+    "<</Type/Pages", "/Count 12", ">>endobj", "stream", "GIF89a", "RIFF0000WEBPVP8X", "VP8L", "\u{1}\u{2}\u{1}\u{0}", "%PDF-", "1234567890", "<svg", "\u{e9}", " "
+]
+
+test "fuzz: a header names a size or none, and a notebook's result is JSON" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let bytes: Vec<u8> = []
+        if t.pick(3) == 0 { bytes.push_bytes("{\"cells\":[") }
+        if t.pick(6) == 0 { bytes.push_bytes(JPEG) }
+        for _ in 0..t.pick(16) { bytes.push_bytes(PIECES[t.pick(PIECES.len())]) }
+        let sound = std.bytes.is_valid_utf8(detected(bytes))
+        if format_of(bytes) is .Some(f) && size_of(f, bytes) is .Some(s) && (s.width == 0 || s.height == 0) { sound = false }
+        if std.bytes.find(bytes, 0, bytes.len(), "/Count") == bytes.len() && pages_of(bytes) is .Some(_) { sound = false }
+        if (try notebook(bytes)) is .Ok(.Some(text)) && !core.json.valid(text) { sound = false }
+        sound
+    }
+}

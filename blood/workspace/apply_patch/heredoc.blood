@@ -1,0 +1,98 @@
+// A patch that a model wrote as `apply_patch <<'EOF'` inside a shell command.
+namespace workspace.apply_patch
+
+/// The patch, the folder of a leading `cd DIR &&`, and the command after the heredoc.
+pub struct Heredoc { pub patch: Vec<u8>, pub cd: Option<Vec<u8>>, pub rest: Vec<u8> }
+
+const BLANK: [u8; 2] = b" \t"
+
+/// The heredoc that `script` holds, or none for another command. A body that Bash would expand is
+/// refused before anything runs, since its bytes could differ from the ones the model meant.
+pub fn heredoc(script: [u8]) -> Option<Heredoc> fails { Refused } {
+    let cd: Option<Vec<u8>> = .None
+    let text = trim_start(script, SPACE)
+    if cd_prefix(text) is .Some(prefix) {
+        cd = .Some(text[prefix.0..prefix.1].to_vec())
+        text = trim_start(text[prefix.2..], BLANK)
+    }
+    if std.bytes.starts_with(text, "apply_patch") {
+        text = text[11..]
+    } else if std.bytes.starts_with(text, "applypatch") {
+        text = text[10..]
+    } else {
+        return .None
+    }
+    text = trim_start(text, BLANK)
+    if !std.bytes.starts_with(text, "<<") { return .None }
+    text = trim_start(text[2..], BLANK)
+    let newline = std.bytes.find_byte(text, 0, text.len(), '\n')
+    if newline == text.len() { return .None }
+    let header = core.text.trim(text[..newline], BLANK)
+    let .Some(delimiter) = delimiter_of(header) else { return .None }
+    let from = newline + 1
+    let at = from
+    while true {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        if text[at..end] == delimiter { break }
+        if end == text.len() { return .None }
+        at = end + 1
+    }
+    // The body ends before the newline of its last line.
+    let body: [u8] = text[from..std.num.max(from, at - 1)]
+    if header[0] != '\'' && header[0] != '"' && has_any(body, b"$`\\") {
+        fail refused(["apply_patch heredoc may require shell expansion; quote the delimiter or use the apply_patch tool with the intended literal patch"])
+    }
+    let to = body.len()
+    while to > 0 && body[to - 1] == '\n' { to -= 1 }
+    .Some(Heredoc { patch: body[..to].to_vec(), cd, rest: core.text.trim(text[at + delimiter.len()..], SPACE).to_vec() })
+}
+
+fn trim_start(text: [u8], drop: [u8]) -> [u8] from { text } {
+    let at: u64 = 0
+    while at < text.len() && core.text.holds(drop, text[at]) { at += 1 }
+    text[at..]
+}
+
+fn has_any(text: [u8], bytes: [u8]) -> bool {
+    for b in text { if core.text.holds(bytes, b) { return true } }
+    false
+}
+
+/// Where the folder of `cd DIR &&` lies, and the index after the `&&`. The folder is bare, in single
+/// quotes, or in double quotes without an expansion.
+fn cd_prefix(script: [u8]) -> Option<(u64, u64, u64)> {
+    let n = script.len()
+    if n < 4 || !std.bytes.starts_with(script, "cd") || !core.text.holds(BLANK, script[2]) { return .None }
+    let from: u64 = 3
+    while from < n && core.text.holds(BLANK, script[from]) { from += 1 }
+    if from == n { return .None }
+    let quote = script[from]
+    let to: u64 = 0
+    let at: u64 = 0
+    if quote == '\'' || quote == '"' {
+        from += 1
+        to = std.bytes.find_byte(script, from, n, quote)
+        if to == n || (quote == '"' && has_any(script[from..to], b"$`\\")) { return .None }
+        at = to + 1
+    } else {
+        to = from
+        while to < n && !core.text.holds(SPACE, script[to]) && !core.text.holds(b"'\"&|;<>()$`\\", script[to]) { to += 1 }
+        at = to
+    }
+    while at < n && core.text.holds(BLANK, script[at]) { at += 1 }
+    if from == to || !std.bytes.starts_with(script[at..], "&&") { return .None }
+    .Some((from, to, at + 2))
+}
+
+/// The word that ends the heredoc, from the header that names it.
+fn delimiter_of(header: [u8]) -> Option<[u8]> from { header } {
+    let n = header.len()
+    if n == 0 { return .None }
+    let word: [u8] = header
+    if header[0] == '\'' || header[0] == '"' {
+        if n < 2 || header[n - 1] != header[0] { return .None }
+        word = header[1..n - 1]
+    }
+    if word.is_empty() || has_any(word, SPACE) || has_any(word, b"'\"&|;<>()") { return .None }
+    .Some(word)
+}

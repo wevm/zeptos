@@ -1,0 +1,121 @@
+// The tools on files in memory. The expected texts come from src/workspace/memory_test.zig.
+namespace workspace
+
+const NOTE: str = " (file state is current in your context \u{2014} no need to Read it back)"
+
+/// Runs `calls` in one workspace on `/w`, and checks each answer. A text that starts with `!` is an error.
+fn check(mut w: Workspace, calls: [(str, str, str)]) needs { fs.Files } {
+    for c in calls {
+        let r = w.run(c.0, c.1)
+        let wanted: [u8] = c.2
+        let is_error = std.bytes.starts_with(wanted, "!")
+        assert r.text[..] == wanted[if is_error { 1 } else { 0 }..]
+        assert r.is_error == is_error
+    }
+}
+
+fn wrap(text: str) -> str { "!<tool_use_error>$text</tool_use_error>" }
+
+test "Read numbers lines and pages with offset and limit" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    fs.put(disk, "/w/a.txt", "one\ntwo\nthree\n")
+    fs.put(disk, "/w/empty.txt", "")
+    fs.put(disk, "/w/crlf.txt", "r1\r\nr2\r\n")
+    fs.put(disk, "/w/bom.txt", b"\xef\xbb\xbfhi\n")
+    fs.put(disk, "/w/bad.txt", b"ok\n\xff\n")
+    fs.folder(disk, "/w/sub")
+    let w = Workspace.new(b"/w")
+    provide { fs.Files = fs.Memory(disk) } {
+        check(mut w, [
+            ("Read", "{\"file_path\":\"a.txt\"}", "1\tone\n2\ttwo\n3\tthree\n4\t")
+            ("Read", "{\"file_path\":\"a.txt\",\"offset\":\"2\",\"limit\":1.0}", "2\ttwo")
+            ("Read", "{\"file_path\":\"a.txt\",\"offset\":0,\"limit\":2}", "1\tone\n2\ttwo")
+            ("Read", "{\"file_path\":\"a.txt\",\"offset\":10}", "<system-reminder>Warning: the file exists but is shorter than the provided offset (10). The file has 4 lines.</system-reminder>")
+            ("Read", "{\"file_path\":\"empty.txt\"}", "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>")
+            ("Read", "{\"file_path\":\"crlf.txt\"}", "1\tr1\n2\tr2\n3\t")
+            ("Read", "{\"file_path\":\"bom.txt\"}", "1\thi\n2\t")
+            ("Read", "{\"file_path\":\"bad.txt\"}", "!read: stream did not contain valid UTF-8")
+            ("Read", "{\"file_path\":\"missing.txt\"}", "!File does not exist. Note: your current working directory is /w.")
+            ("Read", "{\"file_path\":\"a.md\"}", "!File does not exist. Note: your current working directory is /w. Did you mean a.txt?")
+            ("Read", "{\"file_path\":\"sub\"}", "!EISDIR: illegal operation on a directory, read '/w/sub'")
+            ("Edit", "{\"file_path\":\"no\",\"old_string\":\"a\",\"new_string\":\"b\"}", wrap("File does not exist. Note: your current working directory is /w."))
+            ("Read", "{\"file_path\":7,\"x\":1}", wrap("InputValidationError: Read failed due to the following issues:\nAn unexpected parameter `x` was provided\nThe parameter `file_path` type is expected as `string` but provided as `number`"))
+        ])
+    }
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "Read pages a large file across many small reads, and a page is no read" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    fs.most(disk, 4093)
+    let line = "x".repeat(54)
+    let big: Vec<u8> = []
+    for i in 0..3000 {
+        let digits = "0000$i"
+        big.push_bytes("L${digits[digits.len() - 4..]} $line\n")
+    }
+    fs.put(disk, "/w/big.txt", big)
+    let w = Workspace.new(b"/w")
+    provide { fs.Files = fs.Memory(disk) } {
+        let r = w.run("Read", "{\"file_path\":\"big.txt\"}")
+        assert std.bytes.starts_with(r.text, "1\tL0000 xxx")
+        assert std.bytes.ends_with(r.text, "\n1393\tL1392 $line\n<system-reminder>[Truncated: PARTIAL view \u{2014} big.txt: showing lines 1-1393 of 3001 total (45750 tokens, cap 25000). Call Read with offset=1394 limit=1393 for the next page, or Grep to find a specific section. Do NOT answer from this page alone if the answer may be further in the file.]</system-reminder>")
+        check(mut w, [
+            ("Read", "{\"file_path\":\"big.txt\",\"offset\":5}", "!File content (45689 tokens) exceeds maximum allowed tokens (25000). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.")
+            ("Write", "{\"file_path\":\"big.txt\",\"content\":\"w\"}", wrap("File has not been read yet. Read it first before writing to it."))
+        ])
+    }
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "Write and Edit report what the model knows" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    fs.folder(disk, "/w/sub")
+    fs.put(disk, "/w/b.txt", "x x x")
+    fs.put(disk, "/w/quotes.txt", "say \u{201c}hi\u{201d} now")
+    let w = Workspace.new(b"/w")
+    provide { fs.Files = fs.Memory(disk) } {
+        check(mut w, [
+            ("Write", "{\"file_path\":\"a.txt\",\"content\":\"one\\ntwo\\nthree\\n\"}", "File created successfully at: a.txt$NOTE")
+            ("Write", "{\"file_path\":\"a.txt\",\"content\":\"one\\ntwo\\n\"}", "The file a.txt has been updated successfully.$NOTE")
+            ("Write", "{\"file_path\":\"deep/er/d.txt\",\"content\":\"d\"}", "File created successfully at: deep/er/d.txt$NOTE")
+            ("Write", "{\"file_path\":\"sub\",\"content\":\"x\"}", wrap("sub is a directory, not a file. To create a file inside it, include the file name in file_path."))
+            ("Edit", "{\"file_path\":\"a.txt\",\"old_string\":\"two\",\"new_string\":\"TWO\"}", "The file a.txt has been updated successfully.$NOTE")
+            ("Read", "{\"file_path\":\"a.txt\",\"offset\":2,\"limit\":1}", "2\tTWO")
+            ("Edit", "{\"file_path\":\"a.txt\",\"old_string\":\"one\",\"new_string\":\"ONE\"}", "The file a.txt has been updated successfully.")
+            ("Edit", "{\"file_path\":\"c.txt\",\"old_string\":\"\",\"new_string\":\"created\"}", "The file c.txt has been updated successfully.$NOTE")
+            ("Edit", "{\"file_path\":\"c.txt\",\"old_string\":\"\",\"new_string\":\"again\"}", wrap("Cannot create new file - file already exists."))
+            ("Edit", "{\"file_path\":\"b.txt\",\"old_string\":\"x\",\"new_string\":\"y\"}", wrap("Found 3 matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: x"))
+            ("Edit", "{\"file_path\":\"b.txt\",\"old_string\":\"zz\",\"new_string\":\"y\"}", wrap("String to replace not found in file.\nString: zz"))
+            ("Edit", "{\"file_path\":\"quotes.txt\",\"old_string\":\"\\\"hi\\\"\",\"new_string\":\"\\\"it's\\\"\"}", "The file quotes.txt has been updated successfully.")
+        ])
+    }
+    assert fs.text(disk, "/w/a.txt") == b"ONE\nTWO\n"
+    assert fs.text(disk, "/w/deep/er/d.txt") == b"d"
+    assert fs.text(disk, "/w/quotes.txt")[..] == std.bytes.of_str("say \u{201c}it's\u{201d} now")[..]
+    std.sync.Shared.release_mutex(move disk)
+}
+
+test "a file that another program changed since it was read" {
+    let disk = std.sync.Shared.new_mutex(fs.Disk.new())
+    let w = Workspace.new(b"/w")
+    let changed = wrap("File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.")
+    fs.put(disk, "/w/crlf.txt", "r1\r\nr2\r\n")
+    fs.put(disk, "/w/empty.txt", "")
+    provide { fs.Files = fs.Memory(disk) } {
+        check(mut w, [("Read", "{\"file_path\":\"crlf.txt\"}", "1\tr1\n2\tr2\n3\t")])
+        fs.put(disk, "/w/crlf.txt", "r1\r\nr2\r\nr3\n")
+        check(mut w, [
+            ("Edit", "{\"file_path\":\"crlf.txt\",\"old_string\":\"r1\\nr2\",\"new_string\":\"R1\\nR2\"}", "The file crlf.txt has been updated successfully. (note: the file had been modified on disk since you last read it \u{2014} the edit applied cleanly, but the file contains other changes not in your context. Read it before edits that depend on surrounding content.)")
+            ("Read", "{\"file_path\":\"empty.txt\"}", "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>")
+        ])
+        fs.put(disk, "/w/empty.txt", "more\n")
+        check(mut w, [
+            ("Write", "{\"file_path\":\"empty.txt\",\"content\":\"w\"}", changed.clone())
+            ("Edit", "{\"file_path\":\"empty.txt\",\"old_string\":\"zz\",\"new_string\":\"y\"}", changed)
+        ])
+    }
+    assert fs.text(disk, "/w/crlf.txt") == b"R1\r\nR2\r\nr3\r\n"
+    assert fs.text(disk, "/w/empty.txt") == b"more\n"
+    std.sync.Shared.release_mutex(move disk)
+}

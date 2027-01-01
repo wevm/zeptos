@@ -1,0 +1,495 @@
+// The laws of specs/006-journal that the core owns, over the shipped `step` and `fold`. A turn is a model
+// call, an external and a safe tool that share a batch, and a closing model call. The external tool
+// starts a cell, whose nested calls may outlive it. The world plays the store, which acknowledges one
+// record at a time, and a process that crashes, loses every record not stored, and folds the rest.
+//
+// J15 to J20 and J22 belong to the engine, which owns the queue of requests and the texts of a record.
+namespace core.journal
+
+const KINDS: [Kind; 4] = [Kind.Model, Kind.External, Kind.Safe, Kind.Model]
+/// The step that starts the cell.
+const CELL: u32 = 1
+
+/// A planted bug, each after a mutation of specs/006-journal/tla/mutations.json.
+@derive(Copy, Eq, Show)
+enum Bug {
+    None
+    TruncateOnResume
+    ActBeforeIntent
+    SafeWithoutIntent
+    EagerTool
+    NestedWithoutIntent
+    RerunExternal
+    RerunCompleted
+    SkipOutcomes
+    ReplayChangedInput
+    FinishTwice
+    ResumeStuck
+    NextBatchEarly
+    InterruptOnce
+    NestedNoInterrupt
+    RerunCell
+    NestedLate
+    YieldUnsafe
+    YieldFirst
+    ResumeAfterCancel
+    FinishOpen
+    FinishUnreplayed
+    SkipNone
+}
+
+@derive(Eq, Ord, Hash, Show)
+struct World {
+    s: State
+    store: Vec<Record> = []
+    /// The records made and not stored.
+    queue: Vec<Record> = []
+    inputs: [u8; 4] = [1; 4]
+    runs: [u8; 4] = [0; 4]
+    nest_runs: [u8; 2] = [0; 2]
+    crashes: u8 = 0
+    yields: u8 = 0
+    /// The cell runs in this process, and a model call replied in it.
+    cell: bool = false
+    replied: bool = false
+    /// The process gave up the turn.
+    stopped: bool = false
+    /// The engine has an `End` plan to report.
+    ending: bool = false
+    broken: u8 = 0
+}
+
+@derive(Copy, Eq, Show)
+enum Act {
+    Core { event: Event }
+    /// The process dies and a new one folds the store. Step `drift` then has another input.
+    Crash { drift: u8 }
+    /// A new process goes on after a yield.
+    Restart
+    CellEnd
+}
+
+/// The bounds of one exploration.
+@derive(Copy)
+struct Turn { bug: Bug = .None, crashes: u8 = 2, drift: bool = false, nests: u16 = 0, cancels: bool = false, yields: u8 = 0, eager: bool = false, gives_up: bool = false }
+
+/// The shipped `may_begin` and `may_finish`, or what a planted bug answers.
+fn ready(bug: Bug, s: State, joins: bool) -> bool {
+    match bug {
+        .NextBatchEarly => s.runs() && s.cut == 0 && (!joins || s.may_begin(joins)),
+        .NestedLate => {
+            let t = s.clone()
+            t.cut = 0
+            t.may_begin(joins)
+        },
+        _ => s.may_begin(joins),
+    }
+}
+
+fn closes(bug: Bug, s: State) -> bool {
+    match bug {
+        .FinishOpen => s.runs() && s.cut == 0 && s.open_nests() == 0,
+        .FinishUnreplayed => s.may_begin(false) && s.open_nests() == 0,
+        _ => s.may_finish(),
+    }
+}
+
+fn mutant(bug: Bug, mut s: State, event: Event) -> Plan {
+    let before = s.clone()
+    if event is .Begin { joins, input, .. } {
+        match bug {
+            .NextBatchEarly => if !joins { for i in 0..s.slots.len() { s.slots[i].phase = .Done } },
+            .NestedLate => { s.cut = 0 },
+            .ResumeAfterCancel => { s.cancelling = false },
+            .ReplayChangedInput => {
+                for i in 0..s.log.len() { if s.log[i].step == s.step && s.log[i].kind != .Nested { s.log[i].input = input } }
+            },
+            _ => {},
+        }
+    }
+    if event is .Yield { .. } && (bug == .YieldUnsafe && s.replied || bug == .YieldFirst && s.stored == s.made) {
+        s.phase = .Yielded
+        return .Yielded
+    }
+    if event == .Finish && (bug == .FinishOpen || bug == .FinishUnreplayed) {
+        s.stage = .Close
+        return .Append(s.mark(.Finished))
+    }
+    if event == .Skip && bug == .SkipNone { return .None }
+    let plan = step(mut s, event)
+    match event {
+        .Begin { kind, .. } => {
+            // A refused step takes no slot.
+            let last = std.num.max(s.slots.len(), 1) - 1
+            match bug {
+                .NestedLate => { s.cut = before.cut },
+                .ResumeAfterCancel => { s.cancelling = before.cancelling },
+                .ActBeforeIntent => if kind == .External && plan is .Append(_) { s.slots[last].barrier -= 1 },
+                .EagerTool => if plan is .Append(_) { s.slots[last].barrier = 0 },
+                .SafeWithoutIntent => if kind == .Safe && plan is .Append(_) {
+                    s.made -= 1
+                    s.slots[last].phase = .Act
+                    return .Run(before.step)
+                },
+                .RerunExternal => if plan is .Interrupted(_) {
+                    s.made -= 1
+                    s.slots[last].phase = .Act
+                    return .Run(before.step)
+                },
+                .RerunCompleted => if kind == .Model && plan is .Replay { .. } {
+                    s.slots[last].phase = .Act
+                    return .Run(before.step)
+                },
+                .ResumeStuck => if plan is .Interrupted(_) {
+                    s = before
+                    return .None
+                },
+                .InterruptOnce => if last > 0 && plan is .Interrupted(_) {
+                    s.made -= 1
+                    return .None
+                },
+                _ => {},
+            }
+        },
+        .Nest { slot, .. } => if bug == .NestedWithoutIntent { s.nests[slot.to_u64()].barrier -= 1 },
+        .Recover => if bug == .RerunCell && plan is .Append(r) {
+            let at = before.nests.find_index({ n => n.ordinal == r.input && n.phase == .Act }) ?? 0
+            s.nests[at].phase = .Wait
+        },
+        .Skip => if bug == .SkipOutcomes { for i in 0..s.slots.len() { s.slots[i].phase = .Act } },
+        _ => {},
+    }
+    plan
+}
+
+/// Whether a record of the process or the store matches.
+fn World.has(w: World, fits: |Record| -> bool from {}) -> bool { w.store.any({ r => fits(r) }) || w.queue.any({ r => fits(r) }) }
+
+fn outcome(r: Record) -> bool { r.tag == .Result || r.tag == .Interrupted }
+
+/// Whether step `k` has an outcome, and whether nested call `n` has one.
+fn World.done(w: World, k: u32) -> bool { w.has({ r => r.step == k && r.kind != .Nested && outcome(r) }) }
+
+fn World.nest_done(w: World, n: u64) -> bool { w.has({ r => r.input == n && r.kind == .Nested && outcome(r) }) }
+
+fn World.begun_nests(w: World) -> u64 { w.store.count({ r => r.kind == .Nested && r.tag == .Intent }) + w.queue.count({ r => r.kind == .Nested && r.tag == .Intent }) }
+
+/// A model call that the log holds past the next step, whose history a process that gives up lacks.
+fn World.later_call(w: World) -> bool { w.s.log.any({ r => r.tag == .Intent && r.kind == .Model && r.step >= w.s.step }) }
+
+fn fits(m: Turn, w: World, event: Event) -> bool {
+    let s = w.s.clone()
+    let over = s.step == 4 && s.settled() || s.cancelling || w.stopped
+    match event {
+        .Begin { joins, .. } => s.step < 4 && !w.stopped && (!s.cancelling || !s.replayed()) && ready(m.bug, s, joins),
+        .Result(k) => {
+            if !s.runs() || k < s.batch || k >= s.step { return false }
+            let slot = s.slots[(k - s.batch).to_u64()]
+            slot.phase == .Act && s.stored >= slot.barrier
+        },
+        .Finish => {
+            let stored = w.store.any({ r => r.tag == .Cancelling })
+            (s.step == 4 || w.stopped || s.cancelling && stored) && closes(m.bug, s)
+        },
+        .Skip => m.gives_up && !w.stopped && s.runs() && s.cut == 0 && !s.replayed() && !w.later_call(),
+        .Stored => !w.queue.is_empty(),
+        .Ended => w.ending,
+        .Nest { slot, step: from } => w.cell && !over && w.begun_nests() < m.nests.to_u64() && s.may_nest(from) == .Some(slot),
+        .NestResult(slot) => s.phase == .Running && s.cut == 0 && !over && s.nests[slot.to_u64()].phase == .Act,
+        .NestCancel(slot) => s.runs() && s.cut == 0 && over && s.nests[slot.to_u64()].phase != .Done,
+        .Recover => s.runs() && s.cut > 0,
+        .Cancel => m.cancels && s.runs() && s.step > 0 && !s.cancelling && !w.stopped,
+        .Yield { step: k, .. } => w.yields < m.yields && !w.stopped && fits(m, w, .Result(k)) && KINDS[k.to_u64()] == .Model && !s.cancelling,
+        .Pump => false,
+    }
+}
+
+/// Folds the store into a new process.
+fn restart(m: Turn, mut w: World) {
+    w.queue.clear()
+    w.cell = false
+    w.replied = false
+    w.stopped = false
+    w.ending = false
+    match try fold(w.store, 2, m.nests) {
+        .Ok(s) => {
+            w.s = s
+            w.s.eager = m.eager
+            if m.bug == .TruncateOnResume && w.s.stored > 0 { w.s.stored -= 1 }
+            if m.bug == .NestedNoInterrupt { w.s.cut = 0 }
+            if m.bug == .FinishTwice && w.s.phase == .Finished {
+                w.s.phase = .Running
+            }
+        },
+        // J2: `fold` takes every log that the core wrote.
+        .Err(_) => { w.broken = 2 },
+    }
+}
+
+/// Carries out one plan, as the engine does.
+fn World.carry(mut w: World, m: Turn, event: Event, plan: Plan) {
+    match plan {
+        .Append(r) | .Interrupted(r) => {
+            if outcome(r) && (if r.kind == .Nested { w.nest_done(r.input) } else { w.done(r.step) }) { w.broken = 5 }
+            // J9: a batch begins once every step before it has its outcome.
+            if r.tag == .Intent && r.kind != .Nested && r.offset == 0 { for k in 0..r.step { if !w.done(k) { w.broken = 9 } } }
+            if r.tag == .Finished {
+                // J14: every intent has its outcome.
+                for k in 0..4u32 { if w.has({ h => h.step == k && h.kind != .Nested && h.tag == .Intent }) && !w.done(k) { w.broken = 14 } }
+                for n in 0..w.begun_nests() { if !w.nest_done(n) { w.broken = 14 } }
+            }
+            if event is .Begin { input, .. } && r.tag == .Interrupted {
+                // J6: the input is the one that the intent recorded.
+                if w.store.any({ h => h.step == r.step && h.kind != .Nested && h.tag == .Intent && h.input != input }) { w.broken = 6 }
+            }
+            // J11: without a crash nothing ends interrupted at a restart.
+            if r.tag == .Interrupted && w.crashes == 0 && (event is .Begin { .. } || event == .Recover) { w.broken = 11 }
+            w.queue.push(r)
+        },
+        .Replay { record, .. } => if event is .Begin { input, .. } {
+            if w.store.any({ h => h.step == record.step && h.kind != .Nested && outcome(h) && h.input != input }) { w.broken = 6 }
+        },
+        .Run(k) => {
+            let i = k.to_u64()
+            if w.store.any({ r => r.step == k && r.kind != .Nested && outcome(r) }) { w.broken = 5 }
+            // A cancelled process gives the step its outcome without acting.
+            if w.s.cancelling || w.stopped { return }
+            if KINDS[i] == .Model { return }
+            // J3, J4: a tool runs once, after the store holds its intent.
+            if !w.store.any({ r => r.step == k && r.kind != .Nested && r.tag == .Intent }) { w.broken = 3 }
+            w.runs[i] = std.num.min(w.runs[i] + 1, 2)
+            if k == CELL && m.nests > 0 { w.cell = true }
+        },
+        .RunNested(slot) => {
+            let n = w.s.nests[slot.to_u64()].ordinal
+            // J10: a call that a crash cut off never runs again.
+            if w.nest_done(n) { w.broken = 10 }
+            if w.s.cancelling || w.stopped { return }
+            if !w.store.any({ r => r.input == n && r.kind == .Nested && r.tag == .Intent }) { w.broken = 3 }
+            w.nest_runs[n] = std.num.min(w.nest_runs[n] + 1, 2)
+        },
+        .Yielded => {
+            w.yields += 1
+            // J13: each yield follows a reply of its own process.
+            if !w.replied { w.broken = 13 }
+        },
+        .End => { w.ending = true },
+        .None | .Refuse | .Cancel => {},
+    }
+}
+
+fn advance(m: Turn, w: World, act: Act) -> Option<World> {
+    let n = w.clone()
+    let running = w.s.phase == .Running
+    match act {
+        .Crash(drift) => {
+            if !running || w.crashes >= m.crashes || drift < 4 && !m.drift { return .None }
+            n.crashes += 1
+            if drift < 4 { n.inputs[drift.to_u64()] = 2 }
+            restart(m, mut n)
+        },
+        .Restart => {
+            if w.s.phase != .Yielded { return .None }
+            restart(m, mut n)
+        },
+        .CellEnd => {
+            if !w.cell || w.s.open_nests() > 0 { return .None }
+            n.cell = false
+        },
+        .Core(event) => {
+            if !running || !fits(m, w, event) { return .None }
+            if event is .Begin { .. } {
+                // J10: every nested call that a crash cut off ended before a step begins.
+                if !w.cell { for i in 0..w.begun_nests() { if !w.nest_done(i) { n.broken = 10 } } }
+            }
+            let plan = mutant(m.bug, mut n.s, event)
+            if event == .Stored {
+                n.store.push(n.queue[0])
+                n.queue.drop_front(1)
+             }
+            if event == .Skip { n.stopped = true }
+            if event == .Ended { n.ending = false }
+            if event is .Result(k) && KINDS[k.to_u64()] == .Model && !w.s.cancelling && !w.stopped {
+                n.replied = true
+                n.runs[k.to_u64()] = std.num.min(n.runs[k.to_u64()] + 1, 2)
+                // J11: a yield sends no call twice.
+                if n.crashes == 0 && n.runs[k.to_u64()] > 1 { n.broken = 11 }
+            }
+            // J12: a step with nothing stored does not begin after the cancel, and no model call does.
+            if event is .Begin { kind, .. } && w.s.cancelling && !(plan is .Cancel | .Replay { .. } | .Interrupted(_) | .Refuse) && (kind == .Model || plan is .Append(_)) { n.broken = 12 }
+            n.carry(m, event, plan)
+            // The engine asks for every step that the acknowledgement lets act.
+            while n.broken == 0 && n.s.runs() {
+                let more = step(mut n.s, .Pump)
+                if more == .None { break }
+                n.carry(m, .Pump, more)
+            }
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<World, Act> for Turn {
+    fn init(m: Self, mut out: Vec<World>) {
+        let s = State.new(2, m.nests)
+        s.eager = m.eager
+        out.push(World { s })
+    }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.s.phase == .Yielded { out.push(.Restart) }
+        if w.s.phase != .Running { return }
+        let events: Vec<Event> = [.Finish, .Skip, .Stored, .Ended, .Recover, .Cancel]
+        if w.s.step < 4 {
+            let k = w.s.step.to_u64()
+            events.push(.Begin { kind: KINDS[k], input: w.inputs[k].to_u64(), joins: k == 2 })
+        }
+        for k in 0..4u32 {
+            events.push(.Result(k))
+            events.push(.Yield { step: k, quiet: !w.cell })
+        }
+        for slot in 0..m.nests {
+            events.push(.Nest { slot, step: CELL })
+            events.push(.NestResult(slot))
+            events.push(.NestCancel(slot))
+        }
+        for event in events { if fits(m, w, event) { out.push(.Core(event)) } }
+        if w.cell && w.s.open_nests() == 0 { out.push(.CellEnd) }
+        if w.crashes < m.crashes {
+            out.push(.Crash(4))
+            if m.drift { for drift in 0..4u8 { out.push(.Crash(drift)) } }
+        }
+    }
+
+    fn step(m: Self, w: World, a: Act) -> Option<World> { advance(m, w, a) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.broken > 0 { broken.push(law(w.broken)) }
+        // J1: the core counts what the store holds, so nothing stored is written again.
+        if w.s.phase == .Running && (w.s.stored != w.store.len() || w.s.made != w.store.len() + w.queue.len()) { broken.push(law(1)) }
+        if w.runs[1] > 1 || w.runs[2] > 1 || w.nest_runs[0] > 1 || w.nest_runs[1] > 1 { broken.push(law(4)) }
+        for i in 0..w.store.len() { if w.store[i].tag == .Finished && i + 1 != w.store.len() { broken.push(law(7)) } }
+    }
+}
+
+impl verify.Named<Act> for Turn { fn action_name(m: Self, a: Act) -> str { "${a}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("journal", verify.FailureKind.Custom("J${n}")) }
+
+/// The store acknowledges, and the process works.
+@derive(Copy, Eq)
+enum Fair { Store, Work }
+
+@derive(Copy, Eq)
+enum Ends { Ended }
+
+impl verify.Temporal<World, Act, Ends, Fair> for Turn {
+    fn holds(m: Self, p: Ends, w: World) -> bool { w.s.phase == .Finished || w.s.phase == .Refused }
+    fn law(m: Self, a: Act) -> Option<Fair> {
+        match a {
+            .Crash(_) => .None,
+            .Restart | .CellEnd => .Some(.Work),
+            .Core(event) => match event {
+                .Stored => .Some(.Store),
+                .Cancel | .Yield { .. } | .Skip => .None,
+                _ => .Some(.Work),
+            },
+        }
+    }
+    fn law_bit(m: Self, f: Fair) -> u8 { if f == .Store { 0 } else { 1 } }
+    fn properties(m: Self, mut props: Vec<verify.Property<Ends>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(.Eventually(.Ended))
+        fair.push(.Weak(.Store))
+        fair.push(.Weak(.Work))
+    }
+}
+
+fn model(m: Turn) -> verify.Spec<Turn, World, Act, verify.Exact<Turn, World>> { verify.spec<Turn, World, Act>(m) }
+
+fn states_of(m: Turn) -> u64 needs { std.test.Asserts } {
+    let sp = model(m)
+    let found = sp.try_explore(.{ name: "journal" })
+    found.verdict.assert_proved()
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    // J8: every turn ends, whatever crashes it meets.
+    sp.liveness(found.space, .{ name: "journal" })
+    states
+}
+
+test "a turn keeps its laws across two crashes" { assert states_of(.{}) == 1543 }
+
+test "a turn keeps its laws when a restart changes an input" { assert states_of(.{ drift: true }) == 13141 }
+
+test "a turn keeps its laws with two nested calls" { assert states_of(.{ crashes: 1, nests: 2 }) == 233750 }
+
+test "a turn keeps its laws with a cancel, a yield and a nested call" { assert states_of(.{ crashes: 1, nests: 1, cancels: true, yields: 1 }) == 105576 }
+
+test "a turn keeps its laws with eager model calls and a process that gives up" { assert states_of(.{ eager: true, gives_up: true }) == 3543 }
+
+fn caught(m: Turn, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${m.bug}", model(m).try_explore(.{ name: "journal" }).verdict, op: .Some("journal"), kind: .Some(verify.FailureKind.Custom("J${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.{ bug: .TruncateOnResume }, 1),
+        caught(.{ bug: .ActBeforeIntent }, 3),
+        caught(.{ bug: .SafeWithoutIntent }, 3),
+        caught(.{ bug: .EagerTool, eager: true }, 3),
+        caught(.{ bug: .NestedWithoutIntent, nests: 1 }, 3),
+        caught(.{ bug: .RerunExternal }, 4),
+        caught(.{ bug: .RerunCompleted }, 5),
+        caught(.{ bug: .SkipOutcomes, gives_up: true }, 5),
+        caught(.{ bug: .ReplayChangedInput, drift: true }, 6),
+        caught(.{ bug: .FinishTwice }, 7),
+        caught(.{ bug: .NextBatchEarly }, 9),
+        caught(.{ bug: .InterruptOnce }, 9),
+        caught(.{ bug: .NestedNoInterrupt, nests: 1 }, 10),
+        caught(.{ bug: .RerunCell, nests: 1 }, 10),
+        caught(.{ bug: .NestedLate, nests: 1 }, 10),
+        caught(.{ bug: .YieldUnsafe, nests: 1, yields: 1, crashes: 0 }, 11),
+        caught(.{ bug: .ResumeAfterCancel, cancels: true }, 12),
+        caught(.{ bug: .YieldFirst, yields: 1, crashes: 0 }, 13),
+        caught(.{ bug: .FinishOpen, cancels: true }, 14),
+        caught(.{ bug: .FinishUnreplayed, cancels: true }, 14),
+    ])
+    for bug in [Bug.ResumeStuck, .SkipNone] {
+        let sp = model(.{ bug, gives_up: bug == .SkipNone })
+        let found = sp.try_explore(.{ name: "journal" })
+        verify.breaks("${bug}", sp.try_liveness(found.space, .{ name: "journal" }), .{}).assert_caught()
+    }
+}
+
+fn rec(tag: Type, kind: Kind, k: u32, offset: u16) -> Record { Record { input: 1, step: k, tag, kind, offset } }
+
+// J2: a log that the core could not have written is refused.
+test "a log out of order is refused" {
+    let (ask, reply) = (rec(.Intent, .Model, 0, 0), rec(.Result, .Model, 0, 0))
+    let (a, b) = (rec(.Intent, .External, 1, 0), rec(.Intent, .Safe, 2, 1))
+    let (ra, rb) = (rec(.Result, .External, 1, 0), rec(.Result, .Safe, 2, 1))
+    let bad: Vec<Vec<Record>> = [
+        [reply]
+        [ask, ask]
+        [ask, a]
+        [ask, reply, b, a]
+        [ask, reply, a, ra, ra]
+        [ask, reply, a, rb]
+        [ask, rec(.Interrupted, .Model, 0, 0)]
+        [ask, reply, a, rec(.Finished, .Model, 2, 0)]
+        [ask, reply, rec(.Finished, .Model, 1, 0), a]
+        [ask, reply, rec(.Cancelling, .Model, 1, 0), a]
+    ]
+    for log in bad { assert (try fold(log, 2, 0)) is .Err(.Corrupt) }
+    let whole: Vec<Record> = [ask, reply, a, b, rb, ra, rec(.Finished, .Model, 3, 0)]
+    let s = fold(whole, 2, 0)?
+    assert s.phase == .Finished
+    assert (try fold(whole, 1, 0)) is .Err(.TooWide)
+}
+
+test "fuzz: a frame of any bytes reads back as it was written" (seed: u64, mut t: std.Tape) {
+    let bytes = t.bytes(40)
+    let frame: Vec<u8> = Vec.filled(FRAME_BYTES, 0)
+    let found = read(bytes)
+    if found is .Some(r) { r.write(mut frame) }
+    assert found.is_none() || frame == bytes[..FRAME_BYTES]
+}

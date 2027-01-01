@@ -1,0 +1,266 @@
+// The chunks of a Chat Completions stream as their JSON. Servers add members of their own, so a chunk is
+// read into the ones a reply uses, and the rest is skipped.
+namespace core.protocol.chat
+
+/// One entry of `reasoning_details`, or one part of a `content` list. `null` and an absent member are
+/// empty texts, as every reader of a part treats them.
+@derive(Copy)
+struct Part {
+    texts: [core.text.Range; 7] = [core.text.Range {}; 7]
+    index: Option<u64> = .None
+    /// The JSON of a part's thinking, which is a text or a list of text parts.
+    thinking: core.text.Range = core.text.Range {}
+}
+
+/// The texts of a part come first, in the order of `Part.texts`.
+const PART: [str; 9] = ["type", "id", "format", "text", "summary", "data", "signature", "index", "thinking"]
+const TYPE: u64 = 0
+const ID: u64 = 1
+const FORMAT: u64 = 2
+const TEXT: u64 = 3
+const SUMMARY: u64 = 4
+const DATA: u64 = 5
+const SIGNATURE: u64 = 6
+
+@inline
+fn Part.text(p: Part, member: u64, texts: [u8]) -> [u8] from { texts } { p.texts[member].of(texts) }
+
+/// One entry of `tool_calls`. `extra` and `signature` are JSON, as ranges of the chunk.
+@derive(Copy)
+struct Fragment {
+    index: Option<u64> = .None
+    id: core.text.Range = core.text.Range {}
+    kind: core.text.Range = core.text.Range {}
+    name: core.text.Range = core.text.Range {}
+    arguments: core.text.Range = core.text.Range {}
+    extra: core.text.Range = core.text.Range {}
+    signature: core.text.Range = core.text.Range {}
+}
+
+struct Delta {
+    role: core.text.Range = core.text.Range {}
+    /// The `content` when it is a text.
+    content: core.text.Range = core.text.Range {}
+    refusal: core.text.Range = core.text.Range {}
+    reasoning: core.text.Range = core.text.Range {}
+    reasoning_content: core.text.Range = core.text.Range {}
+    extra: core.text.Range = core.text.Range {}
+    signature: core.text.Range = core.text.Range {}
+    /// It holds a `function_call` or `audio`, which no reply reads.
+    refused: bool = false
+}
+
+/// The chunk that was read last. Its lists keep their room for the next one.
+struct Chunk {
+    choices: Option<u64> = .None
+    index: u64 = 0
+    finish: core.text.Range = core.text.Range {}
+    delta: Delta = Delta {}
+    /// The `content` when it is a list.
+    parts: Vec<Part> = []
+    /// The thinking of the part that is read now.
+    pieces: Vec<Part> = []
+    details: Vec<Part> = []
+    fragments: Vec<Fragment> = []
+    /// The JSON of `usage`, as a range of the chunk.
+    usage: core.text.Range = core.text.Range {}
+    /// The type and the message of an error.
+    error: Option<[Option<core.text.Range>; 2]> = .None
+}
+
+const CHUNK: [str; 3] = ["choices", "usage", "error"]
+const CHOICE: [str; 3] = ["index", "delta", "finish_reason"]
+const DELTA: [str; 11] = [
+    "content", "role", "reasoning_content", "reasoning", "tool_calls", "refusal", "reasoning_details", "extra_content",
+    "thought_signature", "function_call", "audio",
+]
+const FRAGMENT: [str; 6] = ["index", "id", "type", "function", "extra_content", "thought_signature"]
+
+/// Indexes are plain digits below 2^63.
+const MAX_INDEX: u64 = 0x7FFF_FFFF_FFFF_FFFF
+
+fn Chunk.clear(mut c: Chunk) {
+    c.choices = .None
+    c.index = 0
+    c.finish = core.text.Range {}
+    c.delta = Delta {}
+    c.parts.clear()
+    c.details.clear()
+    c.fragments.clear()
+    c.usage = core.text.Range {}
+    c.error = .None
+}
+
+/// Reads a chunk, whose texts go to `texts`. Only the first choice is whole when there are more.
+fn Chunk.read(mut c: Chunk, mut texts: Vec<u8>, data: [u8]) fails { core.json.Malformed, core.json.Unexpected } {
+    c.clear()
+    let r = core.json.Reader.at(data, 0)
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, CHUNK, mut seen)? is .Some(n) {
+        match n {
+            0 => {
+                if r.null()? { continue }
+                let count: u64 = 0
+                r.array()?
+                while r.item()? {
+                    c.read_choice(mut texts, mut r)?
+                    count += 1
+                }
+                c.choices = .Some(count)
+            },
+            1 => { c.usage = r.raw()? },
+            _ => {
+                let found: [Option<core.text.Range>; 2] = [.None; 2]
+                if r.texts(mut texts, ["type", "message"], mut found)? { c.error = .Some(found) }
+            },
+        }
+    }
+    r.end()?
+}
+
+fn Chunk.read_choice(mut c: Chunk, mut texts: Vec<u8>, mut r: core.json.Reader) fails { core.json.Malformed, core.json.Unexpected } {
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, CHOICE, mut seen)? is .Some(n) {
+        match n {
+            0 => { c.index = r.nullable_uint(MAX_INDEX)? ?? 0 },
+            1 => { if !r.null()? { c.read_delta(mut texts, mut r)? } },
+            _ => { c.finish = text_or_empty(mut texts, mut r)? },
+        }
+    }
+}
+
+fn Chunk.read_delta(mut c: Chunk, mut texts: Vec<u8>, mut r: core.json.Reader) fails { core.json.Malformed, core.json.Unexpected } {
+    let nothing: [Option<core.text.Range>; 0] = []
+    let no_names: [str; 0] = []
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, DELTA, mut seen)? is .Some(n) {
+        match n {
+            0 => {
+                if r.null()? { continue }
+                if r.at_text()? { c.delta.content = r.text(mut texts)? } else { read_parts(mut texts, mut r, mut c.parts)? }
+            },
+            1 => { c.delta.role = text_or_empty(mut texts, mut r)? },
+            2 => { c.delta.reasoning_content = text_or_empty(mut texts, mut r)? },
+            3 => { c.delta.reasoning = text_or_empty(mut texts, mut r)? },
+            4 => { if !r.null()? { c.read_fragments(mut texts, mut r)? } },
+            5 => { c.delta.refusal = text_or_empty(mut texts, mut r)? },
+            6 => { if !r.null()? { read_parts(mut texts, mut r, mut c.details)? } },
+            7 => { c.delta.extra = r.raw()? },
+            8 => { c.delta.signature = r.raw()? },
+            _ => { if r.texts(mut texts, no_names, mut nothing)? { c.delta.refused = true } },
+        }
+    }
+}
+
+fn Chunk.read_fragments(mut c: Chunk, mut texts: Vec<u8>, mut r: core.json.Reader) fails { core.json.Malformed, core.json.Unexpected } {
+    r.array()?
+    while r.item()? {
+        let f = Fragment {}
+        r.object()?
+        let seen: u32 = 0
+        while r.member(mut texts, FRAGMENT, mut seen)? is .Some(n) {
+            match n {
+                0 => { f.index = r.nullable_uint(MAX_INDEX)? },
+                1 => { f.id = text_or_empty(mut texts, mut r)? },
+                2 => { f.kind = text_or_empty(mut texts, mut r)? },
+                3 => {
+                    let found: [Option<core.text.Range>; 2] = [.None; 2]
+                    let _ = r.texts(mut texts, ["name", "arguments"], mut found)?
+                    f.name = found[0] ?? core.text.Range {}
+                    f.arguments = found[1] ?? core.text.Range {}
+                },
+                4 => { f.extra = r.raw()? },
+                _ => { f.signature = r.raw()? },
+            }
+        }
+        c.fragments.push(f)
+    }
+}
+
+/// Reads a list of parts, and appends them to `parts`.
+fn read_parts(mut texts: Vec<u8>, mut r: core.json.Reader, mut parts: Vec<Part>) fails { core.json.Malformed, core.json.Unexpected } {
+    r.array()?
+    while r.item()? {
+        let part = Part {}
+        r.object()?
+        let seen: u32 = 0
+        while r.member(mut texts, PART, mut seen)? is .Some(n) {
+            if n < part.texts.len() {
+                part.texts[n] = text_or_empty(mut texts, mut r)?
+            } else if n == 7 {
+                part.index = r.nullable_uint(MAX_INDEX)?
+            } else {
+                part.thinking = r.raw()?
+            }
+        }
+        parts.push(part)
+    }
+}
+
+fn text_or_empty(mut texts: Vec<u8>, mut r: core.json.Reader) -> core.text.Range fails { core.json.Malformed, core.json.Unexpected } {
+    r.nullable_text(mut texts)? ?? core.text.Range {}
+}
+
+/// Whether JSON that was skipped holds a value: it is not absent, `null` or the empty text.
+fn present(raw: [u8]) -> bool { !raw.is_empty() && raw != b"null" && raw != b"\"\"" }
+
+/// Whether the delta adds nothing to a reply.
+fn Chunk.adds_nothing(c: Chunk, data: [u8]) -> bool {
+    let d = c.delta
+    let silent = d.content.is_empty() && d.refusal.is_empty() && d.reasoning.is_empty() && d.reasoning_content.is_empty()
+    silent && c.parts.is_empty() && c.details.is_empty() && c.fragments.is_empty() && !d.refused
+        && !present(d.extra.of(data)) && !present(d.signature.of(data))
+}
+
+/// The tokens of `usage`, or of the details in it: `cached_tokens` of the prompt's and `reasoning_tokens`
+/// of the completion's. Each is the range of its JSON in the chunk.
+const USAGE: [str; 8] = [
+    "prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details",
+    "reasoning_tokens", "prompt_cache_hit_tokens", "cached_tokens",
+]
+
+fn read_usage(mut texts: Vec<u8>, data: [u8], raw: core.text.Range) -> [core.text.Range; 8] fails { core.json.Malformed, core.json.Unexpected } {
+    let found: [core.text.Range; 8] = [core.text.Range {}; 8]
+    let r = core.json.Reader.at(data, raw.start.to_u64())
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, USAGE, mut seen)? is .Some(n) { found[n] = r.raw()? }
+    found
+}
+
+/// The largest counts that the reply reported. Servers send usage once at the end, or as it grows, and
+/// some repeat it with fewer members, so the largest stands. Usage is a report beside the reply: a count
+/// that is missing or malformed is left out, and never fails the reply.
+fn add_usage(mut usage: core.protocol.Usage, mut texts: Vec<u8>, data: [u8], raw: core.text.Range) {
+    if !present(raw.of(data)) { return }
+    let read: Option<[core.text.Range; 8]> = try read_usage(mut texts, data, raw)
+    let .Some(u) = read else { return }
+    let completion = count_of(u[1].of(data)) ?? 0
+    let reasoning = detail_of(mut texts, data, u[4], 5) ?? 0
+    usage.input_tokens = std.num.max(usage.input_tokens, count_of(u[0].of(data)) ?? 0)
+    usage.output_tokens = std.num.max(usage.output_tokens, completion)
+    // OpenAI counts the reasoning in `completion_tokens`. xAI counts it apart and bills both, so its total
+    // is the sum of the prompt, the completion and the reasoning.
+    if count_of(u[0].of(data)) is .Some(prompt) && count_of(u[2].of(data)) is .Some(total) {
+        if total >= prompt && total - prompt == completion + reasoning {
+            usage.output_tokens = std.num.max(usage.output_tokens, completion + reasoning)
+        }
+    }
+    // DeepSeek and Moonshot report cached tokens beside the count, not under it.
+    let cached = detail_of(mut texts, data, u[3], 7) ?? count_of(u[6].of(data)) ?? count_of(u[7].of(data)) ?? 0
+    // Cached tokens are part of the input, so a larger count is left out.
+    if cached <= usage.input_tokens { usage.cache_read_tokens = std.num.max(usage.cache_read_tokens, cached) }
+}
+
+/// The count that `member` of `USAGE` has in the details at `raw`.
+fn detail_of(mut texts: Vec<u8>, data: [u8], raw: core.text.Range, member: u64) -> Option<u64> {
+    if !present(raw.of(data)) { return .None }
+    let read: Option<[core.text.Range; 8]> = try read_usage(mut texts, data, raw)
+    count_of(read?[member].of(data))
+}
+
+/// A count of plain digits below 2^63.
+fn count_of(raw: [u8]) -> Option<u64> { if raw == b"-0" { .Some(0) } else { core.json.plain_uint(raw, MAX_INDEX) } }

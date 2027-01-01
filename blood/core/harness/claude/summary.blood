@@ -1,0 +1,168 @@
+// The messages around a summary: the request for one, and what the history keeps of it.
+namespace core.harness.claude
+
+/// Claude Code's texts around a summary, escaped.
+const CONTINUED: str = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation."
+const RESUME: str = r#"Continue the conversation from where it left off without asking the user any further questions. Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with \"I'll continue\" or similar. Pick up the last task as if the break never happened."#
+const KEPT: str = "The messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them."
+const TOOLS_OPEN: str = "<tools-used-before-summary>"
+const TOOLS_CLOSE: str = "</tools-used-before-summary>"
+/// How the history message of a summary starts, up to the names of the tools used before it.
+const SUMMARY_HEAD: str = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$CONTINUED\\n\\n$TOOLS_OPEN"
+
+/// The most names a summary lists.
+const MAX_NAMES: u64 = 64
+
+const SPACES: [u8; 6] = b" \t\r\n\x0b\x0c"
+
+/// Appends Claude Code's summary prompt, the last message of a summary call that asks the model.
+pub fn push_summary_request(mut out: Vec<u8>) {
+    out.push_bytes("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"")
+    push(mut out, COMPACT)
+    out.push_bytes(TEXT_END)
+}
+
+/// What follows a summary.
+@derive(Copy)
+pub struct Then {
+    /// The turn goes on, as after any but a manual compaction.
+    pub resumes: bool
+    /// The messages of the current round stay after the summary.
+    pub kept: bool
+}
+
+/// Appends the message that a model's summary becomes: the tools that `before`, the history it covers,
+/// used, then the text of `reply`.
+pub fn push_summary(mut out: Vec<u8>, reply: [u8], before: [Vec<u8>], then: Then) {
+    out.push_bytes(SUMMARY_HEAD)
+    let names = tools_used(before)
+    for i in 0..names.len() {
+        if i > 0 { out.push_bytes(", ") }
+        core.json.push_escaped(mut out, names[i])
+    }
+    out.push_bytes(TOOLS_CLOSE)
+    out.push_bytes(r"\n")
+    core.json.push_escaped(mut out, summary_text(reply))
+    if then.resumes {
+        out.push_bytes(r"\n")
+        out.push_bytes(RESUME)
+    }
+    if then.kept {
+        out.push_bytes(r"\n\n")
+        out.push_bytes(KEPT)
+    }
+    out.push_bytes(TEXT_END)
+}
+
+/// Appends the message that a server summary becomes: its `compaction` block, then the same texts as
+/// blocks of their own.
+pub fn push_compaction(mut out: Vec<u8>, content: [u8], signature: [u8], then: Then) {
+    out.push_bytes("{\"role\":\"user\",\"content\":[{\"type\":\"compaction\",\"content\":")
+    core.json.push_string(mut out, content)
+    out.push_bytes(",\"signature\":")
+    core.json.push_string(mut out, signature)
+    out.push('}')
+    if then.resumes { out.push_bytes(",{\"type\":\"text\",\"text\":\"$RESUME\"}") }
+    if then.kept { out.push_bytes(",{\"type\":\"text\",\"text\":\"$KEPT\"}") }
+    out.push_bytes("]}")
+}
+
+/// Appends a head of the history whose `compaction` block another model wrote: the block's summary as a
+/// text block, then the head's other blocks. The segment comes from a journal, so another shape than
+/// that of `push_compaction` goes as it is.
+fn push_projected(mut out: Vec<u8>, segment: [u8]) {
+    let open: str = "{\"role\":\"user\",\"content\":[{\"type\":\"compaction\",\"content\":"
+    let signature: str = ",\"signature\":"
+    if segment.starts_with(open) && core.harness.string_end(segment, open.len()) is .Some(to) {
+        if segment[to..].starts_with(signature) && core.harness.string_end(segment, to + signature.len()) is .Some(end) {
+            if end < segment.len() && segment[end] == '}' {
+                out.push_bytes("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$CONTINUED\\n\\n")
+                // The content is escaped already.
+                out.push_bytes(segment[open.len() + 1..to - 1])
+                out.push_bytes("\"}")
+                out.push_bytes(segment[end + 1..])
+                return
+            }
+        }
+    }
+    out.push_bytes(segment)
+}
+
+/// The names of the tools that `history` used, sorted and each once: those of its `tool_use` blocks,
+/// and the list of an earlier summary.
+fn tools_used(history: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    let call: str = "{\"type\":\"tool_use\",\"id\":\""
+    let name_key: str = "\",\"name\":\""
+    for item in history {
+        let segment = item[..]
+        if segment.starts_with(SUMMARY_HEAD) {
+            let list = segment[SUMMARY_HEAD.len()..]
+            let end = std.bytes.find(list, 0, list.len(), TOOLS_CLOSE)
+            let from: u64 = 0
+            while from <= end {
+                let to = std.bytes.find_byte(list, from, end, ',')
+                add_name(mut names, core.text.trim(list[from..to], b" "))
+                from = to + 1
+            }
+        }
+        let at: u64 = 0
+        while true {
+            let start = std.bytes.find(segment, at, segment.len(), call)
+            if start == segment.len() { break }
+            let key = std.bytes.find(segment, start + call.len(), segment.len(), name_key)
+            if key == segment.len() { break }
+            let from = key + name_key.len()
+            at = std.bytes.find_byte(segment, from, segment.len(), '"')
+            if at == segment.len() { break }
+            add_name(mut names, segment[from..at])
+        }
+    }
+    names
+}
+
+/// Adds `name` to the sorted `names`. A full list keeps what it has, and a name that the list could not
+/// hold is left out.
+fn add_name(mut names: Vec<Vec<u8>>, name: [u8]) {
+    if name.is_empty() || std.bytes.find(name, 0, name.len(), "  ") != name.len() { return }
+    for c in name { if c < 0x20 || c == 0x7f || core.text.holds(b"<>,\\", c) { return } }
+    let i: u64 = 0
+    while i < names.len() && std.bytes.cmp(names[i], name) == .Less { i += 1 }
+    if i < names.len() && names[i][..] == name || names.len() == MAX_NAMES { return }
+    names.insert(i, name.to_vec()) ?? ()
+}
+
+/// The text that the history keeps of a model's summary: without the `<analysis>` block that the prompt
+/// asks for, with the `<summary>` block as `Summary:` and its trimmed text, and with at most two line
+/// breaks in a row.
+fn summary_text(reply: [u8]) -> Vec<u8> {
+    let text = without_analysis(reply)
+    if tags(text, "<summary>", "</summary>") is .Some((from, to)) {
+        let labelled = text[..from].to_vec()
+        labelled.push_bytes("Summary:\n")
+        labelled.push_bytes(core.text.trim(text[from + "<summary>".len()..to], SPACES))
+        labelled.push_bytes(text[to + "</summary>".len()..])
+        text = move labelled
+    }
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let breaks: u64 = 0
+    for c in text {
+        breaks = if c == '\n' { breaks + 1 } else { 0 }
+        if breaks <= 2 { out.push(c) }
+    }
+    core.text.trim(out, SPACES).to_vec()
+}
+
+fn without_analysis(reply: [u8]) -> Vec<u8> {
+    let .Some((from, to)) = tags(reply, "<analysis>", "</analysis>") else { return reply.to_vec() }
+    let text = reply[..from].to_vec()
+    text.push_bytes(reply[to + "</analysis>".len()..])
+    text
+}
+
+/// Where the first `open` and the first `close` after it start, or none without both.
+fn tags(text: [u8], open: [u8], close: [u8]) -> Option<(u64, u64)> {
+    let from = std.bytes.find(text, 0, text.len(), open)
+    let to = std.bytes.find(text, from, text.len(), close)
+    if to == text.len() { .None } else { .Some((from, to)) }
+}

@@ -1,0 +1,343 @@
+// Bash and TaskStop without the processes: the plan that a host runs, the result of what it did, and the
+// notices of the commands that run in the background.
+namespace workspace
+
+const MAX_COMMAND_BYTES: u64 = 1 << 20
+const MAX_DESCRIPTION_BYTES: u64 = 1024
+/// The bytes kept of each stream of a direct call.
+const STREAM_BYTES: u64 = 30_000
+/// The bytes kept of each stream of a call from a cell.
+const NESTED_STREAM_BYTES: u64 = 128 << 10
+const DEFAULT_TIMEOUT_MS: u64 = 120_000
+const MAX_TIMEOUT_MS: u64 = 600_000
+/// The longest folder of the shell that the next call starts in, Linux's `PATH_MAX`.
+const MAX_PATH_BYTES: u64 = 4096
+/// The status of a command stopped at its timeout: 128 and SIGTERM's 15.
+const TIMED_OUT: i32 = 143
+
+/// What the host knows about a Bash call that the input does not say.
+pub struct Facts {
+    /// The tool_use id of the call. One with `/code-` in it comes from a Code Mode cell.
+    pub call_id: [u8]
+    /// The host's folder for temporary files.
+    pub temp_dir: [u8]
+    /// The session id, or `local` without one.
+    pub session: [u8]
+    /// Fresh random bytes for the task id.
+    pub random: [u8; 8]
+    /// The host keeps a command running after its call.
+    pub background: bool
+}
+
+/// What a host runs for a Bash call: `bash -c script` in `cwd`.
+pub struct Plan {
+    pub id: [u8; 9]
+    pub script: Vec<u8>
+    pub cwd: Vec<u8>
+    pub timeout_ms: u64
+    /// The task file.
+    pub output: Vec<u8> = []
+    /// Where the script writes the folder that it ends in.
+    pub marker: Vec<u8> = []
+    /// `run_in_background`: the script is the command itself, in the root.
+    pub background: bool = false
+    /// The timeout stops the command. Otherwise a command moves to the background then.
+    pub kill_on_timeout: bool
+    /// How long a command may run in the background.
+    pub limit_ms: u64 = tasks.MOVED_LIMIT_MS
+    /// The bytes that the host keeps of each stream.
+    pub stream_cap: u64 = STREAM_BYTES
+    description: Option<Vec<u8>> = .None
+    /// The `timeout` before clamping.
+    requested_ms: u64
+    call_id: Vec<u8> = []
+    /// A call from a cell: the command runs unwrapped in the root, and its result is a JSON value.
+    nested: bool = false
+}
+
+pub enum Prepared {
+    Reply(Reply)
+    Run(Plan)
+    /// The task id is taken, so the host prepares again with new random bytes.
+    Retry
+}
+
+/// Checks a Bash call and plans its command.
+pub fn Workspace.prepare_bash(mut w: Workspace, input: [u8], f: Facts) -> Prepared needs { fs.Files } {
+    let id = tasks.id_of(f.random)
+    if w.tasks.find(id) is .Some(_) { return .Retry }
+    let p = (admit(.Bash, input) catch { reply => return .Reply(reply) })
+    let end = f.temp_dir.len()
+    while end > 0 && f.temp_dir[end - 1] == '/' { end -= 1 }
+    let temp: [u8] = f.temp_dir[..end]
+    let marker = core.text.concat([temp, "/zeptos-", f.session, "-", id, "-cwd"])
+    let nested = std.bytes.find(f.call_id, 0, f.call_id.len(), "/code-") < f.call_id.len()
+    let plan = (w.plan(p, id, marker, f.background, nested) catch { e => return .Reply(refusal(e.text)) })
+    if !w.tasks.add(id) {
+        return .Reply(refusal(core.text.concat([
+            "command executor: ", core.text.decimal(tasks.MAX_TASKS), " commands are running, the most this host keeps"
+        ])))
+    }
+    plan.output = core.text.concat([temp, "/zeptos/", f.session, "/tasks/", id, ".output"])
+    plan.marker = marker
+    plan.call_id = f.call_id.to_vec()
+    .Run(plan)
+}
+
+/// Forgets the task of a plan that ended, unless it runs in the background.
+pub fn Workspace.release(mut w: Workspace, p: Plan) { w.tasks.drop_foreground(p.id) }
+
+fn Workspace.plan(mut w: Workspace, p: Input, id: [u8; 9], marker: [u8], serves: bool, nested: bool) -> Plan needs { fs.Files } fails { Failed } {
+    if !p.is_object() { fail failed(["Bash input must be an object"]) }
+    if p.flag("dangerouslyDisableSandbox") { fail failed(["this host does not authorize disabling the sandbox"]) }
+    let background = p.flag("run_in_background")
+    let .Some(command) = p.text("command") else { fail failed(["missing or invalid command"]) }
+    if core.text.trim_space(command).is_empty() || command.len() > MAX_COMMAND_BYTES {
+        fail failed(["command must be nonblank and at most ", core.text.decimal(MAX_COMMAND_BYTES), " bytes"])
+    }
+    if nested && !background && leading_sleep(command) is .Some(sleep) {
+        fail failed(["Blocked: ", sleep, ". To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block."])
+    }
+    let description: Option<Vec<u8>> = match p.text("description") { .Some(text) => .Some(text.to_vec()), .None => .None }
+    if description is .Some(text) && text.len() > MAX_DESCRIPTION_BYTES {
+        fail failed(["description exceeds ", core.text.decimal(MAX_DESCRIPTION_BYTES), " bytes"])
+    }
+    // A background command has its own default and maximum, and a cell waits the maximum by default.
+    let kept = background && serves
+    let most = if kept { tasks.MAX_BACKGROUND_MS } else { MAX_TIMEOUT_MS }
+    let default = if kept { tasks.DEFAULT_BACKGROUND_MS } else if nested { MAX_TIMEOUT_MS } else { DEFAULT_TIMEOUT_MS }
+    let requested_ms = p.unsigned("timeout", "invalid timeout")? ?? default
+    if requested_ms == 0 { fail failed(["timeout must be at least 1 millisecond"]) }
+    let timeout_ms = std.num.min(requested_ms, most)
+    if background && !serves { fail failed(["command executor: this executor does not support background commands"]) }
+    if background {
+        return Plan {
+            id, script: command.to_vec(), cwd: w.root.clone(), timeout_ms, description, background, kill_on_timeout: false
+            limit_ms: timeout_ms, requested_ms, nested, stream_cap: if nested { NESTED_STREAM_BYTES } else { STREAM_BYTES }
+        }
+    }
+    if nested {
+        return Plan {
+            id, script: command.to_vec(), cwd: w.root.clone(), timeout_ms, description, kill_on_timeout: !serves, requested_ms, nested
+            stream_cap: NESTED_STREAM_BYTES
+        }
+    }
+    if w.cwd.is_empty() || kind_of(w.cwd) != .Some(fs.Kind.Directory) { w.cwd.clear() }
+    Plan {
+        id, timeout_ms, description, requested_ms, cwd: if w.cwd.is_empty() { w.root.clone() } else { w.cwd.clone() }
+        // The shell reads no input, merges its errors, and writes its folder when the command succeeds.
+        script: core.text.concat(["eval ", core.text.shell_quoted(command), " < /dev/null 2>&1 && pwd -P >| ", core.text.shell_quoted(marker)])
+        // A host without background tasks stops every command at its timeout.
+        kill_on_timeout: !serves || starts_with_sleep(command)
+    }
+}
+
+/// Whether the first word, before the first `&`, `|`, `;` or newline, is `sleep`.
+fn starts_with_sleep(command: [u8]) -> bool {
+    let end: u64 = 0
+    while end < command.len() && !core.text.holds(b"&|;\n", command[end]) { end += 1 }
+    let head = core.text.trim(command[..end], b" \t\n\r\x0b\x0c")
+    std.bytes.starts_with(head, "sleep") && (head.len() == 5 || core.text.holds(b" \t\n\r\x0b\x0c", head[5]))
+}
+
+/// How a shell ended.
+@derive(Copy, Eq)
+pub enum Status {
+    Exited(i32)
+    Signal(u32)
+    Unknown
+}
+
+fn Status.code(s: Status) -> i32 {
+    match s { .Exited(code) => code, .Signal(n) => if n > 2147483519 { 2147483647 } else { 128 + n.to_i32() }, .Unknown => 1 }
+}
+
+/// What a planned command did.
+pub struct Ran {
+    /// The first bytes of each stream, as they came.
+    pub stdout: [u8]
+    pub stderr: [u8]
+    pub status: Status
+    /// The timeout stopped the command. The result then shows the start of the task file.
+    pub timed_out: bool = false
+    /// The task file reached its cap, which stopped the command.
+    pub capped: bool = false
+    /// More output came than was kept.
+    pub stdout_cut: bool = false
+    pub stderr_cut: bool = false
+    /// What the marker holds, or none when the script did not write it.
+    pub cwd: Option<[u8]> = .None
+}
+
+pub enum Outcome {
+    Ran(Ran)
+    /// A background plan's command started.
+    Started
+    /// A foreground command reached its timeout and runs on in the background.
+    Moved
+    /// The host could not run the command, or wait for it, for this reason.
+    Failed([u8])
+}
+
+/// The result of a planned call, from what its process did.
+pub fn Workspace.finish_bash(mut w: Workspace, p: Plan, o: Outcome) -> Reply needs { fs.Files } {
+    match o {
+        .Failed(why) => refusal(core.text.concat(["command executor: ", why])),
+        .Started => w.to_background(p, false),
+        .Moved => w.to_background(p, true),
+        .Ran(ran) => w.finish(p, ran),
+    }
+}
+
+/// Tracks a command that now runs in the background, and answers that it does.
+fn Workspace.to_background(mut w: Workspace, p: Plan, moved: bool) -> Reply needs { fs.Files } {
+    let output: Option<Vec<u8>> = if stat_of(p.output) is .Some(_) { .Some(p.output.clone()) } else { .None }
+    let text = if moved { tasks.moved(p.id, output, p.timeout_ms) } else { tasks.started(p.id, output, p.requested_ms) }
+    if w.tasks.find(p.id) is .Some(i) {
+        w.tasks.tasks[i].end = .None
+        w.tasks.tasks[i].reported = false
+        w.tasks.tasks[i].background = .Some(tasks.Background {
+            call_id: p.call_id.clone(), output: output.clone()
+            label: if p.description is .Some(d) { d.clone() } else { p.script.clone() }, command: p.script.clone()
+        })
+    }
+    Reply { text: if p.nested { nested_started(p, text, output) } else { text }, keep_output: true }
+}
+
+fn Workspace.finish(mut w: Workspace, p: Plan, ran: Ran) -> Reply needs { fs.Files } {
+    if ran.capped { return refusal(b"command executor: Command killed: output file exceeded 5GB") }
+    if ran.timed_out {
+        let shown = core.text.concat(["Command timed out after ", duration(p.timeout_ms)])
+        let kept = core.text.lossy(file_head(p.output, p.stream_cap))
+        if !kept.is_empty() {
+            shown.push('\n')
+            shown.push_bytes(kept)
+        }
+        let r = Streams { stdout: shown, stderr: [], code: TIMED_OUT, cut: false }
+        return if p.nested { nested_value(p, r, .None) } else { render(r) }
+    }
+    let r = Streams {
+        stdout: core.text.lossy(ran.stdout), stderr: core.text.lossy(ran.stderr), code: ran.status.code(), cut: ran.stdout_cut || ran.stderr_cut
+    }
+    if ran.cwd is .Some(text) { w.move_to(text, mut r.stderr) }
+    // A cut command keeps its task file when the file can be measured, and then has no notice of the cut.
+    if r.cut && stat_of(p.output) is .Some(file) {
+        if p.nested {
+            let reply = nested_value(p, r, .Some(file.size))
+            reply.keep_output = true
+            return reply
+        }
+        if r.code == 0 { r.stdout = persisted(r.stdout, p.output, file.size) }
+        let reply = render(r)
+        reply.keep_output = true
+        return reply
+    }
+    if p.nested { return nested_value(p, r, .None) }
+    let _ = bound(mut r, STREAM_BYTES, CUT_REST)
+    render(r)
+}
+
+/// Carries the folder that a command ended in to the next call when it lies in the workspace. Otherwise
+/// the next call starts in the root, and the errors say so.
+fn Workspace.move_to(mut w: Workspace, text: [u8], mut errors: Vec<u8>) needs { fs.Files } {
+    let end = text.len()
+    while end > 0 && text[end - 1] == '\n' { end -= 1 }
+    let root = w.base()
+    if paths.is_below(text[..end], root) && end <= MAX_PATH_BYTES {
+        w.cwd = text[..end].to_vec()
+        return
+    }
+    w.cwd.clear()
+    if !errors.is_empty() && !std.bytes.ends_with(errors, "\n") { errors.push('\n') }
+    errors.push_bytes("Shell cwd was reset to ")
+    errors.push_bytes(w.root)
+}
+
+/// The first `limit` bytes of a file, or nothing when it cannot be read.
+fn file_head(path: [u8], limit: u64) -> Vec<u8> needs { fs.Files } {
+    let bytes: Vec<u8> = std.Vec.zeroed_u8(limit)
+    let len: u64 = 0
+    while len < limit {
+        let .Ok(n) = try fs.Files.read(path, len, mut bytes[len..]) else { return [] }
+        if n == 0 { break }
+        len += n
+    }
+    bytes.truncate(len)
+    bytes
+}
+
+/// The end of a file, or none when it cannot be read.
+fn file_tail(path: [u8]) -> Option<tasks.Tail> needs { fs.Files } {
+    let stat = stat_of(path)?
+    let bytes: Vec<u8> = std.Vec.zeroed_u8(std.num.min(stat.size, tasks.TAIL_BYTES))
+    let from = stat.size - bytes.len()
+    let len: u64 = 0
+    while len < bytes.len() {
+        let .Ok(n) = try fs.Files.read(path, from + len, mut bytes[len..]) else { return .None }
+        if n == 0 { return .None }
+        len += n
+    }
+    .Some(tasks.Tail { size: stat.size, bytes })
+}
+
+/// Records how background task `id` ended, and returns the line that the host appends to its file.
+pub fn Workspace.end_task(mut w: Workspace, id: [u8], end: tasks.End) -> Option<Vec<u8>> {
+    let i = w.tasks.find_background(id)?
+    w.tasks.tasks[i].end = .Some(end)
+    .Some(tasks.exit_line(end))
+}
+
+/// The notice of a background task that ended, once. A stopped task has none.
+pub fn Workspace.task_notice(mut w: Workspace, id: [u8]) -> Option<Vec<u8>> needs { fs.Files } {
+    let i = w.tasks.find_background(id)?
+    let end = w.tasks.tasks[i].end?
+    if w.tasks.tasks[i].reported { return .None }
+    w.tasks.tasks[i].reported = true
+    let .Some(b) = w.tasks.tasks[i].background else { return .None }
+    if end == .Stopped { return .None }
+    let tail = if b.output is .Some(path) { file_tail(path) } else { Option<tasks.Tail>.None }
+    .Some(tasks.completion(id, b, end, tail))
+}
+
+/// The notice that background task `id` waits at a prompt, or none when its output ends in none.
+pub fn Workspace.stall_notice(w: Workspace, id: [u8]) -> Option<Vec<u8>> needs { fs.Files } {
+    let i = w.tasks.find_background(id)?
+    let .Some(b) = w.tasks.tasks[i].background else { return .None }
+    let .Some(path) = b.output else { return .None }
+    let tail = file_tail(path)?
+    let text = tasks.without_escapes(core.text.lossy(tail.bytes))
+    if tasks.is_prompt(text) { .Some(tasks.stall(id, b, text)) } else { .None }
+}
+
+/// The stall notice of background task `id`, whose task file ends at the prompt `tail`.
+pub fn Workspace.stalled_notice(w: Workspace, id: [u8], tail: [u8]) -> Option<Vec<u8>> {
+    let i = w.tasks.find_background(id)?
+    let .Some(b) = w.tasks.tasks[i].background else { return .None }
+    .Some(tasks.stall(id, b, tail))
+}
+
+/// Whether a background task runs or has an end that no notice reported.
+pub fn Workspace.busy(w: Workspace) -> bool { w.tasks.tasks.any { t => t.background is .Some(_) && !t.reported } }
+
+pub enum Stop {
+    Reply(Reply)
+    /// A running background task, which the host stops.
+    Task(Vec<u8>)
+}
+
+/// Checks a TaskStop call.
+pub fn Workspace.prepare_stop(w: Workspace, input: [u8]) -> Stop {
+    let p = (admit(.TaskStop, input) catch { reply => return .Reply(reply) })
+    if !p.is_object() { return .Reply(refusal(b"task input must be an object")) }
+    let .Some(id) = (if p.text("task_id") is .Some(id) { Option.Some(id) } else { p.text("shell_id") }) else { return .Reply(refusal(std.bytes.of_str(tasks.MISSING_ID))) }
+    let .Some(i) = w.tasks.find_background(id) else { return .Reply(refusal(tasks.no_task(id))) }
+    if w.tasks.tasks[i].end is .Some(end) { return .Reply(refusal(tasks.not_running(id, end))) }
+    .Task(id.to_vec())
+}
+
+/// The answer of TaskStop once the host stopped task `id`, or found that it ended as `end`.
+pub fn Workspace.finish_stop(w: Workspace, id: [u8], end: tasks.End) -> Option<Reply> {
+    let i = w.tasks.find_background(id)?
+    let .Some(b) = w.tasks.tasks[i].background else { return .None }
+    if end == .Stopped { .Some(Reply { text: tasks.stopped(id, b.command) }) } else { .Some(refusal(tasks.not_running(id, end))) }
+}

@@ -1,0 +1,141 @@
+// The events of a Messages stream as their JSON.
+namespace core.protocol.messages
+
+@derive(Copy, Eq)
+enum EventType { MessageStart, Ping, BlockStart, BlockDelta, BlockStop, MessageDelta, MessageStop, Error }
+
+fn event_type(name: [u8]) -> Option<EventType> {
+    if name.eq("content_block_delta") { return .Some(.BlockDelta) }
+    if name.eq("content_block_start") { return .Some(.BlockStart) }
+    if name.eq("content_block_stop") { return .Some(.BlockStop) }
+    if name.eq("message_start") { return .Some(.MessageStart) }
+    if name.eq("message_delta") { return .Some(.MessageDelta) }
+    if name.eq("message_stop") { return .Some(.MessageStop) }
+    if name.eq("ping") { return .Some(.Ping) }
+    if name.eq("error") { .Some(.Error) } else { .None }
+}
+
+@derive(Copy)
+enum BlockType { Text, Thinking, RedactedThinking, ToolUse, Compaction }
+
+fn block_type(name: [u8]) -> Option<BlockType> {
+    if name.eq("text") { return .Some(.Text) }
+    if name.eq("thinking") { return .Some(.Thinking) }
+    if name.eq("redacted_thinking") { return .Some(.RedactedThinking) }
+    if name.eq("tool_use") { return .Some(.ToolUse) }
+    if name.eq("compaction") { .Some(.Compaction) } else { .None }
+}
+
+@derive(Copy)
+enum DeltaType { Text, Thinking, Signature, InputJson }
+
+fn delta_type(name: [u8]) -> Option<DeltaType> {
+    if name.eq("text_delta") { return .Some(.Text) }
+    if name.eq("thinking_delta") { return .Some(.Thinking) }
+    if name.eq("signature_delta") { return .Some(.Signature) }
+    if name.eq("input_json_delta") { .Some(.InputJson) } else { .None }
+}
+
+const EVENT: [str; 7] = ["type", "index", "delta", "content_block", "message", "usage", "error"]
+const BLOCK: [str; 7] = ["type", "text", "id", "name", "data", "content", "signature"]
+const DELTA: [str; 6] = ["type", "text", "thinking", "signature", "partial_json", "stop_reason"]
+const USAGE: [str; 4] = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+const ERROR: [str; 2] = ["type", "message"]
+const STOP_REASON: u64 = 5
+
+/// One event. A block, a delta and an error hold a text for each name of their list above.
+struct Event {
+    kind: core.text.Range = core.text.Range {}
+    index: Option<u32> = .None
+    delta: Option<[Option<core.text.Range>; 6]> = .None
+    block: Option<[Option<core.text.Range>; 7]> = .None
+    message: bool = false
+    message_usage: [Option<u64>; 4] = [.None; 4]
+    usage: [Option<u64>; 4] = [.None; 4]
+    error: [Option<core.text.Range>; 2] = [.None; 2]
+}
+
+fn read_event(mut texts: Vec<u8>, data: [u8]) -> Event fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(data, 0)
+    let event = Event {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, EVENT, mut seen)? is .Some(n) {
+        match n {
+            0 => { event.kind = r.text(mut texts)? },
+            1 => { event.index = r.nullable_uint(std.u32.MAX.to_u64())?.map({ move v => v.to_u32() }) },
+            2 => {
+                let found: [Option<core.text.Range>; 6] = [.None; 6]
+                if r.texts(mut texts, DELTA, mut found)? { event.delta = .Some(found) }
+            },
+            3 => {
+                let found: [Option<core.text.Range>; 7] = [.None; 7]
+                if r.texts(mut texts, BLOCK, mut found)? {
+                    if found[0].is_none() { fail core.json.Unexpected {} }
+                    event.block = .Some(found)
+                }
+            },
+            4 => {
+                if r.null()? { continue }
+                event.message = true
+                r.object()?
+                let within: u32 = 0
+                while r.member(mut texts, ["usage"], mut within)?.is_some() {
+                    let _ = r.uints(mut texts, USAGE, mut event.message_usage, std.u64.MAX)?
+                }
+            },
+            5 => { let _ = r.uints(mut texts, USAGE, mut event.usage, std.u64.MAX)? },
+            _ => { let _ = r.texts(mut texts, ERROR, mut event.error)? },
+        }
+    }
+    r.end()?
+    if seen & 1 == 0 { fail core.json.Unexpected {} }
+    event
+}
+
+/// An event whose parts may have any shape.
+struct Loose {
+    kind: core.text.Range = core.text.Range {}
+    index: core.text.Range = core.text.Range {}
+    block: core.text.Range = core.text.Range {}
+    delta: core.text.Range = core.text.Range {}
+}
+
+fn read_loosely(mut texts: Vec<u8>, data: [u8]) -> Loose fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(data, 0)
+    let event = Loose {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, ["type", "index", "content_block", "delta"], mut seen)? is .Some(n) {
+        match n {
+            0 => { event.kind = r.text(mut texts)? },
+            1 => { event.index = r.raw()? },
+            2 => { event.block = r.raw()? },
+            _ => { event.delta = r.raw()? },
+        }
+    }
+    r.end()?
+    if seen & 1 == 0 { fail core.json.Unexpected {} }
+    event
+}
+
+/// The index and the text of a text delta in the order the API sends, whose text needs no unescaping, read
+/// in place. A reply's text streams as these. Any other shape is none, and the reader takes it.
+fn plain_text_delta(data: [u8]) -> Option<(u32, [u8])> from { data } {
+    let head: str = "{\"type\":\"content_block_delta\",\"index\":"
+    let middle: str = ",\"delta\":{\"type\":\"text_delta\",\"text\":\""
+    let tail: str = "\"}}"
+    if !data.starts_with(head) || !data.ends_with(tail) { return .None }
+    let digits = head.len()
+    let i = digits
+    while i < data.len() && core.json.is_digit(data[i]) { i += 1 }
+    // A number of JSON has no leading zero.
+    if data[digits] == '0' && i > digits + 1 { return .None }
+    let index = core.json.plain_uint(data[digits..i], std.u32.MAX.to_u64())?
+    if !data[i..].starts_with(middle) { return .None }
+    let from = i + middle.len()
+    if from + tail.len() > data.len() { return .None }
+    let text = data[from..data.len() - tail.len()]
+    if core.json.find_escape(text, 0) != text.len() || !std.bytes.is_valid_utf8(text) { return .None }
+    .Some((index.to_u32(), text))
+}

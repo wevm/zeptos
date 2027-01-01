@@ -1,0 +1,61 @@
+// The files of a prompt: each provider's shape, the stored blob, and what reads it.
+namespace capi
+
+/// The blob of the files that a script names, without those whose data is no base64.
+fn Script.files(mut s: Script, mut out: Vec<u8>) -> Vec<u8> {
+    let blob: Vec<u8> = []
+    for _ in 0..s.below(5) {
+        let media = s.text()
+        let name = s.text()
+        let data = s.text()
+        let kind = core.attachments.kind_of(media)
+        let valid = core.attachments.valid_base64(data)
+        out.push_bytes("${kind.is_some()} ${valid}\n")
+        if !valid { continue }
+        let .Some(k) = kind else { continue }
+        out.push_bytes("${k.is_image()} ${core.attachments.decoded_len(data)}\n")
+        let sha256 = core.attachments.digest(data)
+        core.attachments.push_blob(mut blob, [core.attachments.Attachment { kind: k, data, name, sha256 }])
+    }
+    blob
+}
+
+@export("zeptos_blood_probe_attachments")
+pub fn probe_attachments(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let blob = s.files(mut out)
+    let .Ok(list) = try core.attachments.read_blob(blob) else { return 0 }
+    out.push_bytes("${core.attachments.overhead(list)}\n")
+    core.attachments.push_messages(mut out, list)
+    core.attachments.push_responses(mut out, list)
+    core.attachments.push_chat(mut out, list)
+    core.attachments.push_interactions(mut out, list)
+    core.attachments.push_blob(mut out, list)
+    // A stored blob, now and then damaged.
+    let stored = blob.clone()
+    while s.more() && !stored.is_empty() {
+        let at = s.int(4) % stored.len()
+        stored[at] = s.int(1).to_u8()
+    }
+    push_stored(mut out, stored)
+    push_stored(mut out, stored[..stored.len() / 2])
+    Shim.give(reply, out)
+}
+
+fn push_stored(mut out: Vec<u8>, blob: [u8]) {
+    let .Ok(files) = try core.attachments.read_blob(blob) else {
+        out.push_bytes("\nCorrupt")
+        return
+    }
+    for a in files {
+        out.push('\n')
+        out.push_bytes(a.kind.media_type())
+        out.push(' ')
+        out.push_bytes(a.name)
+        out.push(' ')
+        out.push_bytes(a.data)
+        out.push(' ')
+        for b in a.sha256 { out.push_hex(b.to_u64(), 2, .Lower) }
+    }
+}

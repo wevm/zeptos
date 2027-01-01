@@ -628,7 +628,7 @@ pub const Tree = struct {
             if (t.table.nodes[id].status == .closed or t.slots[id].cold) continue;
             if (!t.schedule(id)) {
                 t.slots[id].stopped = true;
-                t.table.nodes[id].status = .closed;
+                t.table.lose(id);
             }
         }
     }
@@ -967,10 +967,6 @@ pub const Tree = struct {
             live.host.queue.hand_context.session_id = &live.host.session;
             live.host.queue.hand_context.model = model;
             live.host.queue.hand_context.harness = @tagName(profile.harness);
-            live.host.queue.hand_context.output_token_budget = core.remote.outputTokenBudget(
-                @tagName(profile.harness),
-                model,
-            );
         }
         // A new agent has no past, even in a session that has one.
         live.host.queue.hand_context.fresh = true;
@@ -1374,10 +1370,6 @@ pub const Handle = struct {
             .harness = @tagName(harness),
             .host_context = named.context.host_context,
             .model = model,
-            .output_token_budget = core.remote.outputTokenBudget(
-                @tagName(harness),
-                model,
-            ),
             .session_id = q.hand_context.session_id,
             .turn = @atomicLoad(u32, &named.context.turn, .monotonic),
             .fresh = q.hand_context.fresh,

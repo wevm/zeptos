@@ -94,8 +94,6 @@ pub const NESTED_FLAG: u16 = 1
 /// The flag of a `tool` operation for an `exec` or `wait` call that runs on the session's hand.
 pub const CELL_FLAG: u16 = 2
 
-/// The model of a session whose host names none.
-pub const DEFAULT_MODEL: str = "claude-opus-5-5"
 const DEFAULT_EFFORT: str = "medium"
 
 /// The bounds a host may set. Reaching one fails the run with a typed reason.
@@ -190,7 +188,7 @@ fn Harness.runs_cells(h: Harness) -> bool { h == .Claude || h == .Codex }
 
 /// What `settings` set. A text is empty until a host names it.
 struct Settings {
-    harness: Harness = .Claude
+    harness: Harness = FIRST_HARNESS
     model: Vec<u8> = b"claude-opus-5-5"
     /// The host's id of the provider `model` runs on. With the model it names who wrote a Chat
     /// Completions reply, whose reasoning and signatures go back to no one else.
@@ -485,5 +483,3 @@ pub fn Engine.open(limits: Limits) -> Engine fails { Error } {
     }
 }
 
-/// Whether the session stopped for a `yield`, with every record stored.
-pub fn Engine.has_yielded(e: Engine) -> bool { e.yielded }

@@ -1,0 +1,41 @@
+// The fixed texts of the harnesses. tools/harness/main.ts packs those of one harness into one string of
+// JSON-escaped bytes, where a stretch that two texts share is stored once, so a request copies them
+// without an escape and a program links each sentence once.
+namespace core.harness
+
+/// The spans of its harness that make one text.
+@derive(Copy)
+pub struct Text {
+    pub from: u16
+    pub to: u16
+}
+
+/// Where the span `packed` lies in its string. It holds the start in 18 bits and the length in 14.
+@inline
+fn stretch(pool: [u8], packed: u32) -> [u8] from { pool } {
+    let from = (packed >> 14).to_u64()
+    pool[from..from + (packed & 0x3FFF).to_u64()]
+}
+
+/// Appends `text`.
+pub fn push_text(mut out: Vec<u8>, pool: [u8], spans: [u32], text: Text) {
+    for i in text.from.to_u64()..text.to.to_u64() { out.push_bytes(stretch(pool, spans[i])) }
+}
+
+/// Whether `bytes` starts with `text`.
+pub fn leads(bytes: [u8], pool: [u8], spans: [u32], text: Text) -> bool {
+    let at: u64 = 0
+    for i in text.from.to_u64()..text.to.to_u64() {
+        let part = stretch(pool, spans[i])
+        if !bytes[at..].starts_with(part) { return false }
+        at += part.len()
+    }
+    true
+}
+
+/// The bytes of `text`.
+pub fn text_len(spans: [u32], text: Text) -> u64 {
+    let n: u64 = 0
+    for i in text.from.to_u64()..text.to.to_u64() { n += (spans[i] & 0x3FFF).to_u64() }
+    n
+}

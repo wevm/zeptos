@@ -1,0 +1,166 @@
+// The rules and skills of the claude harness, as Claude Code 2.1.337 reads them.
+namespace workspace.rules
+
+/// The levels of `@path` imports that Claude Code follows.
+const MAX_IMPORTS: u64 = 4
+/// The characters of a skill's description in the list, its ellipsis included.
+const MAX_DESCRIPTION: u64 = 1536
+
+const CLAUDE_HEADING: str = "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written."
+
+/// zeptos's own text, after the description of Claude Code's `Skill` tool.
+const CLAUDE_SKILLS: str = "A skill is a packaged set of instructions the user or project has set up for a particular kind of task, stored in a SKILL.md file. When the task at hand is one a listed skill covers, read its file first and follow it in place of your default approach. Paths in it are relative to its directory. Users may also ask for one by name (`/<name>`).\n\nThe following skills are available:\n"
+
+/// Who wrote a file, as Claude Code notes it beside the path.
+@derive(Copy, Eq)
+enum Origin {
+    User
+    Project
+    Local
+}
+
+fn Origin.note(o: Origin) -> str {
+    match o {
+        .User => "user's private global instructions for all projects",
+        .Project => "project instructions, checked into the codebase",
+        .Local => "user's private project instructions, not checked in",
+    }
+}
+
+fn claude_instructions(mut r: Reader) -> Vec<u8> needs { workspace.fs.Files } {
+    let out: Vec<u8> = []
+    if !r.home.is_empty() {
+        let _ = add(mut r, mut out, under(r.home, ".claude/CLAUDE.md"), .User)
+        add_rules(mut r, mut out, under(r.home, ".claude/rules"), .User)
+    }
+    let held = false
+    let count = r.folders.len()
+    for i in 0..count {
+        let folder = r.folders[count - 1 - i].to_vec()
+        if add(mut r, mut out, under(folder, "CLAUDE.md"), .Project) { held = true }
+        if add(mut r, mut out, under(folder, ".claude/CLAUDE.md"), .Project) { held = true }
+        add_rules(mut r, mut out, under(folder, ".claude/rules"), .Project)
+        if add(mut r, mut out, under(folder, "CLAUDE.local.md"), .Local) { held = true }
+    }
+    if !held {
+        for i in 0..count {
+            let path = under(r.folders[count - 1 - i], "AGENTS.md")
+            let _ = add(mut r, mut out, path, .Project)
+        }
+    }
+    if out.is_empty() { return out }
+    core.text.concat(["<system-reminder>\n", CLAUDE_HEADING, out, "\n</system-reminder>"])
+}
+
+fn add_rules(mut r: Reader, mut out: Vec<u8>, root: [u8], origin: Origin) needs { workspace.fs.Files } {
+    for name in r.scan(root, .Rules) { let _ = add(mut r, mut out, under(root, name), origin) }
+}
+
+struct Import { path: Vec<u8>, level: u64 }
+
+/// Sends the file at `path` and what it imports. Returns whether the file itself held text.
+fn add(mut r: Reader, mut out: Vec<u8>, move path: Vec<u8>, origin: Origin) -> bool needs { workspace.fs.Files } {
+    let pending: Vec<Import> = [Import { path, level: 0 }]
+    let held = false
+    for _ in 0..MAX_FILES {
+        let .Ok(at) = try pending.pop() else { break }
+        if out.len() >= MAX_TOTAL { break }
+        if kind_of(at.path) != .Some(workspace.fs.Kind.File) || !r.is_new(at.path) { continue }
+        let .Some(file) = r.text(at.path, MAX_FILE) else { continue }
+        let front = front_matter(file)
+        // A rule for some paths waits for a file on them, which zeptos does not track.
+        if front.head is .Some(head) && names_some_paths(head) { continue }
+        // The indent of the first line decides whether it is code, so imports read it whole.
+        let text = without_comments(front.body)
+        let body = trimmed(text)
+        if at.level == 0 { held = !body.is_empty() }
+        let kept = cut(body, MAX_TOTAL.saturating_sub(out.len()))
+        if !kept.is_empty() {
+            out.push_bytes(core.text.concat(["\n\nContents of ", at.path, " (", origin.note(), "):\n\n"]))
+            out.push_bytes(kept)
+        }
+        if at.level == MAX_IMPORTS { continue }
+        // The last pushed is read first, so an import's own imports follow it.
+        let imports = imports_of(mut r, at.path, text, origin == .User)
+        while (try imports.pop()).ok() is .Some(next) { pending.push(Import { path: next, level: at.level + 1 }) }
+    }
+    held
+}
+
+struct Skill { name: Vec<u8>, description: Vec<u8>, path: Vec<u8> }
+
+fn claude_skills(mut r: Reader) -> Vec<u8> needs { workspace.fs.Files } {
+    let skills: Vec<Skill> = []
+    let vendors: [str; 2] = [".claude/skills", ".agents/skills"]
+    for vendor in vendors {
+        if !r.home.is_empty() { add_skills(mut r, mut skills, under(r.home, vendor)) }
+        for i in 0..(r.repository ?? r.folders.len()) {
+            let root = under(r.folders[i], vendor)
+            add_skills(mut r, mut skills, root)
+        }
+    }
+    let out: Vec<u8> = []
+    if skills.is_empty() { return out }
+    out.push_bytes(CLAUDE_SKILLS)
+    for i in 0..skills.len() {
+        let s = skills[i]
+        let line = core.text.concat(["\n- ", s.name, ": ", s.description, " (file: ", s.path, ")"])
+        if out.len() + line.len() > MAX_LISTING {
+            push_omitted(mut out, skills.len() - i)
+            break
+        }
+        out.push_bytes(line)
+    }
+    out
+}
+
+/// Adds the skills of one folder, each named by its own folder. The first of a name wins.
+fn add_skills(mut r: Reader, mut skills: Vec<Skill>, root: [u8]) needs { workspace.fs.Files } {
+    for relative in r.scan(root, .Skills) {
+        let .Some(name) = parent_of(relative) else { continue }
+        if skills.find_index({ s => s.name[..] == name }) is .Some(_) { continue }
+        if skills.len() >= MAX_SKILLS { return }
+        let path = under(root, relative)
+        let .Some(file) = r.text(path, MAX_FILE) else { continue }
+        let front = front_matter(file)
+        let head = front.head ?? ""
+        if core.text.eq_ignore_case(value(head, "disable-model-invocation") ?? b"", "true") { continue }
+        let description = value(head, "description") ?? b""
+        if description.is_empty() { description = first_line(front.body).to_vec() }
+        if value(head, "when_to_use") is .Some(when) && !when.is_empty() {
+            description = core.text.concat([description, " - ", when])
+        }
+        skills.push(Skill { name: name.to_vec(), description: shorten(description), path })
+    }
+}
+
+/// The first line with text, without the marks of a heading.
+fn first_line(body: [u8]) -> [u8] from { body } {
+    let at: u64 = 0
+    while at < body.len() {
+        let end = std.bytes.find_byte(body, at, body.len(), '\n')
+        let line = trimmed(body[at..end])
+        let from: u64 = 0
+        while from < line.len() && line[from] == '#' { from += 1 }
+        let text = trimmed(line[from..])
+        if !text.is_empty() { return text }
+        at = end + 1
+    }
+    body[..0]
+}
+
+/// A description of at most `MAX_DESCRIPTION` characters, cut before an ellipsis.
+fn shorten(move text: Vec<u8>) -> Vec<u8> {
+    let count: u64 = 0
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        at += core.text.width(text[at])
+        count += 1
+        if count == MAX_DESCRIPTION - 1 { end = at }
+    }
+    if count <= MAX_DESCRIPTION { return text }
+    text.truncate(end)
+    text.push_bytes("\u{2026}")
+    text
+}

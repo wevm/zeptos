@@ -1,5 +1,5 @@
 //! Kill `run_on_hand` calls at any moment (`specs/017-offload`, O1 to O6). The steps are the real
-//! ones: `core.offload` plans them and `offload.sh` runs in bash over real git clones, one process
+//! ones: the library plans them and `offload.sh` runs in bash over real git clones, one process
 //! group per step, which the sim ends with SIGKILL after a random time.
 //!
 //! Each seed takes 2 to 5 calls, each from a clone of its own, that run one command at once on one
@@ -20,11 +20,11 @@
 //! On every clone the user's HEAD, branches, stash, index and ignored files must read the same at
 //! the end.
 const std = @import("std");
-const core = @import("core");
+const host = @import("host");
 const sim_io = @import("io.zig");
 const Io = std.Io;
 const Dir = Io.Dir;
-const offload = core.offload;
+const offload = host.protocol.offload;
 const assert = std.debug.assert;
 
 const max_calls = 5;
@@ -191,14 +191,11 @@ const Caller = struct {
         const random = rng.random();
         const here = try arena.print("{s}/here{d}", .{ w.root, c.index });
         const log = try w.path(arena, &.{"log"});
-        var call: offload.Call = .init(arena, .{
-            .command = try arena.print("k={d} L='{s}'\n{s}", .{ c.name, log, command }),
-            .hand = "cloud",
-            .here = here,
-            .there = try w.path(arena, &.{"there"}),
-            .key = random.int(u64),
-        });
-        var step = try call.next(arena, "", false);
+        const line = try arena.print("k={d} L='{s}'\n{s}", .{ c.name, log, command });
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .command = line, .hand = "cloud" }, .{});
+        const call: offload.Run = try .open(input, "here", random.int(u64));
+        defer call.close();
+        var step = try call.start(arena, here, try w.path(arena, &.{"there"}));
         for (0..256) |n| {
             const next = switch (step) {
                 .done => |done| {
@@ -209,7 +206,7 @@ const Caller = struct {
                 },
                 .call => |next| next,
             };
-            const phase = call.phase;
+            const phase = try phaseOf(arena, next.input);
             // The user edits a file that the command changed too, before the changes come back.
             if (phase == .land and !c.calm and random.boolean()) {
                 try w.write(arena, &.{ here[w.root.len + 1 ..], "/user.txt" }, "mine\n");
@@ -230,6 +227,15 @@ const Caller = struct {
             step = try call.next(arena, reply orelse "The connection to the hand was lost.", reply == null);
         }
         return error.NoProgress;
+    }
+
+    /// The step of `offload.sh` that `input` runs, which its first argument names.
+    fn phaseOf(arena: std.mem.Allocator, input: []const u8) !enum { run, land, other } {
+        const Input = struct { argv: []const []const u8 };
+        const parsed = try std.json.parseFromSliceLeaky(Input, arena, input, .{ .ignore_unknown_fields = true });
+        const name = parsed.argv[4];
+        if (std.mem.eql(u8, name, "run")) return .run;
+        return if (std.mem.eql(u8, name, "land")) .land else .other;
     }
 
     /// The call no longer holds the others back.

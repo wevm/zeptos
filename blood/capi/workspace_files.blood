@@ -1,0 +1,123 @@
+// The host's filesystem behind the `zw_fs_*` imports (workspace.c). Each answers a status: the length of
+// its answer, -1 for a path that does not exist, and -2 - n for a failure whose text takes n bytes.
+//
+// `host` is what the C side reaches the host by. Each call passes it on, since a host may run the calls
+// of several workspaces at once, on threads or on fibers of one thread.
+namespace capi
+
+extern service HostFiles {
+    fn real_path(host: u64, path: [u8], mut out: [u8]) -> i32 = "zeptos_blood_fs_real_path"
+    fn stat(host: u64, path: [u8], follow: u32, mut out: [u8]) -> i32 = "zeptos_blood_fs_stat"
+    fn read_link(host: u64, path: [u8], mut out: [u8]) -> i32 = "zeptos_blood_fs_read_link"
+    fn read(host: u64, path: [u8], offset: u64, max: u32, mut out: [u8]) -> i32 = "zeptos_blood_fs_read"
+    fn list(host: u64, path: [u8], mut out: [u8]) -> i32 = "zeptos_blood_fs_list"
+    fn make_path(host: u64, path: [u8], mut out: [u8]) -> i32 = "zeptos_blood_fs_make_path"
+    fn write_atomic(host: u64, path: [u8], data: [u8], mut out: [u8]) -> i32 = "zeptos_blood_fs_write_atomic"
+    fn remove(host: u64, path: [u8], mut out: [u8]) -> i32 = "zeptos_blood_fs_remove"
+}
+
+/// The room of a first answer, which holds any failure's text. A longer answer takes a second call.
+const FIRST_ROOM: u64 = 4096
+const MAX_ATTEMPTS: u64 = 3
+
+fn other(text: str) -> workspace.fs.Problem { .Other(std.bytes.of_str(text)) }
+
+/// The length of the answer that `status` names, or the failure whose text starts `out`.
+fn length_of(status: i32, out: [u8]) -> u64 fails { workspace.fs.Problem } {
+    if status == -1 { fail .NotFound }
+    if status < 0 {
+        let n = (-(status.to_i64() + 2)).to_u64()
+        fail .Other(workspace.fs.describe(out[..std.num.min(n, out.len())]))
+    }
+    status.to_u64()
+}
+
+/// One call of a primitive that answers bytes.
+enum Ask {
+    RealPath
+    Stat(u32)
+    ReadLink
+    List
+    MakePath
+    Write([u8])
+    Remove
+}
+
+/// Asks the host, and asks again with more room when the answer does not fit.
+fn ask(host: u64, a: Ask, path: [u8]) -> Vec<u8> needs { HostFiles } fails { workspace.fs.Problem } {
+    let room = FIRST_ROOM
+    for _ in 0..MAX_ATTEMPTS {
+        let out: Vec<u8> = std.Vec.zeroed_u8(room)
+        let status = match a {
+            .RealPath => HostFiles.real_path(host, path, mut out),
+            .Stat(follow) => HostFiles.stat(host, path, follow, mut out),
+            .ReadLink => HostFiles.read_link(host, path, mut out),
+            .List => HostFiles.list(host, path, mut out),
+            .MakePath => HostFiles.make_path(host, path, mut out),
+            .Write(data) => HostFiles.write_atomic(host, path, data, mut out),
+            .Remove => HostFiles.remove(host, path, mut out),
+        }
+        let n = length_of(status, out)?
+        if n <= room {
+            out.truncate(n)
+            return out
+        }
+        room = n
+    }
+    fail other("the host's answer kept growing")
+}
+
+fn number(b: [u8], at: u64, count: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..count { v = v | b[at + i].to_u64() << (i * 8) }
+    v
+}
+
+layer Disk(host: u64): workspace.fs.Files needs { HostFiles } {
+    fn real_path(path: [u8]) -> Vec<u8> fails { workspace.fs.Problem } { ask(host, .RealPath, path)? }
+
+    fn stat(path: [u8], follow: bool) -> workspace.fs.Stat fails { workspace.fs.Problem } {
+        let b = ask(host, .Stat(if follow { 1 } else { 0 }), path)?
+        if b.len() != 24 { fail other("the host's stat answer is not 24 bytes") }
+        workspace.fs.Stat {
+            kind: match number(b, 0, 4) { 0 => .File, 1 => .Directory, 2 => .Link, _ => .Other }
+            size: number(b, 8, 8)
+            modified: number(b, 16, 8).to_i64()
+        }
+    }
+
+    fn read_link(path: [u8]) -> Vec<u8> fails { workspace.fs.Problem } { ask(host, .ReadLink, path)? }
+
+    fn read(path: [u8], offset: u64, mut out: [u8]) -> u64 fails { workspace.fs.Problem } {
+        let most = out.len().to_u32()
+        if out.len() >= FIRST_ROOM {
+            let status = HostFiles.read(host, path, offset, most, mut out)
+            let n = length_of(status, out)?
+            if n > out.len() { fail other("the host read more than it was asked for") }
+            return n
+        }
+        // A short read still has room for a failure's text.
+        let scratch: Vec<u8> = std.Vec.zeroed_u8(FIRST_ROOM)
+        let status = HostFiles.read(host, path, offset, most, mut scratch)
+        let n = length_of(status, scratch)?
+        if n > out.len() { fail other("the host read more than it was asked for") }
+        for i in 0..n { out[i] = scratch[i] }
+        n
+    }
+
+    fn list(path: [u8]) -> Vec<Vec<u8>> fails { workspace.fs.Problem } {
+        let names = ask(host, .List, path)?
+        let out: Vec<Vec<u8>> = []
+        let at: u64 = 0
+        while at < names.len() {
+            let end = std.bytes.find_byte(names, at, names.len(), 0)
+            if end > at { out.push(names[at..end].to_vec()) }
+            at = end + 1
+        }
+        out
+    }
+
+    fn make_path(path: [u8]) fails { workspace.fs.Problem } { let _ = ask(host, .MakePath, path)? }
+    fn write_atomic(path: [u8], bytes: [u8]) fails { workspace.fs.Problem } { let _ = ask(host, .Write(bytes), path)? }
+    fn remove(path: [u8]) fails { workspace.fs.Problem } { let _ = ask(host, .Remove, path)? }
+}

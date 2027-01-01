@@ -379,7 +379,7 @@ fn build(
     ) != null and std.mem.indexOf(u8, result.stderr, "compile ") != null) {
         return .{ .end = .unbuilt, .stderr = result.stderr };
     }
-    // tools/library.sh prints this line when the Blood sources do not compile.
+    // tests/traces/library.sh prints this line when the Blood sources do not compile.
     if (std.mem.indexOf(u8, result.stderr, "library: blood does not build") != null) {
         return .{ .end = .unbuilt, .stderr = result.stderr };
     }

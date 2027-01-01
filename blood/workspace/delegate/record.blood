@@ -1,0 +1,95 @@
+// What a delegated command changed: the scratch tree that it left, as Zembed's `fs.changes` reports it
+// from a sandbox that started from the base and made the command's edits. Ported from
+// src/workspace/record.zig at 1ae7751b, and proved in specs/012-delegate/lean/Record.lean for any base
+// and any tree (law G6).
+//
+// Zembed's merge reads a path that a record omits as the mount's own, and the base names enough:
+// - Its deletions, moves and folder modes stay, unless the command took the folder away.
+// - A path of the base that the command removed or replaced joins `deleted`. Otherwise a file that the
+//   mount holds under an edit of the cell would show again.
+// - A folder that the base only edits below is the mount's, so it never reads as one the command made.
+namespace workspace.delegate
+
+/// The mode of a file that the command made, 0o644.
+const NEW_FILE: u32 = 420
+
+struct File { path: Vec<u8>, data: Vec<u8>, mode: u32 = NEW_FILE }
+struct Link { path: Vec<u8>, target: Vec<u8> }
+struct Mode { path: Vec<u8>, mode: u32 }
+struct Move { from: Vec<u8>, to: Vec<u8> }
+
+/// Changes as they travel, with the bytes of each file in base64.
+struct Changes {
+    files: Vec<File> = []
+    directories: Vec<Vec<u8>> = []
+    deleted: Vec<Vec<u8>> = []
+    links: Vec<Link> = []
+    modes: Vec<Mode> = []
+    moved: Vec<Move> = []
+    version: Option<Vec<u8>> = .None
+}
+
+/// What stands at a path of a tree.
+@derive(Copy, Eq)
+enum Kind {
+    File
+    Link
+    Folder
+}
+
+/// The kind of each path that `c` itself names.
+fn kinds_of(c: Changes) -> std.OrderedMap<Vec<u8>, Kind> {
+    let out: std.OrderedMap<Vec<u8>, Kind> = std.OrderedMap.new()
+    for path in c.directories { out.insert(path.clone(), .Folder) }
+    for f in c.files { out.insert(f.path.clone(), .File) }
+    for l in c.links { out.insert(l.path.clone(), .Link) }
+    out
+}
+
+/// Adds each folder above `path`, the nearest first.
+fn add_above(mut kinds: std.OrderedMap<Vec<u8>, Kind>, path: [u8]) {
+    let end = std.bytes.rfind_byte(path, '/') ?? 0
+    while end > 0 {
+        kinds.insert(path[..end].to_vec(), .Folder)
+        end = std.bytes.rfind_byte(path[..end], '/') ?? 0
+    }
+}
+
+/// Whether the command removed or replaced a path that began as `kind`. A folder that is gone needs no
+/// mark: the base's own ends with it, and the mount's may hold files that the command never saw.
+fn is_dropped(kind: Kind, now: Option<Kind>) -> bool { match now { .Some(k) => k != kind, .None => kind != .Folder } }
+
+fn kind_at(kinds: std.OrderedMap<Vec<u8>, Kind>, path: Vec<u8>) -> Option<Kind> { kinds.get_cloned(path) }
+
+/// The changes against the mount of a tree that started from `base` and now holds `tree`.
+fn record(base: Changes, move tree: Changes) -> Changes {
+    let made = kinds_of(base)
+    let now = kinds_of(tree)
+    // The folders that stand in the tree for one of the mount's: those above an entry of the base, and
+    // the target of a move.
+    let mounted: std.OrderedMap<Vec<u8>, Kind> = std.OrderedMap.new()
+    made.for_each { path, _ => add_above(mut mounted, path) }
+    for m in base.moved {
+        add_above(mut mounted, m.to)
+        mounted.insert(m.to.clone(), .Folder)
+    }
+    let out = Changes { deleted: base.deleted.clone(), version: base.version.clone() }
+    made.for_each { path, kind => if is_dropped(kind, kind_at(now, path)) { out.deleted.push(path.clone()) } }
+    mounted.for_each { path, _ =>
+        if kind_at(made, path) is .None && is_dropped(.Folder, kind_at(now, path)) { out.deleted.push(path.clone()) }
+    }
+    for path in tree.directories {
+        if kind_at(mounted, path) is .None || kind_at(made, path) is .Some(_) { out.directories.push(path.clone()) }
+    }
+    for m in base.moved { if kind_at(now, m.to) == .Some(Kind.Folder) { out.moved.push(m.clone()) } }
+    for m in base.modes {
+        if kind_at(made, m.path) is .None || kind_at(now, m.path) == .Some(Kind.Folder) { out.modes.push(m.clone()) }
+    }
+    // A file of the base keeps its mode. The last entry of a path counts.
+    let modes: std.OrderedMap<Vec<u8>, u32> = std.OrderedMap.new()
+    for f in base.files { modes.insert(f.path.clone(), f.mode) }
+    out.links = tree.links
+    out.files = tree.files
+    for f in mut out.files { f.mode = modes.get_cloned(f.path) ?? NEW_FILE }
+    out
+}

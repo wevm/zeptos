@@ -1,0 +1,302 @@
+// The input of a tool call: a JSON object checked against the tool's schema, where a number may come as
+// a string. The schemas are those of src/core/harness/claude/tools.json, and each has
+// `additionalProperties: false`.
+namespace workspace
+
+@derive(Copy, Eq)
+pub enum Tool {
+    Bash
+    Read
+    Write
+    Edit
+    TaskStop
+}
+
+const TOOLS: [(Tool, str); 5] = [
+    (Tool.Bash, "Bash"), (Tool.Read, "Read"), (Tool.Write, "Write"), (Tool.Edit, "Edit"), (Tool.TaskStop, "TaskStop")
+]
+
+fn tool_of(name: [u8]) -> Option<Tool> {
+    for t in TOOLS { if std.bytes.eq(name, t.1) { return .Some(t.0) } }
+    .None
+}
+
+fn Tool.name(t: Tool) -> str {
+    match t { .Bash => "Bash", .Read => "Read", .Write => "Write", .Edit => "Edit", .TaskStop => "TaskStop" }
+}
+
+@derive(Copy, Eq)
+enum Type {
+    Text
+    Number
+    Whole
+    Flag
+}
+
+struct Property {
+    name: str
+    type: Type
+    required: bool = false
+}
+
+const BASH: [Property; 5] = [
+    Property { name: "command", type: .Text, required: true }
+    Property { name: "timeout", type: .Number }
+    Property { name: "description", type: .Text }
+    Property { name: "run_in_background", type: .Flag }
+    Property { name: "dangerouslyDisableSandbox", type: .Flag }
+]
+const READ: [Property; 5] = [
+    Property { name: "file_path", type: .Text, required: true }
+    Property { name: "offset", type: .Whole }
+    Property { name: "limit", type: .Whole }
+    Property { name: "pages", type: .Text }
+    Property { name: "allow_large", type: .Flag }
+]
+const WRITE: [Property; 2] = [
+    Property { name: "file_path", type: .Text, required: true }
+    Property { name: "content", type: .Text, required: true }
+]
+const EDIT: [Property; 4] = [
+    Property { name: "file_path", type: .Text, required: true }
+    Property { name: "old_string", type: .Text, required: true }
+    Property { name: "new_string", type: .Text, required: true }
+    Property { name: "replace_all", type: .Flag }
+]
+const TASK_STOP: [Property; 2] = [Property { name: "task_id", type: .Text }, Property { name: "shell_id", type: .Text }]
+
+/// A JSON value. A text stays in the document, which holds up to a whole file.
+@derive(Copy)
+enum Value {
+    Null
+    Flag(bool)
+    Whole(i64)
+    Real(f64)
+    /// A number that neither an `i64` nor a finite float holds.
+    Big
+    Text
+    Array
+    Object
+}
+
+struct Member { node: u32, value: Value }
+
+/// The members of an input, each key once with its last value, at the place of its first.
+pub struct Input {
+    doc: core.json.Doc
+    members: Vec<Member>
+}
+
+/// An answer to the model.
+pub struct Reply {
+    pub text: Vec<u8>
+    pub is_error: bool = false
+    /// The task file holds output that the answer cut, so the host keeps it.
+    pub keep_output: bool = false
+}
+
+fn refusal(move text: Vec<u8>) -> Reply { Reply { text, is_error: true } }
+
+fn value_of(d: core.json.Doc, n: u32) -> Value {
+    match d.kind(n) {
+        .Null => .Null,
+        .False => .Flag(false),
+        .True => .Flag(true),
+        .String => .Text,
+        .Array => .Array,
+        .Object => .Object,
+        .Number => number_of(d.text(n)),
+    }
+}
+
+/// A number as Zig's `std.json` reads it: a fraction, an exponent or `-0` makes a float.
+fn number_of(text: [u8]) -> Value {
+    if text != b"-0" && std.bytes.find_byte3(text, 0, text.len(), '.', 'e', 'E') == text.len() {
+        let n: Option<i64> = try std.num.parse_i64_bytes(text)
+        return match n { .Some(n) => .Whole(n), .None => .Big }
+    }
+    match try std.num.parse_f64_bytes(text) { .Ok(f) => if f.is_finite() { .Real(f) } else { .Big }, .Err(_) => .Big }
+}
+
+/// The number that a string holds, or none. A whole number stays whole.
+fn numeric(text: [u8]) -> Option<Value> {
+    let t = core.text.trim_space(text)
+    if !is_float(t) { return .None }
+    let n: Option<i64> = try std.num.parse_i64_bytes(if t[0] == '+' { t[1..] } else { t })
+    if n is .Some(whole) { return .Some(.Whole(whole)) }
+    match try std.num.parse_f64_bytes(t) { .Ok(f) => if f.is_finite() { .Some(.Real(f)) } else { .None }, .Err(_) => .None }
+}
+
+/// Whether `t` is a sign, digits with a dot anywhere, and an exponent, as Zig's `parseFloat` reads it.
+pub fn is_float(t: [u8]) -> bool {
+    let i: u64 = if !t.is_empty() && (t[0] == '-' || t[0] == '+') { 1 } else { 0 }
+    let digits: u64 = 0
+    let dots: u64 = 0
+    while i < t.len() && (core.json.is_digit(t[i]) || t[i] == '.') {
+        if t[i] == '.' { dots += 1 } else { digits += 1 }
+        i += 1
+    }
+    if digits == 0 || dots > 1 { return false }
+    if i == t.len() { return true }
+    if t[i] != 'e' && t[i] != 'E' { return false }
+    i += 1
+    if i < t.len() && (t[i] == '-' || t[i] == '+') { i += 1 }
+    if i == t.len() { return false }
+    while i < t.len() && core.json.is_digit(t[i]) { i += 1 }
+    i == t.len()
+}
+
+fn Value.is_number(v: Value) -> bool { v is .Whole(_) | .Real(_) | .Big }
+
+fn Value.name(v: Value) -> str {
+    match v {
+        .Null => "null",
+        .Flag(_) => "boolean",
+        .Whole(_) | .Real(_) | .Big => "number",
+        .Text => "string",
+        .Array => "array",
+        .Object => "object",
+    }
+}
+
+/// What a schema calls the type that `v` should have had, or none when it fits.
+fn Type.refuses(t: Type, v: Value) -> Option<str> {
+    match t {
+        .Text => if v is .Text { .None } else { .Some("string") },
+        .Flag => if v is .Flag(_) { .None } else { .Some("boolean") },
+        .Number => if v.is_number() { .None } else { .Some("number") },
+        .Whole => {
+            if !v.is_number() { return .Some("number") }
+            if v is .Real(f) && f.floor() != f { .Some("int") } else { .None }
+        },
+    }
+}
+
+fn Input.find(p: Input, name: [u8]) -> Option<u64> {
+    for i in 0..p.members.len() { if p.doc.key(p.members[i].node) == name { return .Some(i) } }
+    .None
+}
+
+fn Input.has(p: Input, name: [u8]) -> bool { p.find(name) is .Some(_) }
+
+fn Input.is_object(p: Input) -> bool { p.doc.kind(core.json.ROOT) == .Object }
+
+/// The text member `name`.
+fn Input.text(p: Input, name: [u8]) -> Option<[u8]> from { p } {
+    let i = p.find(name)?
+    if p.members[i].value is .Text { .Some(p.doc.text(p.members[i].node)) } else { .None }
+}
+
+fn Input.flag(p: Input, name: [u8]) -> bool {
+    match p.find(name) { .Some(i) => p.members[i].value is .Flag(b) && b, .None => false }
+}
+
+/// The member `name` as a whole number, a float rounded down, or `refusal` for one out of range.
+fn Input.unsigned(p: Input, name: [u8], refusal: str) -> Option<u64> fails { Failed } {
+    let .Some(i) = p.find(name) else { return .None }
+    let n: Option<u64> = match p.members[i].value {
+        .Whole(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        .Real(f) => if f >= 0.0 && f < 18446744073709551616.0 { .Some(f.to_u64()) } else { .None },
+        .Big => core.json.plain_uint(p.doc.text(p.members[i].node), std.u64.MAX),
+        _ => .None,
+    }
+    if n is .None { fail Failed { text: std.bytes.of_str(refusal) } }
+    n
+}
+
+/// As `unsigned`, with a negative number.
+fn Input.signed(p: Input, name: [u8], refusal: str) -> Option<i64> fails { Failed } {
+    let .Some(i) = p.find(name) else { return .None }
+    match p.members[i].value {
+        .Whole(n) => { return .Some(n) },
+        .Real(f) => if f >= -9223372036854775808.0 && f < 9223372036854775808.0 { return .Some(f.floor().to_i64()) },
+        _ => {},
+    }
+    fail Failed { text: std.bytes.of_str(refusal) }
+}
+
+/// Reads the input of `tool`, or answers why it does not fit its schema.
+fn admit(tool: Tool, text: [u8]) -> Input fails { Reply } {
+    let doc = (core.json.parse(text) catch { core.json.Malformed => fail refusal(unparsed(tool, text)) })
+    let p = Input { members: members_of(doc), doc }
+    if p.doc.kind(core.json.ROOT) == .Object {
+        let issues = match tool {
+            .Bash => p.check(BASH),
+            .Read => p.check(READ),
+            .Write => p.check(WRITE),
+            .Edit => p.check(EDIT),
+            .TaskStop => p.check(TASK_STOP),
+        }
+        if !issues.is_empty() {
+            let out = core.text.concat([
+                "<tool_use_error>InputValidationError: ", tool.name(), " failed due to the following "
+                if issues.len() > 1 { "issues:" } else { "issue:" }
+            ])
+            for issue in issues {
+                out.push('\n')
+                out.push_bytes(issue)
+            }
+            out.push_bytes("</tool_use_error>")
+            fail refusal(out)
+        }
+    }
+    p
+}
+
+fn members_of(d: core.json.Doc) -> Vec<Member> {
+    let out: Vec<Member> = []
+    if d.kind(core.json.ROOT) != .Object { return out }
+    let unique = !d.repeats(core.json.ROOT)
+    let m = d.first(core.json.ROOT)
+    while m is .Some(at) {
+        let member = Member { node: at, value: value_of(d, at) }
+        let earlier = if unique { Option<u64>.None } else { out.find_index { o => d.key(o.node) == d.key(at) } }
+        match earlier {
+            .Some(i) => { out[i] = member },
+            .None => out.push(member),
+        }
+        m = d.next(core.json.ROOT, at)
+    }
+    out
+}
+
+/// Turns numeric strings into numbers, and returns what does not fit the properties.
+fn Input.check(mut p: Input, properties: [Property]) -> Vec<Vec<u8>> {
+    let issues: Vec<Vec<u8>> = []
+    for q in properties {
+        if q.required && !p.has(q.name) { issues.push(core.text.concat(["The required parameter `", q.name, "` is missing"])) }
+    }
+    for m in p.members {
+        let key = p.doc.key(m.node)
+        let known = false
+        for q in properties { known = known || std.bytes.eq(key, q.name) }
+        if !known { issues.push(core.text.concat(["An unexpected parameter `", key, "` was provided"])) }
+    }
+    for q in properties {
+        let .Some(i) = p.find(q.name) else { continue }
+        if (q.type == .Number || q.type == .Whole) && p.members[i].value is .Text {
+            let read = numeric(p.doc.text(p.members[i].node))
+            if read is .Some(number) { p.members[i].value = number }
+        }
+        let v = p.members[i].value
+        if q.type.refuses(v) is .Some(wanted) {
+            issues.push(core.text.concat([
+                "The parameter `", q.name, "` type is expected as `", wanted, "` but provided as `", v.name(), "`"
+            ]))
+        }
+    }
+    issues
+}
+
+const SHOWN_UNITS: u64 = 200
+
+/// The answer to an input that is not JSON.
+fn unparsed(tool: Tool, raw: [u8]) -> Vec<u8> {
+    let text = std.bytes.is_valid_utf8(raw)
+    let shown: [u8] = if text { core.text.utf16_prefix(raw, SHOWN_UNITS) } else { raw[..std.num.min(raw.len(), SHOWN_UNITS)] }
+    core.text.concat([
+        "<tool_use_error>InputValidationError: ", tool.name(), " was called with input that could not be parsed as JSON.\nYou sent (first "
+        core.text.decimal(if text { core.text.utf16_len(shown) } else { shown.len() }), " of ", core.text.decimal(raw.len()), " bytes): ", shown
+        "\nCommon causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.</tool_use_error>"
+    ])
+}

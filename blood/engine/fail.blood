@@ -68,8 +68,8 @@ fn Engine.refused(mut e: Engine) {
     }
     // The API refuses a server summary as an invalid request, so `compact.md` asks for one, and from then on when
     // it names compaction.
-    if e.comp.running is .Some(s) && s.server && e.on(.Claude) && status == 400 && holds(body, b"invalid_request_error") {
-        if holds(body, b"compaction") { e.comp.refused = true }
+    if e.comp.running is .Some(s) && s.server && e.on(.Claude) && status == 400 && core.text.contains(body, b"invalid_request_error") {
+        if core.text.contains(body, b"compaction") { e.comp.refused = true }
         e.fall_back()
         return
     }
@@ -88,8 +88,6 @@ fn Engine.refused(mut e: Engine) {
     }
     e.attempt_failed(cause, label, body)
 }
-
-fn holds(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }
 
 /// The request never got an answer, or the stream broke.
 fn Engine.transport_failed(mut e: Engine, cause: core.retry.Cause, detail: [u8]) {

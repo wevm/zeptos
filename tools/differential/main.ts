@@ -7,6 +7,7 @@
  * prints the last N calls before a difference too.
  * @module
  */
+import * as Crypto from 'node:crypto'
 import * as Fs from 'node:fs'
 import * as Path from 'node:path'
 
@@ -22,6 +23,7 @@ const port = Module.load(Fs.readFileSync(blood), suite)
 const random = Random.create(Number(seed))
 
 const results = new Map<string, Set<string>>()
+const words = new Map<string, number>()
 let made = 0
 const calls = suite.calls(random)[Symbol.iterator]()
 // The calls before this one, for a failure that an earlier call led to.
@@ -44,9 +46,16 @@ while (!next.done && made < Number(count)) {
   }
 
   const seen = results.get(call.name) ?? new Set()
-  results.set(call.name, seen.add(wanted.shown))
+  // A digest stands for each result, since whole requests would fill the memory.
+  results.set(call.name, seen.add(Crypto.hash('sha1', wanted.shown)))
+  if (suite.words)
+    for (const [word] of wanted.shown.matchAll(suite.words)) {
+      const key = `${call.name} ${word}`
+      words.set(key, (words.get(key) ?? 0) + 1)
+    }
   next = calls.next(wanted)
 }
 
 console.log(`${made} equal calls, seed ${seed}`)
 for (const [call, seen] of [...results].sort()) console.log(`  ${call}: ${seen.size} different results`)
+for (const [word, count] of [...words].sort()) console.log(`  ${word}: ${count}`)

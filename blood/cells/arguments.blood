@@ -1,0 +1,190 @@
+// The arguments of `exec` and `wait`, and the texts that refuse them. Ports `parseSource`,
+// `parseExecArguments` and `parseWait` of src/core/codemode.zig at 1ae7751b.
+//
+// The refusals are those of Codex CLI, except that one for malformed JSON names the error of Zig's
+// `std.json` and no position.
+namespace cells
+
+/// A call that no cell runs for.
+pub struct Refused {
+    pub text: Vec<u8>
+    /// The call receives the text alone, and not as the report of a failed script.
+    pub plain: bool
+}
+
+/// What an `exec` call runs.
+struct Source {
+    code: Vec<u8>
+    yield_ms: Option<u64>
+}
+
+/// The arguments of a `wait` call.
+@derive(Copy)
+pub struct Wait {
+    pub id: u64
+    pub yield_ms: Option<u64> = .None
+    pub terminate: bool = false
+}
+
+const PRAGMA: [u8; 9] = b"// @exec:"
+const WHITESPACE: [u8; 6] = b" \t\n\r\x0b\x0c"
+/// The largest integer that a JavaScript number holds exactly.
+const MAX_SAFE: u64 = 9_007_199_254_740_991
+
+fn refused(parts: [str]) -> Refused {
+    let text: Vec<u8> = []
+    for part in parts { text.push_bytes(part) }
+    Refused { text, plain: false }
+}
+
+/// A refusal that quotes `value`, which need not be UTF-8.
+fn refused_value(before: str, value: [u8], after: str) -> Refused {
+    let text: Vec<u8> = std.bytes.of_str(before)
+    text.push_bytes(value)
+    text.push_bytes(after)
+    Refused { text, plain: false }
+}
+
+/// What `std.json` calls the fault of `text`.
+fn fault(text: [u8]) -> str { if core.json.is_cut(text) { "UnexpectedEndOfInput" } else { "SyntaxError" } }
+
+fn is_blank(text: [u8]) -> bool { core.text.trim(text, WHITESPACE).is_empty() }
+
+fn is_object(d: core.json.Doc) -> bool { d.kind(core.json.ROOT) == .Object }
+
+/// Whether `text` starts as a JSON value that is no object, which counts before any later fault.
+fn starts_other(text: [u8]) -> bool {
+    let i = core.json.skip_space(text, 0)
+    i < text.len() && (core.json.is_digit(text[i]) || core.text.holds(b"[\"-tfn", text[i]))
+}
+
+/// The source of a freeform `exec` call: JavaScript, after an optional first line `// @exec: {..}`.
+fn parse_source(input: [u8]) -> Source fails { Refused } {
+    if is_blank(input) {
+        fail refused(["exec expects raw JavaScript source text (non-empty). Provide JS only, optionally with first-line `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 1000}`."])
+    }
+    let newline = std.bytes.find_byte(input, 0, input.len(), '\n')
+    let first = core.text.trim(input[..newline], WHITESPACE)
+    if !first.starts_with(PRAGMA) { return Source { code: input.to_vec(), yield_ms: .None } }
+    let rest: [u8] = if newline < input.len() { input[newline + 1..] } else { b"" }
+    if is_blank(rest) { fail refused(["exec pragma must be followed by JavaScript source on subsequent lines"]) }
+    let supported = "supported fields `yield_time_ms` and `max_output_tokens`"
+    let directive = core.text.trim(first[PRAGMA.len()..], WHITESPACE)
+    if directive.is_empty() || starts_other(directive) { fail refused(["exec pragma must be a JSON object with ", supported]) }
+    let .Ok(d) = try core.json.parse(directive) else {
+        fail refused(["exec pragma must be valid JSON with ", supported, ": ", fault(directive)])
+    }
+    let source = Source { code: rest.to_vec(), yield_ms: .None }
+    let next = d.first(core.json.ROOT)
+    while next is .Some(at) {
+        next = d.next(core.json.ROOT, at)
+        let yields = d.key(at) == b"yield_time_ms"
+        if !yields && d.key(at) != b"max_output_tokens" {
+            fail refused_value("exec pragma only supports `yield_time_ms` and `max_output_tokens`; got `", d.key(at), "`")
+        }
+        if d.kind(at) == .Null { continue }
+        let .Some(n) = integer(d, at) else {
+            fail refused_value(if yields { "exec pragma field `yield_time_ms` must be a non-negative safe integer, got " } else { "exec pragma field `max_output_tokens` must be a non-negative safe integer, got " }, d.raw(at), "")
+        }
+        if yields { source.yield_ms = .Some(n) }
+    }
+    source
+}
+
+fn plain(text: str) -> Refused { Refused { text: std.bytes.of_str(text), plain: true } }
+
+/// The source of an `exec` call of the claude harness, `{code, yield_time_ms, max_output_tokens}`. The
+/// numbers act as the pragma, and a call that also has a pragma is refused, since the two could differ.
+fn parse_exec(input: [u8]) -> Source fails { Refused } {
+    let .Ok(d) = try core.json.parse(input) else { fail plain("exec requires a `code` string") }
+    if !is_object(d) { fail plain("exec requires a `code` string") }
+    let code: Option<u32> = .None
+    let yield_ms: Option<u64> = .None
+    let given = false
+    let next = d.first(core.json.ROOT)
+    while next is .Some(at) {
+        next = d.next(core.json.ROOT, at)
+        if d.key(at) == b"code" {
+            code = if d.kind(at) == .String { .Some(at) } else { .None }
+            continue
+        }
+        let yields = d.key(at) == b"yield_time_ms"
+        if !yields && d.key(at) != b"max_output_tokens" || d.kind(at) == .Null { continue }
+        let .Some(n) = integer(d, at) else {
+            let wrong = refused_value(if yields { "exec argument `yield_time_ms`: expected a non-negative safe integer, got " } else { "exec argument `max_output_tokens`: expected a non-negative safe integer, got " }, d.raw(at), "")
+            wrong.plain = true
+            fail wrong
+        }
+        given = true
+        if yields { yield_ms = .Some(n) }
+    }
+    let .Some(at) = code else { fail plain("exec requires a `code` string") }
+    if given && core.text.trim(d.text(at), WHITESPACE).starts_with(PRAGMA) {
+        fail plain("exec got `yield_time_ms` or `max_output_tokens` as arguments and a `// @exec:` pragma in its source; give them one way")
+    }
+    let source = parse_source(d.text(at))?
+    if given { source.yield_ms = yield_ms }
+    source
+}
+
+/// The arguments of a `wait` call.
+pub fn parse_wait(input: [u8]) -> Wait fails { Refused } {
+    if starts_other(input) { fail refused(["failed to parse wait arguments: invalid type: expected struct WaitArguments"]) }
+    let .Ok(d) = try core.json.parse(input) else { fail refused(["failed to parse wait arguments: ", fault(input)]) }
+    let id: Option<u32> = .None
+    let wait = Wait { id: 0 }
+    let next = d.first(core.json.ROOT)
+    while next is .Some(at) {
+        next = d.next(core.json.ROOT, at)
+        let key = d.key(at)
+        if key == b"cell_id" {
+            if d.kind(at) != .String && d.kind(at) != .Number {
+                fail refused_value("failed to parse wait arguments: expected an exec cell ID, got ", d.raw(at), "")
+            }
+            id = .Some(at)
+        } else if key == b"yield_time_ms" || key == b"max_tokens" {
+            let yields = key == b"yield_time_ms"
+            if d.kind(at) == .Null && !yields { continue }
+            let .Some(n) = integer(d, at) else {
+                fail refused_value("failed to parse wait arguments: expected a non-negative safe integer, got ", d.raw(at), "")
+            }
+            if yields { wait.yield_ms = .Some(n) }
+        } else if key == b"terminate" {
+            if d.kind(at) != .True && d.kind(at) != .False {
+                fail refused(["failed to parse wait arguments: invalid type: expected a boolean"])
+            }
+            wait.terminate = d.kind(at) == .True
+        }
+    }
+    let .Some(at) = id else { fail refused(["failed to parse wait arguments: missing field `cell_id`"]) }
+    let text = d.text(at)
+    match try core.text.parse_uint(text, std.u64.MAX) {
+        .Ok(n) => { wait.id = n },
+        .Err(wrong) => {
+            fail refused_value("invalid exec cell ID `", text, match wrong {
+                .Overflow => "`: number too large to fit in target type",
+                .InvalidCharacter => if text.is_empty() { "`: cannot parse integer from empty string" } else { "`: invalid digit found in string" },
+            })
+        },
+    }
+    wait
+}
+
+/// The host's clock in the answer of a `wait`, or 0.
+pub fn clock(text: [u8]) -> u64 { (try core.text.parse_uint(text, std.u64.MAX)).ok() ?? 0 }
+
+/// The value at `at` as a non-negative safe integer: a number whose fraction is zero, or a string of
+/// digits.
+fn integer(d: core.json.Doc, at: u32) -> Option<u64> {
+    let text = d.text(at)
+    let digits: [u8] = match d.kind(at) {
+        .String => core.text.trim(text, WHITESPACE),
+        .Number => {
+            let dot = std.bytes.find_byte(text, 0, text.len(), '.')
+            for i in dot + 1..text.len() { if text[i] != '0' { return .None } }
+            text[..dot]
+        },
+        _ => { return .None },
+    }
+    (try core.text.parse_uint(digits, MAX_SAFE)).ok()
+}

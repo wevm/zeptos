@@ -1,0 +1,195 @@
+// The text that a Bash call answers with: the two streams of its command, cut where they are too long.
+namespace workspace
+
+const CUT_REST: str = "the rest was not kept, so send the command's output to a file and read it in parts"
+/// A longer error keeps this many UTF-16 units of its two ends.
+const ERROR_UNITS: u64 = 10_000
+const ERROR_SLACK: u64 = 1_024
+/// The UTF-16 units of the preview of a kept file.
+const PREVIEW_UNITS: u64 = 2_000
+/// A call from a cell may not wait with a leading sleep this long.
+const BLOCKED_SLEEP: u64 = 25
+
+struct Streams { stdout: Vec<u8>, stderr: Vec<u8>, code: i32, cut: bool }
+
+/// A timeout as the text of a stopped command names it.
+fn duration(ms: u64) -> Vec<u8> {
+    if ms < 60_000 { return core.text.concat([core.text.decimal(ms / 1000), "s"]) }
+    let seconds = (ms % 60_000 + 500) / 1000
+    let minutes = ms / 60_000 + seconds / 60
+    core.text.concat([core.text.decimal(minutes), "m ", core.text.decimal(seconds % 60), "s"])
+}
+
+/// Cuts each stream to `limit` bytes, with a notice where it was cut. Returns whether either was.
+fn bound(mut r: Streams, limit: u64, rest: [u8]) -> bool {
+    let stdout = core.text.floor_prefix(r.stdout, limit).len()
+    let stderr = core.text.floor_prefix(r.stderr, limit).len()
+    let stdout_cut = stdout < r.stdout.len()
+    let stderr_cut = stderr < r.stderr.len()
+    let cut = r.cut || stdout_cut || stderr_cut
+    stderr_cut = stderr_cut || (r.cut && stderr >= limit)
+    stdout_cut = stdout_cut || (cut && (!stderr_cut || stdout >= limit))
+    r.stdout.truncate(stdout)
+    r.stderr.truncate(stderr)
+    if stdout_cut { push_cut(mut r.stdout, "stdout", rest) }
+    if stderr_cut { push_cut(mut r.stderr, "stderr", rest) }
+    cut
+}
+
+fn push_cut(mut text: Vec<u8>, stream: str, rest: [u8]) {
+    let size = core.text.decimal(text.len())
+    if !text.is_empty() && !std.bytes.ends_with(text, "\n") { text.push('\n') }
+    text.push_bytes(core.text.concat(["[", stream, " cut after its first ", size, " bytes: ", rest, "]\n"]))
+}
+
+/// The result of a direct call: its exit line, then its output, then its errors.
+fn render(r: Streams) -> Reply {
+    let out: Vec<u8> = []
+    if r.code != 0 {
+        out.push_bytes("Exit code ")
+        core.json.push_int(mut out, r.code.to_i64())
+    }
+    for stream in [r.stdout[..], r.stderr[..]] {
+        let text = without_blank_ends(stream)
+        if text.is_empty() { continue }
+        if !out.is_empty() { out.push('\n') }
+        out.push_bytes(text)
+    }
+    if r.code != 0 { return refusal(cut_error(out)) }
+    Reply { text: if out.is_empty() { b"(Bash completed with no output)" } else { out } }
+}
+
+/// `text` without its leading blank lines and its trailing white space.
+fn without_blank_ends(text: [u8]) -> [u8] from { text } {
+    let at: u64 = 0
+    while true {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        if end == text.len() || !core.text.trim_space(text[at..end]).is_empty() { break }
+        at = end + 1
+    }
+    let rest: [u8] = text[at..]
+    core.text.trim_end(rest)
+}
+
+/// A long error with its middle cut, by UTF-16 units.
+fn cut_error(move text: Vec<u8>) -> Vec<u8> {
+    let units = core.text.utf16_len(text)
+    if units <= ERROR_UNITS + ERROR_SLACK { return text }
+    let half = ERROR_UNITS / 2
+    let head = core.text.utf16_prefix(text, half)
+    let from = text.len()
+    let kept: u64 = 0
+    while from > head.len() {
+        let at = core.text.start_before(text, from)
+        let more = core.text.units(text[at])
+        if kept + more > half { break }
+        from = at
+        kept += more
+    }
+    core.text.concat([
+        head, "\n\n... [", core.text.decimal(units - core.text.utf16_len(head) - kept), " characters truncated] ...\n\n", text[from..]
+    ])
+}
+
+/// What a command that succeeded returns when its output passed the stream cap: the start of the output
+/// and where the rest is.
+fn persisted(output: [u8], file: [u8], size: u64) -> Vec<u8> {
+    // The leading blank lines go, and the first line with text keeps its indent.
+    let content = output.len() - core.text.trim_start(output).len()
+    let text = core.text.trim_end(output[(if std.bytes.rfind_byte(output[..content], '\n') is .Some(at) { at + 1 } else { 0 })..])
+    let shown = core.text.utf16_prefix(text, PREVIEW_UNITS)
+    let more = shown.len() < text.len()
+    // A cut backs off to the last line end, unless that leaves half the preview or less.
+    if more && std.bytes.rfind_byte(shown, '\n') is .Some(line) && core.text.utf16_len(shown[..line]) > PREVIEW_UNITS / 2 { shown = shown[..line] }
+    core.text.concat([
+        "<persisted-output>\nOutput too large (", core.text.size(size), "). Full output saved to: ", file, "\n\nPreview (first "
+        core.text.size(PREVIEW_UNITS), "):\n", shown, if more { "\n...\n" } else { "\n" }, "</persisted-output>"
+    ])
+}
+
+// Calls from a Code Mode cell, which read a JSON value.
+
+fn push_text(mut out: Vec<u8>, text: Option<Vec<u8>>) {
+    match text { .Some(t) => core.json.push_string(mut out, t), .None => out.push_bytes("null") }
+}
+
+/// The value of a call that completed. `kept` is the size of the task file that holds all of its output.
+fn nested_value(p: Plan, move r: Streams, kept: Option<u64>) -> Reply {
+    let rest = match kept {
+        .Some(size) => core.text.concat([
+            "the command printed ", core.text.decimal(size), " bytes in all, stdout and stderr together, and ", p.output, " holds them"
+        ]),
+        .None => std.bytes.of_str(CUT_REST),
+    }
+    let cut = bound(mut r, p.stream_cap, rest)
+    let out: Vec<u8> = b"{\"stdout\":"
+    core.json.push_string(mut out, r.stdout)
+    out.push_bytes(",\"stderr\":")
+    core.json.push_string(mut out, r.stderr)
+    out.push_bytes(",\"exit_code\":")
+    core.json.push_int(mut out, r.code.to_i64())
+    out.push_bytes(if cut { ",\"interrupted\":false,\"truncated\":true" } else { ",\"interrupted\":false,\"truncated\":false" })
+    out.push_bytes(",\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":")
+    push_text(mut out, if kept is .Some(_) { .Some(p.output.clone()) } else { .None })
+    out.push_bytes(",\"output_bytes\":")
+    match kept { .Some(size) => core.json.push_uint(mut out, size), .None => out.push_bytes("null") }
+    out.push_bytes(",\"message\":")
+    push_text(mut out, clamped_timeout(p))
+    out.push('}')
+    Reply { text: out }
+}
+
+/// The value of a call whose command now runs in the background.
+fn nested_started(p: Plan, started: [u8], output: Option<Vec<u8>>) -> Vec<u8> {
+    let message = started.to_vec()
+    if clamped_timeout(p) is .Some(text) {
+        message.push(' ')
+        message.push_bytes(text)
+    }
+    let out: Vec<u8> = b"{\"stdout\":"
+    core.json.push_string(mut out, core.text.concat([message, "\n"]))
+    out.push_bytes(",\"stderr\":\"\",\"exit_code\":null,\"interrupted\":false,\"truncated\":false,\"background\":true,\"status\":\"running\",\"task_id\":")
+    core.json.push_string(mut out, p.id)
+    out.push_bytes(",\"output_file\":")
+    push_text(mut out, output)
+    out.push_bytes(",\"output_bytes\":null,\"message\":")
+    core.json.push_string(mut out, message)
+    out.push('}')
+    out
+}
+
+/// What a call that asked for more than the longest timeout learns.
+fn clamped_timeout(p: Plan) -> Option<Vec<u8>> {
+    if p.background || p.requested_ms <= MAX_TIMEOUT_MS { return .None }
+    .Some(core.text.concat([
+        "The call asked for a timeout of ", core.text.decimal(p.requested_ms), " ms, more than the maximum of ", core.text.decimal(MAX_TIMEOUT_MS)
+        " ms, so the command had the maximum."
+    ]))
+}
+
+/// How the block names a command that starts with a sleep of at least `BLOCKED_SLEEP` seconds, or none for
+/// another command. The seconds print from their digits.
+fn leading_sleep(input: [u8]) -> Option<Vec<u8>> {
+    let command = core.text.trim_space(input)
+    let end: u64 = 0
+    while end < command.len() && !core.text.holds(b"&|;\n", command[end]) { end += 1 }
+    let tail: [u8] = command[end..]
+    if std.bytes.starts_with(tail, "&") && !std.bytes.starts_with(tail, "&&") { return .None }
+    let head = core.text.trim_space(command[..end])
+    if !std.bytes.starts_with(head, "sleep") { return .None }
+    let after: [u8] = head[5..]
+    let seconds = core.text.trim_start(after)
+    if seconds.is_empty() || seconds.len() == after.len() { return .None }
+    let dot = std.bytes.find_byte(seconds, 0, seconds.len(), '.')
+    if dot == 0 { return .None }
+    for i in 0..seconds.len() { if i != dot && !core.json.is_digit(seconds[i]) { return .None } }
+    let whole = core.text.trim_left(seconds[..dot], '0')
+    if whole.len() < 3 && (core.json.plain_uint(whole, 99) ?? 0) < BLOCKED_SLEEP { return .None }
+    let to = seconds.len()
+    while to > dot && (seconds[to - 1] == '0' || to == dot + 1) { to -= 1 }
+    let out = core.text.concat([whole, seconds[dot..to]])
+    let from: u64 = 0
+    while from < tail.len() && core.text.holds(b"&|;\n \t", tail[from]) { from += 1 }
+    let rest = core.text.trim_space(tail[from..])
+    .Some(if rest.is_empty() { core.text.concat(["standalone sleep ", out]) } else { core.text.concat(["sleep ", out, " followed by: ", rest]) })
+}

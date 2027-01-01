@@ -1,0 +1,40 @@
+// What tests/engine/engine.zig reads of an engine between two calls, past blood/engine/view.blood. tests/engine/library.sh adds this
+// file to `blood/engine` in a copy of the tree, so the shipped library holds none of it. Numbers are little endian, and a text is its
+// length in 32 bits and its bytes.
+namespace engine
+
+/// The operation the run waits for, the next operation's id, the largest output, the harness, the turn's phase and the model calls it
+/// sent, the round of a running summary plus one, the history, the number of notices, each request's id, text and files, and the
+/// running request and the waiting ones as indexes.
+pub fn Engine.push_internals(e: Engine, mut out: Vec<u8>) {
+    out.push_u64_le(e.run.waiting)
+    out.push_u64_le(e.out.next_op)
+    out.push_u32_le(e.set.max_tokens ?? 32_768)
+    push_text(mut out, std.bytes.of_str(e.set.harness.name()))
+    let phase: u32 = match e.run.turn.phase {
+        .Queued => 0,
+        .Calling => 1,
+        .Holding => 2,
+        .Stopping => 3,
+        .Tools => 4,
+        .Completed => 5,
+        .Failed => 6,
+        .Cancelled => 7,
+        .Yielded => 8,
+    }
+    out.push_u32_le(phase)
+    out.push_u32_le(e.run.turn.sent)
+    out.push_u32_le(if e.comp.running is .Some(s) { s.after + 1 } else { 0 })
+    out.push_u32_le(e.history.len().to_u32())
+    for segment in e.history { push_text(mut out, segment) }
+    out.push_u32_le(e.notices.len().to_u32())
+    out.push_u32_le(e.requests.len().to_u32())
+    for r in e.requests {
+        push_text(mut out, r.id)
+        push_text(mut out, r.text)
+        push_text(mut out, r.files)
+    }
+    out.push_u32_le(e.queue.running)
+    out.push_u32_le(e.queue.queue.len().to_u32())
+    for id in e.queue.queue { out.push_u32_le(id) }
+}

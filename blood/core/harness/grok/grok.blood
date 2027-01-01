@@ -1,0 +1,246 @@
+// The `grok` harness: a Grok model over xAI's Responses API, on an API key. Ports
+// src/core/harness/grok.zig at 1ae7751b.
+//
+// The texts are zeptos's own, written after a study of Grok Build, xAI's coding agent
+// (src/core/harness/grok/README.md). The request follows xAI's documentation, read on 2026-12-28:
+// - xAI has no freeform tool and no namespace, so the harness sends functions and has no Code Mode.
+// - Each reasoning item goes back unchanged in its place, which keeps the cached prefix.
+// - `reasoning.effort` and `max_output_tokens` go only when the host set them.
+// - A summary call keeps the tools with `tool_choice` none, so it reads the cached prefix. A summary keeps
+//   the newest user prompts within 20,000 tokens, as the codex harness does.
+namespace core.harness.grok
+
+pub struct Options {
+    pub model: [u8]
+    /// The reasoning effort that the host set, or empty.
+    pub effort: [u8] = ""
+    /// The bound on visible output that the host set.
+    pub max_tokens: Option<u32> = .None
+    pub env: core.harness.codex.shared.Environment
+    /// The key of the prompt cache, which routes a session to one server.
+    pub session_id: [u8]
+    /// Tools the host defines, as comma-joined Messages tool objects.
+    pub host_tools: [u8] = ""
+    /// The host's MCP servers. The system message names the instructions of each.
+    pub mcp_servers: [core.harness.McpServer]
+    /// The JSON Schema of the final message, or empty.
+    pub output_schema: [u8] = ""
+    /// The rules of the user and the repository, and the list of their skills, or empty. The system
+    /// message ends with them, so a summary never drops them.
+    pub instructions: [u8] = ""
+    pub skills: [u8] = ""
+    /// The host's system prompt in place of zeptos's, or empty.
+    pub system: [u8] = ""
+    /// The harness's own tools and the environment.
+    pub tools: bool = true
+    /// The agent tree tools, when the session may have children.
+    pub agents: Option<core.harness.agents.Offer> = .None
+    /// The request is the summary call of a compaction.
+    pub summary: bool = false
+}
+
+/// The text of a hook or of a prompt goes between these two, escaped.
+pub const TEXT_OPEN: str = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\""
+pub const TEXT_CLOSE: str = "\"}]}"
+
+const ENVIRONMENT_TAG: str = "<environment_context>"
+
+fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }
+
+/// The workspace's tool that serves the harness's tool `name`, or none for another name. Their parameters
+/// are the same.
+pub fn workspace_tool(name: [u8]) -> Option<str> {
+    if name == b"run_terminal_command" { return .Some("Bash") }
+    if name == b"read_file" { return .Some("Read") }
+    if name == b"search_replace" { .Some("Edit") } else { .None }
+}
+
+/// The effect of the workspace's tool `name` that the harness offers, or none for another name.
+pub fn effect(name: [u8]) -> Option<core.harness.Effect> {
+    if name == b"Read" { return .Some(.None) }
+    if name == b"Bash" || name == b"Edit" || core.harness.agents.offers(name) { .Some(.External) } else { .None }
+}
+
+/// What a prompt holds beside its text and its files.
+@derive(Copy)
+pub struct Around {
+    /// The environment goes before the prompt: the session's first, or the first on another hand.
+    pub moved: bool = false
+    /// The turn before the prompt was cancelled.
+    pub interrupted: bool = false
+    /// What the SessionStart hooks added, which goes before the prompt, and what the UserPromptSubmit
+    /// hooks added, which goes after it: escaped texts with a line feed between two.
+    pub session_context: [u8] = ""
+    pub prompt_context: [u8] = ""
+}
+
+/// Appends the items of one user prompt, comma-joined, as one segment of the history.
+pub fn push_prompt(mut out: Vec<u8>, o: Options, around: Around, text: [u8], files: [core.attachments.Attachment]) {
+    if around.interrupted {
+        push_user(mut out, core.harness.hooks.INTERRUPTED, [])
+        out.push(',')
+    }
+    if !around.session_context.is_empty() {
+        core.harness.hooks.push_messages(mut out, around.session_context, TEXT_OPEN, TEXT_CLOSE)
+        out.push(',')
+    }
+    if around.moved && o.tools { push_environment(mut out, o.env) }
+    push_user(mut out, text, files)
+    if !around.prompt_context.is_empty() {
+        out.push(',')
+        core.harness.hooks.push_messages(mut out, around.prompt_context, TEXT_OPEN, TEXT_CLOSE)
+    }
+}
+
+/// Appends one user message, such as a prompt that joins a running turn.
+pub fn push_user(mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
+    out.push_bytes("{\"type\":\"message\",\"role\":\"user\",\"content\":[")
+    core.attachments.push_responses(mut out, files)
+    out.push_bytes("{\"type\":\"input_text\",\"text\":")
+    core.json.push_string(mut out, text)
+    out.push_bytes("}]}")
+}
+
+/// Appends the environment as a user message with a comma after it. A value that the host cannot read
+/// leaves its line out.
+fn push_environment(mut out: Vec<u8>, env: core.harness.codex.shared.Environment) {
+    out.push_bytes(TEXT_OPEN)
+    out.push_bytes(ENVIRONMENT_TAG)
+    push_line(mut out, r"\nWorking directory: ", env.workdir)
+    push_line(mut out, r"\nShell: ", env.shell)
+    push_line(mut out, r"\nDate: ", env.date)
+    push_line(mut out, r"\nTime zone: ", env.timezone)
+    out.push_bytes(r"\n</environment_context>")
+    out.push_bytes(TEXT_CLOSE)
+    out.push(',')
+}
+
+fn push_line(mut out: Vec<u8>, label: [u8], value: [u8]) {
+    if value.is_empty() { return }
+    out.push_bytes(label)
+    core.json.push_escaped(mut out, value)
+}
+
+/// Appends the last item of a summary call.
+pub fn push_summary_request(mut out: Vec<u8>) {
+    out.push_bytes(TEXT_OPEN)
+    push(mut out, COMPACT)
+    out.push_bytes(TEXT_CLOSE)
+}
+
+/// Whether `item` is a prompt that a summary keeps: a user message that is neither the environment, a
+/// hook's text, nor an earlier summary.
+pub fn is_kept(item: [u8]) -> bool {
+    if !item.starts_with(TEXT_OPEN) { return false }
+    let text = item[TEXT_OPEN.len()..]
+    !text.starts_with(ENVIRONMENT_TAG) && !text.starts_with("<system-reminder>") && !text.starts_with(SUMMARY_LEAD)
+}
+
+/// Appends the items that replace `before`, the history that a summary covers: the newest prompts within
+/// the budget, with the environment before the last of them, then the summary `text`.
+pub fn push_summary(mut out: Vec<u8>, o: Options, before: [Vec<u8>], text: [u8]) {
+    let kept = core.harness.kept_items(before, 20_000) { item => is_kept(item) }
+    for i in 0..kept.len() {
+        if i + 1 == kept.len() && o.tools { push_environment(mut out, o.env) }
+        out.push_bytes(kept[i])
+        out.push(',')
+    }
+    if kept.is_empty() && o.tools { push_environment(mut out, o.env) }
+    out.push_bytes(TEXT_OPEN)
+    push(mut out, SUMMARY_PREFIX)
+    core.json.push_escaped(mut out, text)
+    out.push_bytes(TEXT_CLOSE)
+}
+
+/// Appends the request line and the headers, up to the blank line.
+pub fn push_head(mut out: Vec<u8>) {
+    out.push_bytes("POST /responses\ncontent-type: application/json\naccept: text/event-stream\n\n")
+}
+
+/// More than the fixed texts of a request hold, with the agent tools.
+const FIXED_BYTES: u64 = 32 * 1024
+
+/// Appends the body. The segments of `history` hold items, comma-joined, and `last` is one more segment,
+/// such as the request for a summary, or empty. The history is copied once, into room that is reserved for
+/// the whole body.
+pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    let texts = o.system.len() + o.instructions.len() + o.skills.len()
+    let tools = o.host_tools.len() + o.output_schema.len()
+    out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + tools + FIXED_BYTES)
+    core.protocol.responses.push_head(mut out, o.model)
+    out.push_bytes("{\"role\":\"system\",\"content\":\"")
+    if o.system.is_empty() { push(mut out, SYSTEM) } else { core.json.push_escaped(mut out, o.system) }
+    push_servers(mut out, o.mcp_servers)
+    push_line(mut out, r"\n\n", o.instructions)
+    push_line(mut out, r"\n\n", o.skills)
+    out.push_bytes("\"}")
+    for segment in history {
+        out.push(',')
+        out.push_bytes(segment)
+    }
+    if !last.is_empty() {
+        out.push(',')
+        out.push_bytes(last)
+    }
+    out.push(']')
+    if o.tools || !o.host_tools.is_empty() {
+        out.push_bytes(",\"tools\":[")
+        if o.tools {
+            push(mut out, TOOLS)
+            if o.agents is .Some(offer) { core.harness.agents.push_tools(mut out, offer, .Loose) }
+            if !o.host_tools.is_empty() { out.push(',') }
+        }
+        push_host_tools(mut out, o.host_tools)
+        out.push_bytes(if o.summary { "],\"tool_choice\":\"none\"" } else { "],\"tool_choice\":\"auto\"" })
+        out.push_bytes(",\"parallel_tool_calls\":true")
+    }
+    if !o.effort.is_empty() {
+        out.push_bytes(",\"reasoning\":{\"effort\":")
+        core.json.push_string(mut out, o.effort)
+        out.push('}')
+    }
+    if o.max_tokens is .Some(n) {
+        out.push_bytes(",\"max_output_tokens\":")
+        core.json.push_uint(mut out, n.to_u64())
+    }
+    out.push_bytes(",\"store\":false,\"stream\":true,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":")
+    core.json.push_string(mut out, o.session_id)
+    if !o.output_schema.is_empty() && !o.summary {
+        out.push_bytes(",\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"output\",\"strict\":true,\"schema\":")
+        out.push_bytes(o.output_schema)
+        out.push_bytes("}}")
+    }
+    out.push('}')
+}
+
+/// Appends the instructions of each MCP server under its name, escaped. One without any is left out.
+fn push_servers(mut out: Vec<u8>, servers: [core.harness.McpServer]) {
+    let written = false
+    for server in servers {
+        let text = core.text.trim(server.instructions, b" \t\r\n")
+        if text.is_empty() { continue }
+        if !written { out.push_bytes(r"\n# MCP servers\n\nEach server wrote the text under its name about its own tools, whose names start with `mcp__<server>__`.\n") }
+        written = true
+        out.push_bytes(r"\n## ")
+        core.json.push_escaped(mut out, server.name)
+        out.push_bytes(r"\n\n")
+        core.json.push_escaped(mut out, text)
+        out.push_bytes(r"\n")
+    }
+}
+
+/// Appends Messages tool objects as functions. A quote inside a string is escaped, so the first bare key
+/// `input_schema` is the tool's own.
+fn push_host_tools(mut out: Vec<u8>, tools: [u8]) {
+    let key: str = ",\"input_schema\":"
+    let at: u64 = 0
+    while core.harness.next_item(tools, at) is .Some((from, to)) {
+        if at > 0 { out.push(',') }
+        at = to
+        let split = std.bytes.find(tools, from, to, key)
+        out.push_bytes("{\"type\":\"function\",")
+        out.push_bytes(tools[from + 1..split])
+        out.push_bytes(",\"parameters\":")
+        out.push_bytes(tools[split + key.len()..to])
+    }
+}

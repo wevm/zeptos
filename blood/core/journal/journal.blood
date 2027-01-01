@@ -1,0 +1,573 @@
+// A session's journal: the record that a turn appends next, when a step may act, and what a restart does
+// with the records in the store. The engine reports an event, `step` answers with a `Plan`, and the
+// engine carries it out: it appends records through the host, which acknowledges them in order. After a
+// crash `fold` reads the stored records into the state that the turn goes on from. Ports
+// src/core/journal.zig at 1ae7751b.
+//
+// Model: specs/006-journal. Each rule below names its law (J1 to J16).
+//
+// A turn is the steps it begins in order, numbered from 0: model calls and tool calls. Steps run in
+// batches: the calls of one batch of `core.tools`, or a step alone, as every model call is. The steps of
+// a batch begin in call order and act together. The step after a batch begins only when every step of
+// the batch has its outcome. Every step stores an intent before it acts, so a tool call that a crash cut
+// off reads interrupted. A step acts once its own intent and every record before it are stored, so the
+// calls of a batch need not wait for each other. A result needs no wait of its own, since it is stored
+// before anything that acts later. The turn ends with one finished record.
+//
+// The nested calls of a Code Mode cell are journaled too, each in a nest slot of its own. A nested call
+// belongs to no batch. It names the step that started its cell, and may begin while later steps run,
+// since a yielded cell runs on. A cell never runs again after a crash, so a restart appends the
+// interrupted record of every nested call that the crash cut off before any step begins (J10).
+//
+// A record names its place in its batch, and a step stored in another batch refuses the turn, as changed
+// input does. So a resume must batch calls as the run before it did.
+namespace core.journal
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Running
+    Finished
+    Refused
+    /// The turn stopped at a safe point (J11) and stays open, so a restart continues it.
+    Yielded
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Stage {
+    /// The turn begins steps, or finishes once every step has its outcome.
+    Steps
+    /// The finished record waits for the store.
+    Close
+}
+
+/// The phase of a step or nested call that began.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum StepPhase {
+    /// It acts once its intent and every record before it are stored.
+    Wait
+    /// A plan let it act, and its result is due.
+    Act
+    /// Its outcome is made.
+    Done
+}
+
+/// A nested call that began, or a free nest slot when its phase is `Done`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Nest {
+    /// The call's ordinal among the turn's nested calls, its record's `input`.
+    pub ordinal: u64 = 0
+    /// The step that started the call's cell.
+    pub step: u32 = 0
+    /// The call acts once this many records of the turn are stored.
+    pub barrier: u32 = 0
+    pub phase: StepPhase = .Done
+}
+
+/// A step of the open batch.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Slot {
+    pub input: u64 = 0
+    /// The step acts once this many records of the turn are stored.
+    pub barrier: u32 = 0
+    pub kind: Kind
+    pub phase: StepPhase
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Event {
+    /// The turn begins its next step, number `State.step`. With `joins` the step shares the open batch,
+    /// as the call after it in the same batch of `core.tools`.
+    Begin { kind: Kind, input: u64, joins: bool }
+    /// The step acted after a `Run` plan: the reply arrived or the tool returned.
+    Result { step: u32 }
+    /// The turn has no step left.
+    Finish
+    /// The run failed before it began every step that its log holds. Those steps begin without acting,
+    /// so each receives its outcome and the finished record follows all of them (J7).
+    Skip
+    /// The host acknowledged the oldest record not yet stored.
+    Stored
+    /// The engine carried out the plan of `Stored`, and asks for the next step or nested call that this
+    /// acknowledgement lets act (J10).
+    Pump
+    /// The engine reported the turn's end after an `End` plan.
+    Ended
+    /// A cell that step `step` started makes a nested call, in the free nest slot `slot`.
+    Nest { slot: u16, step: u32 }
+    /// The nested call acted after a `RunNested` plan: the tool returned.
+    NestResult { slot: u16 }
+    /// The nested call stopped before its result, as when its cell or the turn ended.
+    NestCancel { slot: u16 }
+    /// A restart writes the next interrupted record of a nested call that a crash cut off.
+    Recover
+    /// The host cancelled the turn. The cancelling record goes out at once, ahead of the outcomes that
+    /// the turn's end gives the steps that act (J12).
+    Cancel
+    /// The host asks the turn to stop before model call `step` acts, which a `Run` plan just let act.
+    /// `quiet` says that nothing outside this core is open: no cell lives, and the engine holds no unread
+    /// steer or notice and no unacknowledged record of a request.
+    Yield { step: u32, quiet: bool }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Plan {
+    /// Wait for the next acknowledgement.
+    None
+    /// Append this record. After an intent the step waits for a `Run` plan, after a result the turn may
+    /// begin its next step, and after the finished record it waits for `End`.
+    Append { record: Record }
+    /// Step `step` may act: its intent and every record before it are stored.
+    Run { step: u32 }
+    /// The step's stored outcome, at index `at` of the stored log. The step is done without acting.
+    Replay { record: Record, at: u32 }
+    /// Append this record and give the tool call the interrupted outcome without running it.
+    Interrupted { record: Record }
+    /// The step's records were made for other input or another batch. The turn fails.
+    Refuse
+    /// The finished record is stored. Report the turn's end, then send `Ended`.
+    End
+    /// The nested call in this slot may act. Report `NestResult` after it.
+    RunNested { slot: u16 }
+    /// The turn holds a cancelling record and this step has no stored outcome. It does not begin, so the
+    /// turn ends cancelled (J12).
+    Cancel
+    /// The turn stopped at a safe point before the model call acted. Report the yield and stop (J11).
+    Yielded
+}
+
+/// One turn of one process.
+@derive(Eq, Ord, Hash, Show)
+pub struct State {
+    pub phase: Phase = .Running
+    pub stage: Stage = .Steps
+    /// The step that the turn begins next.
+    pub step: u32 = 0
+    /// The first step of the open batch. Steps `batch` to `step - 1` began.
+    pub batch: u32 = 0
+    /// The turn's records: those in the store, then those appended and not yet acknowledged.
+    pub made: u32 = 0
+    pub stored: u32 = 0
+    /// The first record of `log` that may belong to the open batch or a later one.
+    cursor: u32 = 0
+    /// The most steps that one batch holds.
+    pub width: u32
+    /// The open batch's steps, `slots[i]` for step `batch + i`.
+    pub slots: Vec<Slot> = []
+    /// The records that the store held when this process resumed the turn.
+    pub log: Vec<Record> = []
+    /// The turn's nest slots. A nested call waits for a free one.
+    pub nests: Vec<Nest>
+    /// The ordinal of the turn's next nested call.
+    pub nested: u64 = 0
+    /// The nested calls that a crash cut off whose interrupted record is not made yet, each in a nest
+    /// slot that acts.
+    pub cut: u32 = 0
+    /// A model call of this turn replied in this process, so a yield moves the turn on (J11).
+    pub replied: bool = false
+    /// The turn holds a cancelling record, made here or read from the store (J12).
+    pub cancelling: bool = false
+    /// A model call goes out beside its intent, before any record it follows is stored, so a store across
+    /// a network costs it no wait. A crash may then send the call twice. A tool call waits as before
+    /// (J3). The engine sets it before each `Begin` and sends `Pump` after it.
+    pub eager: bool = false
+}
+
+/// A fresh turn, whose batches hold up to `width` steps and whose cells make up to `nests` nested calls
+/// at once.
+pub fn State.new(width: u32, nests: u16) -> State {
+    State { width, nests: Vec.filled(nests.to_u64(), Nest {}) }
+}
+
+/// Why `fold` refuses a log.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Refusal {
+    /// The core could not have written this log.
+    Corrupt
+    /// A batch holds more steps than `width`, as after a host lowered its limit on calls. The log is
+    /// sound, and a larger width resumes it.
+    TooWide
+}
+
+/// Reads the records that the store holds for one turn after a restart. It checks the rules of one turn:
+/// records follow in order, and nothing follows the finished record. Records of the steps of one batch
+/// may interleave. A nested call with an intent and no outcome stays in its nest slot until `Recover`.
+pub fn fold(log: [Record], width: u32, nests: u16) -> State fails { Refusal } {
+    let s = State.new(width, nests)
+    // `s.batch` and `s.slots` hold the batch being read, and `s.step` the step after it.
+    for i in 0..log.len() {
+        let r = log[i]
+        let begun = s.slots.len().to_u32()
+        match r.tag {
+            .Cancelling => {
+                // J12: one cancelling record, after a step began, and it names no batch. Its step is the
+                // one its process would begin next, which after a restart may come before steps that the
+                // log began.
+                if s.cancelling || r.offset != 0 || s.step == 0 || r.step > s.step { fail Refusal.Corrupt }
+                s.cancelling = true
+                continue
+            },
+            // J12: no step or nested call begins after the cancel.
+            .Intent => { if s.cancelling { fail Refusal.Corrupt } },
+            .Finished => {
+                // J7: nothing follows the finished record, and it comes after the outcome of every step
+                // and nested call.
+                if i + 1 != log.len() || r.offset != 0 || r.step != s.step { fail Refusal.Corrupt }
+                if !s.settled() || s.open_nests() > 0 { fail Refusal.Corrupt }
+                s.phase = .Finished
+                break
+            },
+            .Result | .Interrupted => {},
+        }
+        if r.kind == .Nested {
+            s.fold_nested(r)?
+            continue
+        }
+        if r.offset > r.step { fail Refusal.Corrupt }
+        let first = r.step - r.offset.to_u32()
+        if first != s.batch {
+            // J2, J9: the next batch starts at the next step, once every step of the batch before has its
+            // outcome.
+            if first != s.step || !s.settled() { fail Refusal.Corrupt }
+            s.batch = first
+            s.slots.clear()
+            begun = 0
+        }
+        if r.offset >= begun {
+            // J3, J9: the steps of a batch begin in call order, each with its intent.
+            if r.offset > begun || r.tag != .Intent { fail Refusal.Corrupt }
+            if begun == width { fail Refusal.TooWide }
+            s.slots.push(Slot { kind: r.kind, phase: .Wait })
+            s.step += 1
+            continue
+        }
+        // J3: every step's outcome follows its intent, and a step has one. Only a tool call ends
+        // interrupted, since a model call without a reply goes out again.
+        let slot = s.slots[r.offset.to_u64()]
+        if r.tag == .Intent || slot.phase == .Done || slot.kind != r.kind { fail Refusal.Corrupt }
+        if r.tag == .Interrupted && r.kind.is_call() { fail Refusal.Corrupt }
+        s.slots[r.offset.to_u64()].phase = .Done
+    }
+    // J1: every stored record stays, and the next one follows them. The turn begins its steps again.
+    s.made = log.len().to_u32()
+    s.stored = s.made
+    s.log = log.to_vec()
+    s.step = 0
+    s.batch = 0
+    s.slots.clear()
+    // J10: the cell of a nested call that a crash cut off is gone. Its interrupted record comes first.
+    s.cut = s.open_nests()
+    s
+}
+
+/// J3: a nested call's outcome follows its intent, and its cell's step began first. Intents come in the
+/// order of their ordinals, each in a free nest slot.
+fn State.fold_nested(mut s: State, r: Record) fails { Refusal } {
+    if r.offset != 0 || r.step >= s.step { fail Refusal.Corrupt }
+    if r.tag == .Intent {
+        if r.input != s.nested { fail Refusal.Corrupt }
+        let .Some(free) = s.nests.find_index({ n => n.phase == .Done }) else { fail Refusal.Corrupt }
+        s.nests[free] = Nest { ordinal: s.nested, step: r.step, phase: .Act }
+        s.nested += 1
+        return
+    }
+    let .Some(at) = s.nests.find_index({ n => n.phase == .Act && n.ordinal == r.input }) else { fail Refusal.Corrupt }
+    if s.nests[at].step != r.step { fail Refusal.Corrupt }
+    s.nests[at].phase = .Done
+}
+
+/// Whether the turn may begin its next step now (J9). A step that joins the open batch begins at once
+/// while the batch has room. A step that starts a batch waits for the outcome of every step of the open
+/// one. A restart first ends every nested call that a crash cut off (J10).
+pub fn State.may_begin(s: State, joins: bool) -> bool {
+    if !s.runs() || s.cut > 0 { return false }
+    if joins { return !s.slots.is_empty() && s.slots.len() < s.width }
+    s.width > 0 && s.settled()
+}
+
+/// Whether the turn may write its finished record now (J7): every step and every nested call has its
+/// outcome. Nested calls do not hold back the next batch (J9).
+pub fn State.may_finish(s: State) -> bool { s.may_begin(false) && s.open_nests() == 0 && s.replayed() }
+
+/// Whether the turn began every step that its stored log holds. Until then it cannot finish, since the
+/// log goes past the step that a finished record would name (J7, J14).
+pub fn State.replayed(s: State) -> bool {
+    // The intents of a batch follow each other, so the last intent names the last step.
+    let i = s.log.len()
+    while i > 0 {
+        i -= 1
+        let r = s.log[i]
+        if r.tag == .Intent && r.kind != .Nested { return r.step < s.step }
+    }
+    true
+}
+
+/// The free nest slot of a nested call that a cell of step `step` makes now, or none while it waits. No
+/// nested call begins after a cancel (J12).
+pub fn State.may_nest(s: State, step: u32) -> Option<u16> {
+    if !s.runs() || s.cut > 0 || step >= s.step || s.cancelling { return .None }
+    .Some(s.nests.find_index({ n => n.phase == .Done })?.to_u16())
+}
+
+pub fn step(mut s: State, event: Event) -> Plan {
+    assert s.stored <= s.made
+    assert s.cursor <= s.log.len()
+    assert s.step - s.batch == s.slots.len()
+    assert s.slots.len() <= s.width
+    match event {
+        .Begin { kind, input, joins } => begin(mut s, kind, input, joins),
+        .Result(k) => {
+            assert s.runs()
+            assert k >= s.batch
+            assert k < s.step
+            let at = (k - s.batch).to_u64()
+            let slot = s.slots[at]
+            assert slot.phase == .Act
+            assert s.stored >= slot.barrier
+            s.slots[at].phase = .Done
+            // J11: a reply that arrived in this process lets a later model call yield. A call that the
+            // cancel abandons did not reply.
+            if slot.kind.is_call() && !s.cancelling { s.replied = true }
+            .Append(s.record(k, .Result))
+        },
+        .Finish => {
+            assert s.may_finish()
+            // J7: the finished record is made once, and the turn waits for its store before its end.
+            s.stage = .Close
+            .Append(s.mark(.Finished))
+        },
+        .Skip => {
+            skip(mut s)
+            .None
+        },
+        .Stored => {
+            // J2: the host stores records in the order of their appends, so an acknowledgement stores the
+            // oldest.
+            assert s.stored < s.made
+            s.stored += 1
+            if s.phase != .Running { return .None }
+            match s.stage {
+                .Close => if s.stored == s.made { .End } else { .None },
+                .Steps => next(mut s),
+            }
+        },
+        .Pump => if s.runs() { next(mut s) } else { .None },
+        .Ended => {
+            assert s.phase == .Running
+            assert s.stage == .Close
+            assert s.stored == s.made
+            s.phase = .Finished
+            .None
+        },
+        .Nest { slot, step: from } => {
+            assert s.may_nest(from).is_some()
+            let at = slot.to_u64()
+            assert s.nests[at].phase == .Done
+            // J3: the nested call's intent comes first.
+            s.nests[at] = Nest { ordinal: s.nested, step: from, barrier: s.made + 1, phase: .Wait }
+            s.nested += 1
+            .Append(s.nest_record(at, .Intent))
+        },
+        .NestResult(slot) => {
+            let at = slot.to_u64()
+            assert s.phase == .Running
+            assert s.nests[at].phase == .Act
+            assert s.stored >= s.nests[at].barrier
+            s.nests[at].phase = .Done
+            .Append(s.nest_record(at, .Result))
+        },
+        .NestCancel(slot) => {
+            // J4: a nested call that stopped before its result may or may not have run.
+            let at = slot.to_u64()
+            assert s.phase == .Running
+            assert s.cut == 0
+            assert s.nests[at].phase != .Done
+            s.nests[at].phase = .Done
+            .Append(s.nest_record(at, .Interrupted))
+        },
+        .Cancel => {
+            assert s.phase == .Running
+            // J12: the commit point of the cancel. One record, made at once, so it reaches the store
+            // ahead of the outcomes of the steps that act and of the finished record.
+            if s.cancelling || s.stage != .Steps { return .None }
+            s.cancelling = true
+            .Append(s.mark(.Cancelling))
+        },
+        .Yield { step: k, quiet } => {
+            assert s.runs()
+            assert k >= s.batch
+            assert k < s.step
+            let slot = s.slots[(k - s.batch).to_u64()]
+            assert slot.phase == .Act
+            assert slot.kind.is_call()
+            // J11: a safe point. The model call has not acted, a call of this process replied, every
+            // record is stored, and no tool call, nested call or cell is open. So a restart sends this
+            // call once and interrupts nothing.
+            if !quiet || !s.replied || s.cancelling { return .None }
+            if s.stored != s.made || s.open_nests() > 0 { return .None }
+            if k != s.batch || s.slots.len() != 1 { return .None }
+            s.phase = .Yielded
+            .Yielded
+        },
+        .Recover => {
+            // J4, J10: each nested call that a crash cut off ends interrupted, in slot order, before any
+            // step begins.
+            if s.cut == 0 { return .None }
+            let .Some(at) = s.nests.find_index({ n => n.phase == .Act }) else {
+                assert false
+                return .None
+            }
+            s.nests[at].phase = .Done
+            s.cut -= 1
+            .Append(s.nest_record(at, .Interrupted))
+        },
+    }
+}
+
+/// J3: the waiting step or nested call whose barrier this acknowledgement stored acts. Every barrier is a
+/// record of its own, its intent's, except that of a model call sent again, which is the record before it.
+fn next(mut s: State) -> Plan {
+    let stored = s.stored
+    if s.slots.find_index({ slot => slot.phase == .Wait && stored >= slot.barrier }) is .Some(i) {
+        s.slots[i].phase = .Act
+        return .Run(s.batch + i.to_u32())
+    }
+    if s.nests.find_index({ n => n.phase == .Wait && stored >= n.barrier }) is .Some(i) {
+        s.nests[i].phase = .Act
+        return .RunNested(i.to_u16())
+    }
+    .None
+}
+
+/// Begins a step: replays a stored outcome, sends again a model call without a reply, ends an interrupted
+/// tool call, or stores a new intent.
+fn begin(mut s: State, kind: Kind, input: u64, joins: bool) -> Plan {
+    assert s.may_begin(joins)
+    assert kind != .Nested
+    if !joins {
+        s.batch = s.step
+        s.slots.clear()
+        // Every record of an earlier step lies before the new batch's records.
+        while s.cursor < s.log.len() && s.log[s.cursor.to_u64()].step < s.batch { s.cursor += 1 }
+    }
+    let k = s.step
+    let offset = s.slots.len()
+    let (intent, outcome) = s.stored_step(k)
+    if outcome is .Some(at) {
+        let r = s.log[at.to_u64()]
+        // J6: a record of another kind, input or batch means that the step changed.
+        if r.kind != kind || r.input != input || r.offset != offset { return refuse(mut s) }
+        // J5: a stored outcome replays, and the step does not act.
+        s.add(Slot { kind, input, phase: .Done })
+        return .Replay { record: r, at }
+    }
+    if intent is .Some(r) {
+        // J6: a model call without a reply goes out again with its new request, so only its kind and batch
+        // must agree.
+        if r.kind != kind || r.offset != offset || r.input != input && !kind.is_call() { return refuse(mut s) }
+    }
+    // J12: after a cancel nothing acts. A tool call that a crash cut off still ends interrupted below. A
+    // model call without a reply takes its place in the batch without acting, so the cancel gives it the
+    // outcome of a call without a reply. A step with nothing stored does not begin.
+    if s.cancelling && (intent.is_none() || kind.is_call()) {
+        if intent.is_some() { s.add(Slot { kind, input, barrier: s.made, phase: .Act }) }
+        return .Cancel
+    }
+    if intent.is_some() {
+        if !kind.is_call() {
+            // J4, J8, J9: a tool call with an intent and no outcome was cut off by a crash. It ends with
+            // its own interrupted record, and never runs again.
+            s.add(Slot { kind, input, phase: .Done })
+            return .Interrupted(s.record(k, .Interrupted))
+        }
+        // The call goes out once every record that this process made before it is stored.
+        let barrier = if s.eager { 0 } else { s.made }
+        let ready = s.stored >= barrier
+        s.add(Slot { kind, input, barrier, phase: if ready { .Act } else { .Wait } })
+        return if ready { .Run(k) } else { .None }
+    }
+    // J3, J4: the intent comes first, for every kind. The step acts only once it and every record before
+    // it are stored, unless it is an eager model call.
+    s.add(Slot { kind, input, barrier: if s.eager && kind.is_call() { 0 } else { s.made + 1 }, phase: .Wait })
+    .Append(s.record(k, .Intent))
+}
+
+/// The intent of step `k` in the stored log, and the index of its outcome.
+fn State.stored_step(s: State, k: u32) -> (Option<Record>, Option<u32>) {
+    let intent: Option<Record> = .None
+    let outcome: Option<u32> = .None
+    for i in s.cursor.to_u64()..s.log.len() {
+        let r = s.log[i]
+        // The cancelling record names the next step and no batch, and outcomes follow it. So do the
+        // records of nested calls, which name their cell's step.
+        if r.tag == .Cancelling || r.kind == .Nested { continue }
+        // The log orders batches by their first step, so the scan stops at the first later one.
+        if r.step - r.offset.to_u32() > k { break }
+        if r.step != k { continue }
+        assert r.tag != .Finished
+        if r.tag == .Intent { intent = .Some(r) } else { outcome = .Some(i.to_u32()) }
+    }
+    (intent, outcome)
+}
+
+/// J7: begins every step that the log holds past `step`. A step with a stored outcome is done, and one
+/// without it acts, so the run's end gives it one.
+fn skip(mut s: State) {
+    assert s.runs()
+    assert s.cut == 0
+    let first = s.step
+    for i in s.cursor.to_u64()..s.log.len() {
+        // `fold` checked the log: batches come in order, and an outcome follows its intent.
+        let r = s.log[i]
+        if r.tag == .Cancelling || r.kind == .Nested || r.step < first { continue }
+        if r.tag != .Intent {
+            s.slots[(r.step - s.batch).to_u64()].phase = .Done
+            continue
+        }
+        assert r.step == s.step
+        if r.offset == 0 {
+            s.batch = r.step
+            s.slots.clear()
+        }
+        s.add(Slot { kind: r.kind, input: r.input, phase: .Act })
+    }
+}
+
+/// A refused turn fails (specs/006-journal, Decisions).
+fn refuse(mut s: State) -> Plan {
+    s.phase = .Refused
+    .Refuse
+}
+
+fn State.runs(s: State) -> bool { s.phase == .Running && s.stage == .Steps }
+
+/// Whether every step of the open batch has its outcome (J9).
+fn State.settled(s: State) -> bool { s.slots.all({ slot => slot.phase == .Done }) }
+
+/// The nest slots whose call began and has no outcome.
+fn State.open_nests(s: State) -> u32 { s.nests.count({ n => n.phase != .Done }).to_u32() }
+
+/// The next step takes its place in the open batch.
+fn State.add(mut s: State, slot: Slot) {
+    s.slots.push(slot)
+    s.step += 1
+}
+
+/// Makes a record of step `k`, which the caller appends.
+fn State.record(mut s: State, k: u32, tag: Type) -> Record {
+    let offset = k - s.batch
+    let slot = s.slots[offset.to_u64()]
+    s.made += 1
+    Record { input: slot.input, step: k, tag, kind: slot.kind, offset: offset.to_u16() }
+}
+
+/// Makes a record of the turn itself.
+fn State.mark(mut s: State, tag: Type) -> Record {
+    s.made += 1
+    Record { input: 0, step: s.step, tag, kind: .Model, offset: 0 }
+}
+
+fn State.nest_record(mut s: State, at: u64, tag: Type) -> Record {
+    let n = s.nests[at]
+    s.made += 1
+    Record { input: n.ordinal, step: n.step, tag, kind: .Nested, offset: 0 }
+}

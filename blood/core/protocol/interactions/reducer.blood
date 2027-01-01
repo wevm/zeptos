@@ -1,0 +1,217 @@
+// The Gemini Interactions protocol, for stateless requests with `store: false`: the reducer of its stream,
+// and the writers of a prompt. Ports src/core/protocol/gemini_interactions.zig at 1ae7751b, which names
+// the documents of Google behind it.
+//
+// The outputs are those of `messages`. An event may produce several, since `step.start` can hold text, a
+// summary, a signature or arguments.
+//
+// - An unknown event or delta type is skipped. An unknown step type fails with `UnsupportedStep`, since a
+//   later request must send each step back.
+// - A step has one signature. An empty one counts as absent, since `step.start` sends `""` before the
+//   delta that carries it. A second, different one is `ConflictingSignature`.
+// - `requires_continuation` and `budget_exceeded` end the reply as `incomplete` does.
+// - `[DONE]` before `interaction.completed` produces nothing, so the stream's end reports the reply as
+//   incomplete and the retry rules apply.
+// - `total_input_tokens` includes the cached tokens, so `input_tokens` leaves them out. Thought tokens are
+//   billed as output and join `output_tokens`.
+//
+// An event has no size limit here, where Zig fails with `ScratchTooSmall` past a buffer that its engine
+// grows with the event.
+namespace core.protocol.interactions
+
+@derive(Copy, Eq, Show)
+pub enum Error { ConflictingSignature, InvalidEvent, InvalidStatus, StreamClosed, UnsupportedStep }
+
+@derive(Copy, Eq)
+enum Step { Thought, ModelOutput, FunctionCall }
+
+pub struct Reducer {
+    /// What the last event produced.
+    pub outputs: Vec<core.protocol.Output> = []
+    pub texts: Vec<u8> = []
+    closed: bool = false
+    /// The open step, and its index.
+    step: Option<Step> = .None
+    index: u32 = 0
+    called: bool = false
+    /// The open step's signature, empty until it arrives.
+    signature: Vec<u8> = []
+}
+
+/// Starts the next reply, and keeps the buffers.
+pub fn Reducer.reset(mut r: Reducer) {
+    r.outputs.clear()
+    r.texts.clear()
+    r.closed = false
+    r.step = .None
+    r.called = false
+    r.signature.clear()
+}
+
+/// Reduces the data of one event. An error closes the stream.
+pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    if r.closed { fail .StreamClosed }
+    r.outputs.clear()
+    r.texts.clear()
+    if core.text.trim(data, b" ") == b"[DONE]" { return }
+    // An error leaves the stream closed, and an event that reduces opens it again.
+    r.closed = true
+    r.closed = r.reduce(data)?
+}
+
+/// Reduces one event, and returns whether it ended the reply.
+fn Reducer.reduce(mut r: Reducer, data: [u8]) -> bool fails { Error } {
+    let read: Option<Event> = try read_event(mut r.texts, data)
+    let .Some(event) = read else { fail .InvalidEvent }
+    // An error body may arrive without its `event_type`.
+    if event.error is .Some((code, message)) {
+        r.outputs.push(.Failed { raw: code, message })
+        return true
+    }
+    let kind = event.kind.of(r.texts)
+    if kind.eq("step.delta") {
+        let step = r.step_of(event)?
+        let .Some(delta) = event.delta else { fail .InvalidEvent }
+        r.accept_delta(step, delta, data)?
+        return false
+    }
+    if kind.eq("step.start") {
+        r.start(event, data)?
+        return false
+    }
+    if kind.eq("step.stop") {
+        let _ = r.step_of(event)?
+        r.step = .None
+        r.outputs.push(.BlockStop)
+        return false
+    }
+    if kind.eq("interaction.completed") {
+        r.complete(event)?
+        return true
+    }
+    if !kind.eq("error") { return false }
+    r.outputs.push(.Failed { raw: core.text.Range {}, message: core.text.Range {} })
+    true
+}
+
+/// The open step, which the event must name.
+fn Reducer.step_of(r: Reducer, event: Event) -> Step fails { Error } {
+    let .Some(step) = r.step else { fail .InvalidEvent }
+    if event.index != .Some(r.index) { fail .InvalidEvent }
+    step
+}
+
+fn Reducer.start(mut r: Reducer, event: Event, data: [u8]) fails { Error } {
+    // Steps do not nest or interleave.
+    if r.step.is_some() { fail .InvalidEvent }
+    let (.Some(node), .Some(index)) = (event.step, event.index) else { fail .InvalidEvent }
+    let .Some(step) = step_named(node.text(TYPE).of(r.texts)) else { fail .UnsupportedStep }
+    r.step = .Some(step)
+    r.index = index
+    r.signature.clear()
+    match step {
+        // An empty thought opens the step too, so a thought without a signature goes back.
+        .Thought => {
+            r.outputs.push(.Thinking(core.text.Range {}))
+            r.push_parts(step, node.summary, data)?
+        },
+        .ModelOutput => r.push_parts(step, node.content, data)?,
+        .FunctionCall => {
+            r.push_parts(step, node.content, data)?
+            let id = node.text(ID)
+            let name = node.text(NAME)
+            if id.is_empty() || name.is_empty() { fail .InvalidEvent }
+            r.called = true
+            r.outputs.push(.ToolStart { id, name })
+            // The start holds `{}` before deltas, or the whole object without any.
+            let arguments = node.arguments.of(data)
+            if !arguments.is_empty() && !is_empty_object(arguments) {
+                r.outputs.push(.ToolInput(core.text.put(mut r.texts, arguments)))
+            }
+        },
+    }
+    r.sign(node.text(SIGNATURE))?
+}
+
+fn step_named(name: [u8]) -> Option<Step> {
+    if name.eq("thought") { return .Some(.Thought) }
+    if name.eq("model_output") { return .Some(.ModelOutput) }
+    if name.eq("function_call") { .Some(.FunctionCall) } else { .None }
+}
+
+/// Emits the text of each part in the list at `raw`. A call has none, and its list is only checked.
+fn Reducer.push_parts(mut r: Reducer, step: Step, raw: core.text.Range, data: [u8]) fails { Error } {
+    if raw.is_empty() || raw.of(data) == b"null" { return }
+    let parts: Vec<Node> = []
+    let read: Option<()> = try read_nodes(mut r.texts, data, raw, mut parts)
+    if read.is_none() { fail .InvalidEvent }
+    for part in parts {
+        match step {
+            .Thought => r.outputs.push(.Thinking(part.text(TEXT))),
+            .ModelOutput => r.outputs.push(.Text(part.text(TEXT))),
+            .FunctionCall => {},
+        }
+    }
+}
+
+fn is_empty_object(s: [u8]) -> bool { s[0] == '{' && core.json.skip_space(s, 1) == s.len() - 1 }
+
+fn Reducer.accept_delta(mut r: Reducer, step: Step, delta: Node, data: [u8]) fails { Error } {
+    let kind = delta.text(TYPE).of(r.texts)
+    if kind.eq("text") {
+        if step != .ModelOutput { fail .InvalidEvent }
+        r.outputs.push(.Text(delta.text(TEXT)))
+    } else if kind.eq("arguments_delta") {
+        if step != .FunctionCall { fail .InvalidEvent }
+        if delta.arguments.is_empty() { return }
+        let reader = core.json.Reader.at(data, delta.arguments.start.to_u64())
+        let read: Option<core.text.Range> = try reader.text(mut r.texts)
+        let .Some(piece) = read else { fail .InvalidEvent }
+        r.outputs.push(.ToolInput(piece))
+    } else if kind.eq("thought_summary") {
+        if step != .Thought { fail .InvalidEvent }
+        if delta.content.is_empty() { return }
+        let reader = core.json.Reader.at(data, delta.content.start.to_u64())
+        let read: Option<Node> = try read_node(mut r.texts, mut reader)
+        let .Some(content) = read else { fail .InvalidEvent }
+        r.outputs.push(.Thinking(content.text(TEXT)))
+    } else if kind.eq("thought_signature") {
+        r.sign(delta.text(SIGNATURE))?
+    }
+}
+
+/// Emits the step's signature, unless it is empty or repeats the one that the step has.
+fn Reducer.sign(mut r: Reducer, signature: core.text.Range) fails { Error } {
+    let bytes = signature.of(r.texts)
+    if bytes.is_empty() || r.signature[..] == bytes { return }
+    if !r.signature.is_empty() { fail .ConflictingSignature }
+    r.signature.push_bytes(bytes)
+    r.outputs.push(.Signature(signature))
+}
+
+fn Reducer.complete(mut r: Reducer, event: Event) fails { Error } {
+    let .Some(raw) = event.status else { fail .InvalidEvent }
+    let status = raw.of(r.texts)
+    let waits = status.eq("requires_action")
+    let reason: core.protocol.StopReason = if waits || status.eq("completed") {
+        // A finished reply closed its steps, and one that waits for results made calls.
+        if r.step.is_some() { fail .InvalidEvent }
+        if waits && !r.called { fail .InvalidStatus }
+        if r.called { .ToolCalls } else { .Stop }
+    } else if status.eq("incomplete") || status.eq("budget_exceeded") || status.eq("requires_continuation") {
+        .Length
+    } else if status.eq("cancelled") || status.eq("failed") {
+        r.outputs.push(.Failed { raw, message: core.text.put(mut r.texts, "the interaction did not finish") })
+        return
+    } else {
+        fail .InvalidStatus
+    }
+    let input = event.usage[0] ?? 0
+    let cached = event.usage[1] ?? 0
+    let usage = core.protocol.Usage {
+        input_tokens: input - std.num.min(input, cached),
+        output_tokens: (event.usage[2] ?? 0).saturating_add(event.usage[3] ?? 0),
+        cache_read_tokens: cached,
+    }
+    r.outputs.push(.Finished { reason, raw, usage })
+}

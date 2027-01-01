@@ -1,0 +1,127 @@
+// A reply of the Interactions protocol: the steps that a stateless request sends back, each without the
+// members that the model left out, and the results of its calls.
+//
+// A thought lies between `ONLY_BEGIN` and `ONLY_END` of `core.protocol.chat` with its comma, and so does
+// each signature, so `push_segment` leaves them out for a provider or a model that did not write them. The
+// journal keeps these bytes, so a resumed session decides as the first one did who reads them.
+namespace reply
+
+/// Takes one output of an Interactions reply, whose texts are ranges of `texts`.
+fn Reply.accept_step(mut r: Reply, output: core.protocol.Output, texts: [u8]) fails { Error } {
+    match output {
+        .Thinking(t) => {
+            if r.block == .None {
+                r.open_step("{\"type\":\"thought\"", true)?
+                r.block = .ThoughtStep
+            }
+            if r.block != .ThoughtStep { fail .InvalidStream }
+            if t.is_empty() { return }
+            if !r.text_open {
+                r.raw(",\"summary\":[{\"type\":\"text\",\"text\":\"")?
+                r.text_open = true
+            }
+            r.escaped(t.of(texts))?
+        },
+        .Text(t) => {
+            // A step without text sends none back.
+            if t.is_empty() { return }
+            if r.block == .None { r.open_output()? }
+            if r.block != .OutputStep { fail .InvalidStream }
+            r.add_text(t.of(texts))?
+        },
+        .Signature(s) => {
+            // Only an output step waits for its text to open.
+            if r.block == .None { r.open_output()? }
+            let signature = s.of(texts)
+            if signature.len() > r.max_bytes { fail .TooLarge }
+            r.signature.push_bytes(signature)
+        },
+        .ToolStart { id, name } => {
+            if r.block != .None { fail .InvalidStream }
+            if r.calls.len() == r.max_calls { fail .TooManyCalls }
+            r.open_step("{\"type\":\"function_call\",\"id\":\"", false)?
+            r.start_call(id.of(texts), name.of(texts), "\",\"arguments\":")?
+            r.block = .FunctionStep
+        },
+        .ToolInput(piece) => {
+            if r.block != .FunctionStep { fail .InvalidStream }
+            r.raw(piece.of(texts))?
+        },
+        .BlockStop => r.close()?,
+        .Finished { .. } | .Failed { .. } => {},
+        // The Interactions reducer makes neither.
+        .RedactedThinking(_) | .Compaction { .. } => fail .InvalidStream,
+    }
+}
+
+/// Opens a step. The comma of a step that follows only thoughts is the writer's alone too.
+fn Reply.open_step(mut r: Reply, head: [u8], thought: bool) fails { Error } {
+    // Each step but a thought has a text or a call.
+    let shared = !r.texts.is_empty() || !r.calls.is_empty()
+    let comma = r.blocks > 0
+    let own = thought || comma && !shared
+    if own { r.begin_only()? }
+    if comma { r.raw(",")? }
+    if own && !thought { r.end_only()? }
+    r.raw(head)?
+    r.blocks += 1
+}
+
+/// Opens an output step at its text.
+fn Reply.open_output(mut r: Reply) fails { Error } {
+    r.open_step("{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"", false)?
+    r.block = .OutputStep
+    r.text_open = true
+    r.start_text()
+}
+
+fn Reply.begin_only(mut r: Reply) fails { Error } {
+    if r.content.len() + 1 + r.writer.len() > r.max_bytes { fail .TooLarge }
+    core.protocol.chat.push_only(mut r.content, r.writer)
+}
+
+fn Reply.end_only(mut r: Reply) fails { Error } { r.raw([core.protocol.chat.ONLY_END])? }
+
+/// Closes the open step with the signature that it came with.
+fn Reply.close_step(mut r: Reply) fails { Error } {
+    let thought = r.block == .ThoughtStep
+    if r.block == .FunctionStep { r.close_input()? } else if r.text_open { r.raw("\"}]")? }
+    if !r.signature.is_empty() {
+        if !thought { r.begin_only()? }
+        r.raw(",\"signature\":\"")?
+        let start = r.content.len()
+        core.json.push_escaped(mut r.content, r.signature)
+        if r.content.len() > r.max_bytes {
+            r.content.truncate(start)
+            fail .TooLarge
+        }
+        r.raw("\"")?
+        if !thought { r.end_only()? }
+    }
+    r.raw("}")?
+    if thought { r.end_only()? }
+    r.signature.clear()
+    r.text_open = false
+}
+
+/// Appends the reply's steps for history.
+pub fn Reply.push_steps(r: Reply, mut out: Vec<u8>) {
+    assert !r.is_empty()
+    out.push(core.protocol.chat.ECHO_MARK)
+    out.push_bytes(r.content)
+}
+
+/// Appends the `function_result` step of each call, joined with commas.
+pub fn Reply.push_step_results(r: Reply, mut out: Vec<u8>) {
+    assert !r.calls.is_empty()
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        out.push_bytes(if i > 0 { ",{\"type\":\"function_result\",\"call_id\":\"" } else { "{\"type\":\"function_result\",\"call_id\":\"" })
+        out.push_bytes(call.id.of(r.content))
+        out.push_bytes("\",\"name\":\"")
+        out.push_bytes(call.name.of(r.content))
+        out.push_bytes("\",\"result\":[{\"type\":\"text\",\"text\":\"")
+        out.push_bytes(call.result.of(r.results))
+        out.push_bytes(if call.is_error { "\"}],\"is_error\":true}" } else { "\"}]}" })
+    }
+}

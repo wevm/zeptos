@@ -1,0 +1,369 @@
+// The laws of specs/007-cells over the shipped `step`, with 2 cells, 4 calls, and 2 nested calls in each
+// cell. The model sends `exec` and `wait` calls in order, the host answers each operation with any
+// report, nested calls return in any order, timers fire, and the turn may end at any time. The engine
+// offers the oldest waiting call a slot before any other event.
+namespace core.cells
+
+const CELLS: u32 = 2
+const CALLS: u16 = 4
+const NESTED: u8 = 2
+/// No event comes for now, so liveness sees a call that nothing is left to answer.
+const IDLE: Event = .Next { call: 99 }
+
+/// A planted bug, each after a mutation of specs/007-cells/tla/mutations.json.
+@derive(Copy, Eq, Show)
+enum Bug {
+    None
+    ObserveTwice
+    ResolveWhileBusy
+    TakeTwice
+    EndedAsRunning
+    DropEnded
+    KeepNested
+    EndKeepsCells
+    NoCap
+    NoPump
+    ForgetTimer
+    NoQueue
+    WaitForever
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Phase { None, Running, Ended, Closed }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Fate { None, Open, Queued, Done, Cut }
+
+/// What the world knows of one cell, from the plans alone.
+@derive(Copy, Eq, Ord, Hash, Show)
+struct Cell {
+    phase: Phase = .None
+    observer: Option<u16> = .None
+    /// The operations in flight, the nested calls that run, and the returned ones that no operation took.
+    ops: u8 = 0
+    nested: u8 = 0
+    returned: u8 = 0
+    timer: bool = false
+    /// The nested calls that the cell started, and how often its end went to a call.
+    issued: u8 = 0
+    takes: u8 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+struct World {
+    s: State
+    cells: [Cell; 2] = [Cell {}; 2]
+    calls: [Fate; 4] = [Fate.None; 4]
+    next_call: u16 = 0
+    on: bool = true
+    broken: u8 = 0
+}
+
+@derive(Copy)
+struct Turn { bug: Bug, limit: u8 }
+
+fn mutant(bug: Bug, mut s: State, event: Event) -> Plan {
+    let before = s
+    if event is .Wait { id, .. } && s.find(id) is .Some(at) {
+        if bug == .ObserveTwice { s.slots[at].observer = .None }
+    }
+    if event is .Report { slot, .. } && bug == .NoPump { s.slots[slot.to_u64()].settled = 0 }
+    if event is .Exec(_) && bug == .NoCap { s.limit = MAX_CELLS }
+    let plan = step(mut s, event)
+    s.limit = before.limit
+    match event {
+        .Settled(slot) => if bug == .ResolveWhileBusy { plan.resolve = true },
+        .Wait { id, .. } => {
+            if bug == .TakeTwice && plan.answer == .Ended {
+                s.slots[plan.slot.to_u64()] = before.slots[plan.slot.to_u64()]
+                plan.free = false
+            }
+            if bug == .EndedAsRunning && plan.answer == .Ended { plan.answer = .Yielded }
+            if bug == .ForgetTimer && plan.timer == .Yield {
+                plan.timer = .None
+                s.slots[plan.slot.to_u64()].timer = false
+            }
+        },
+        .Report { slot, ended, .. } => {
+            if bug == .DropEnded && ended && plan.answer == .None { s.slots[slot.to_u64()] = Slot {} }
+            if bug == .KeepNested { plan.abandon = false }
+        },
+        .End => if bug == .EndKeepsCells { s.slots = before.slots },
+        .Exec(_) => if bug == .NoQueue && plan.answer == .Queued { plan.answer = .Full },
+        .Next(_) => if bug == .WaitForever && plan.answer == .Full { return Plan {} },
+        .Thaw(_) | .Fired { .. } => {},
+    }
+    plan
+}
+
+fn World.live(w: World) -> u8 {
+    let n = 0u8
+    for c in w.cells { if c.phase == .Running || c.phase == .Ended { n += 1 } }
+    n
+}
+
+fn World.watched(w: World) -> bool { w.cells[0].observer.is_some() || w.cells[1].observer.is_some() }
+
+fn World.head(w: World) -> Option<u16> {
+    for i in 0..CALLS { if w.calls[i.to_u64()] == .Queued { return .Some(i) } }
+    .None
+}
+
+fn World.queued(w: World) -> u32 {
+    let n = 0u32
+    for c in w.calls { if c == .Queued { n += 1 } }
+    n
+}
+
+/// The id of the cell in `slot`, as an index into the world's cells.
+fn World.at(w: World, slot: u8) -> u64 { (w.s.slots[slot.to_u64()].id - 1).to_u64() }
+
+fn fits(w: World, limit: u8, event: Event) -> bool {
+    if !w.on { return false }
+    let offers = w.queued() > 0 && (w.live() < limit || !w.watched())
+    if event is .Next(_) { return offers }
+    if offers { return false }
+    match event {
+        // The bound of the model: an id is left for every call that starts or waits.
+        .Exec(call) => call < CALLS && (w.s.next_id + w.queued() <= CELLS || w.live() >= limit && !w.watched()),
+        .Thaw(id) => w.next_call == 0 && id <= CELLS,
+        .Report { slot, calls, ended, output } => {
+            if w.s.slots[slot.to_u64()].id == 0 { return false }
+            let c = w.cells[w.at(slot)]
+            c.ops > 0 && c.issued + calls.to_u8() <= NESTED && (!ended || calls == 0 && !output)
+        },
+        .Settled(slot) => w.s.slots[slot.to_u64()].id != 0 && w.cells[w.at(slot)].nested > 0,
+        .Fired { slot, .. } => w.s.slots[slot.to_u64()].id != 0 && w.cells[w.at(slot)].timer,
+        .Wait { call, .. } => call < CALLS,
+        .End | .Next(_) => true,
+    }
+}
+
+fn advance(m: Turn, w: World, event: Event) -> Option<World> {
+    if event == IDLE { return .Some(w) }
+    if !fits(w, m.limit, event) { return .None }
+    let n = w
+    // The cell that the event is about, before the plan may free its slot.
+    let about: Option<u64> = match event {
+        .Report { slot, .. } | .Settled(slot) | .Fired { slot, .. } => .Some(w.at(slot)),
+        .Wait { id, .. } => .Some((id - 1).to_u64()),
+        .Exec(_) | .Next(_) | .Thaw(_) => .Some((w.s.next_id - 1).to_u64()),
+        .End => .None,
+    }
+    if event is .Exec(call) | .Wait { call, .. } { n.next_call = call + 1 }
+    let plan = mutant(m.bug, mut n.s, event)
+    let Some(i) = about else {
+        // C7: the plan names every live cell.
+        for at in 0..8u64 { if (plan.dropped >> at.to_u16() & 1 == 1) != (w.s.slots[at].id != 0) { n.broken = 7 } }
+        n.on = false
+        for c in 0..2u64 {
+            if n.cells[c].phase != .None { n.cells[c] = Cell { phase: .Closed, takes: n.cells[c].takes } }
+        }
+        for k in 0..4u64 { if n.calls[k] == .Open || n.calls[k] == .Queued { n.calls[k] = .Cut } }
+        return .Some(n)
+    }
+    if plan.answer is .Full | .Queued && plan.call is .Some(call) {
+        // C11: a call is refused only when no slot is free and none can become free.
+        if plan.answer == .Full && (w.watched() || w.live() < m.limit) { n.broken = 11 }
+        n.calls[call.to_u64()] = if plan.answer == .Full { .Done } else { .Queued }
+        return .Some(n)
+    }
+    if i >= 2 { return .None }
+    let c = n.cells[i]
+    match event {
+        .Exec(call) | .Next(call) => {
+            if !plan.start { return .Some(n) }
+            // C11: waiting calls start in the order of the calls.
+            if w.head() is .Some(head) && head != call { n.broken = 11 }
+            c.phase = .Running
+            c.observer = .Some(call)
+            n.calls[call.to_u64()] = .Open
+        },
+        .Thaw(_) => {
+            if !plan.start { return .None }
+            c.phase = .Running
+        },
+        .Report { ended, calls, .. } => {
+            c.ops -= 1
+            c.nested += calls.to_u8()
+            c.issued += calls.to_u8()
+            if ended {
+                c.phase = .Ended
+                c.returned = 0
+            }
+        },
+        .Settled(_) => {
+            c.nested -= 1
+            c.returned += 1
+        },
+        .Wait { call, .. } => if plan.answer == .None {
+            c.observer = .Some(call)
+            n.calls[call.to_u64()] = .Open
+        },
+        .Fired { .. } | .End => {},
+    }
+    if plan.start { c.ops += 1 }
+    if plan.resolve {
+        c.ops += 1
+        c.returned -= 1
+    }
+    match plan.timer {
+        .Yield | .Quiet => { c.timer = true },
+        .Cancel => { c.timer = false },
+        .None => {},
+    }
+    if plan.stop {
+        c.ops = 0
+        c.returned = 0
+        c.phase = .Ended
+    }
+    if plan.abandon { c.nested = 0 }
+    if plan.answer != .None && plan.call is .Some(call) {
+        // C4: the running status is for a cell that runs.
+        if plan.answer == .Yielded {
+            if c.phase != .Running { n.broken = 4 }
+            c.timer = false
+        }
+        if plan.answer == .Ended || plan.answer == .Terminated { c.takes = std.num.min(c.takes + 1, 2) }
+        if plan.answer == .NotFound && (c.phase == .Running || c.phase == .Ended) { n.broken = 5 }
+        if c.observer == .Some(call) { c.observer = .None }
+        n.calls[call.to_u64()] = .Done
+    }
+    if plan.free { c.phase = .Closed }
+    n.cells[i] = c
+    .Some(n)
+}
+
+impl verify.Model<World, Event> for Turn {
+    fn init(m: Self, mut out: Vec<World>) { out.push(World { s: State { limit: m.limit } }) }
+
+    fn actions(m: Self, w: World, mut out: Vec<Event>) {
+        let events: Vec<Event> = [.Exec(w.next_call), .Thaw(w.s.next_id), .End]
+        if w.head() is .Some(call) { events.push(.Next(call)) }
+        for id in 1..CELLS + 1 {
+            for terminate in [false, true] { events.push(.Wait { call: w.next_call, id, terminate }) }
+        }
+        for slot in 0..2u8 {
+            events.push(.Settled(slot))
+            events.push(.Report { slot, ended: true, calls: 0, output: false })
+            for more in [false, true] {
+                events.push(.Fired { slot, quiet: more })
+                for calls in 0..3u16 { events.push(.Report { slot, ended: false, calls, output: more }) }
+            }
+        }
+        for e in events { if fits(w, m.limit, e) { out.push(e) } }
+        out.push(IDLE)
+    }
+
+    fn step(m: Self, w: World, e: Event) -> Option<World> { advance(m, w, e) }
+
+    fn check(m: Self, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.broken > 0 { broken.push(law(w.broken)) }
+        for k in 0..CALLS {
+            let n = 0u8
+            for c in w.cells { if c.observer == .Some(k) { n += 1 } }
+            if n != (if w.calls[k.to_u64()] == .Open { 1 } else { 0 }) { broken.push(law(1)) }
+        }
+        for i in 0..2u64 {
+            let c = w.cells[i]
+            if c.ops > 1 { broken.push(law(2)) }
+            if c.takes > 1 { broken.push(law(3)) }
+            // C5: a cell leaves only through a call that took its end, or with the turn.
+            let held = w.s.find(i.to_u32() + 1).is_some()
+            if w.on && (c.phase == .Closed && c.takes == 0 || held != (c.phase == .Running || c.phase == .Ended)) { broken.push(law(5)) }
+            let quiet = c.ops == 0 && c.nested == 0 && c.returned == 0 && !c.timer && c.observer.is_none()
+            if c.phase != .Running && !quiet { broken.push(law(6)) }
+            if c.returned > 0 && c.ops == 0 { broken.push(law(9)) }
+            if !w.on && held { broken.push(law(7)) }
+        }
+        if w.live() > m.limit { broken.push(law(8)) }
+    }
+}
+
+impl verify.Named<Event> for Turn { fn action_name(m: Self, e: Event) -> str { "${e}" } }
+
+fn law(n: u8) -> verify.FailureId { verify.FailureId.invariant("cells", verify.FailureKind.Custom("C${n}")) }
+
+/// The engine offers slots, the host answers, nested calls return, and each timer fires.
+@derive(Copy, Eq)
+enum Fair { Offer, Report { slot: u8 }, Settle { slot: u8 }, Fire { slot: u8 } }
+
+@derive(Copy, Eq)
+enum Want { Waits { call: u16 }, Answered { call: u16 } }
+
+impl verify.Temporal<World, Event, Want, Fair> for Turn {
+    fn holds(m: Self, p: Want, w: World) -> bool {
+        match p {
+            .Waits(call) => w.calls[call.to_u64()] == .Open || w.calls[call.to_u64()] == .Queued,
+            .Answered(call) => w.calls[call.to_u64()] == .Done || w.calls[call.to_u64()] == .Cut,
+        }
+    }
+    fn law(m: Self, e: Event) -> Option<Fair> {
+        match e {
+            .Next(_) => if e == IDLE { .None } else { .Some(.Offer) },
+            .Report { slot, .. } => .Some(.Report(slot)),
+            .Settled(slot) => .Some(.Settle(slot)),
+            .Fired { slot, .. } => .Some(.Fire(slot)),
+            _ => .None,
+        }
+    }
+    fn law_bit(m: Self, f: Fair) -> u8 {
+        match f {
+            .Offer => 0,
+            .Report(slot) => 1 + slot,
+            .Settle(slot) => 3 + slot,
+            .Fire(slot) => 5 + slot,
+        }
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<Want>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        for call in 0..CALLS { props.push(.LeadsTo { trigger: .Waits(call), response: .Answered(call) }) }
+        fair.push(.Weak(.Offer))
+        for slot in 0..2u8 {
+            fair.push(.Weak(.Report(slot)))
+            fair.push(.Weak(.Settle(slot)))
+            fair.push(.Weak(.Fire(slot)))
+        }
+    }
+}
+
+fn model(bug: Bug, limit: u8) -> verify.Spec<Turn, World, Event, verify.Exact<Turn, World>> {
+    verify.spec<Turn, World, Event>(Turn { bug, limit })
+}
+
+fn states_of(limit: u8) -> u64 needs { std.test.Asserts } {
+    let sp = model(.None, limit)
+    let found = sp.try_explore(.{ name: "cells" })
+    let assert .Proved { stats: .Graph { states, .. } } = found.verdict
+    // C10: every call gets its result, or the turn ends.
+    sp.liveness(found.space, .{ name: "cells" })
+    states
+}
+
+test "the cells of a turn keep their laws with one slot" { assert states_of(1) == 1206 }
+
+test "the cells of a turn keep their laws with two slots" { assert states_of(2) == 19278 }
+
+fn caught(bug: Bug, limit: u8, n: u8) -> verify.BreakVerdict {
+    verify.breaks("${bug}", model(bug, limit).try_explore(.{ name: "cells" }).verdict, op: .Some("cells"), kind: .Some(verify.FailureKind.Custom("C${n}")))
+}
+
+test "each planted bug breaks its law" {
+    verify.assert_all_break([
+        caught(.ObserveTwice, 1, 1),
+        caught(.ResolveWhileBusy, 1, 2),
+        caught(.TakeTwice, 1, 3),
+        caught(.EndedAsRunning, 1, 4),
+        caught(.DropEnded, 1, 5),
+        caught(.KeepNested, 1, 6),
+        caught(.EndKeepsCells, 1, 7),
+        caught(.NoCap, 1, 8),
+        caught(.NoPump, 1, 9),
+        caught(.NoQueue, 1, 11),
+    ])
+    let bugs: [Bug; 2] = [.ForgetTimer, .WaitForever]
+    for bug in bugs {
+        let sp = model(bug, 1)
+        let found = sp.try_explore(.{ name: "cells" })
+        verify.breaks("${bug}", sp.try_liveness(found.space, .{ name: "cells" }), .{}).assert_caught()
+    }
+}

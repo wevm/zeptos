@@ -1,0 +1,336 @@
+// The text of a pricing rules file: `{payee, describe, currency, rules: [{ops, paths, usd}]}`. Its reader
+// walks the text once, so the first fault of the text decides the message, as Zig's `std.json` names it.
+// Ports the reading half of src/hand/pricing.zig at 1ae7751b.
+namespace hand
+
+/// The first fault of a file's text.
+@derive(Copy, Eq, Show)
+pub enum Fault { SyntaxError, UnexpectedEndOfInput, UnexpectedToken, DuplicateField, MissingField }
+
+pub fn Fault.name(f: Fault) -> str {
+    match f {
+        .SyntaxError => "SyntaxError",
+        .UnexpectedEndOfInput => "UnexpectedEndOfInput",
+        .UnexpectedToken => "UnexpectedToken",
+        .DuplicateField => "DuplicateField",
+        .MissingField => "MissingField",
+    }
+}
+
+/// The file as it was written.
+pub struct File {
+    pub payee: Vec<u8> = []
+    pub describe: Option<Vec<u8>> = .None
+    pub currency: Option<Vec<u8>> = .None
+    pub rules: Vec<FileRule> = []
+}
+
+pub struct FileRule {
+    pub ops: Vec<Vec<u8>> = []
+    pub paths: Vec<Vec<u8>> = []
+    /// Any JSON value.
+    pub usd: Vec<u8> = []
+}
+
+@derive(Copy)
+struct Scan {
+    src: [u8]
+    at: u64
+}
+
+pub fn read_file(text: [u8]) -> File fails { Fault } {
+    let s = Scan { src: text, at: 0 }
+    let file = File {}
+    s.open('{')?
+    let seen: Vec<Vec<u8>> = []
+    while s.key(seen.is_empty(), ["payee", "describe", "currency", "rules"], mut seen)? is .Some(name) {
+        if name == b"payee" {
+            file.payee = s.text()?
+        } else if name == b"describe" {
+            file.describe = s.optional_text()?
+        } else if name == b"currency" {
+            file.currency = s.optional_text()?
+        } else if name == b"rules" {
+            s.open('[')?
+            let first = true
+            while s.item(first)? {
+                first = false
+                let rule = s.rule()?
+                file.rules.push(rule)
+            }
+        } else {
+            s.skip()?
+        }
+    }
+    if !has(seen, "payee") || !has(seen, "rules") { fail Fault.MissingField }
+    if core.json.skip_space(text, s.at) < text.len() { fail Fault.SyntaxError }
+    file
+}
+
+fn Scan.rule(mut s: Scan) -> FileRule fails { Fault } {
+    let rule = FileRule {}
+    s.open('{')?
+    let seen: Vec<Vec<u8>> = []
+    while s.key(seen.is_empty(), ["ops", "paths", "usd"], mut seen)? is .Some(name) {
+        if name == b"ops" {
+            rule.ops = s.texts()?
+        } else if name == b"paths" {
+            rule.paths = s.texts()?
+        } else {
+            s.peek()?
+            let from = s.at
+            s.skip()?
+            if name == b"usd" { rule.usd = s.src[from..s.at].to_vec() }
+        }
+    }
+    if !has(seen, "usd") { fail Fault.MissingField }
+    rule
+}
+
+fn has(names: [Vec<u8>], name: [u8]) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+/// The byte after any white space.
+fn Scan.byte(mut s: Scan) -> u8 fails { Fault } {
+    s.at = core.json.skip_space(s.src, s.at)
+    s.raw()?
+}
+
+/// The next byte of a token.
+fn Scan.raw(s: Scan) -> u8 fails { Fault } {
+    if s.at >= s.src.len() { fail Fault.UnexpectedEndOfInput }
+    s.src[s.at]
+}
+
+/// The first byte of the next value.
+fn Scan.peek(mut s: Scan) -> u8 fails { Fault } {
+    let c = s.byte()?
+    match c {
+        '{' | '[' | '"' | '-' | 't' | 'f' | 'n' => c,
+        _ => if core.json.is_digit(c) { c } else { fail Fault.SyntaxError },
+    }
+}
+
+/// Enters the object or the array that the next value must be.
+fn Scan.open(mut s: Scan, bracket: u8) fails { Fault } {
+    let c = s.peek()?
+    if c != bracket {
+        // A string that holds an escape fails at once, before the rest of it is read.
+        if c == '"' { s.string(true)? } else if c != '{' && c != '[' { s.scalar(c)? }
+        fail Fault.UnexpectedToken
+    }
+    s.at += 1
+}
+
+/// The next key of an object, or none at its end. `seen` collects the keys, and one of `known` may not
+/// repeat.
+fn Scan.key(mut s: Scan, first: bool, known: [str], mut seen: Vec<Vec<u8>>) -> Option<Vec<u8>> fails { Fault } {
+    let c = s.byte()?
+    if c == '}' {
+        s.at += 1
+        return .None
+    }
+    if !first {
+        if c != ',' { fail Fault.SyntaxError }
+        s.at += 1
+        c = s.byte()?
+    }
+    if c != '"' { fail Fault.SyntaxError }
+    let name = s.read_string()?
+    for k in known { if std.bytes.of_str(k) == name && has(seen, name) { fail Fault.DuplicateField } }
+    seen.push(name.clone())
+    if s.byte()? != ':' { fail Fault.SyntaxError }
+    s.at += 1
+    .Some(name)
+}
+
+/// Whether an array has another item.
+fn Scan.item(mut s: Scan, first: bool) -> bool fails { Fault } {
+    let c = s.byte()?
+    if c == ']' {
+        s.at += 1
+        return false
+    }
+    if !first {
+        if c != ',' { fail Fault.SyntaxError }
+        s.at += 1
+    }
+    s.peek()?
+    true
+}
+
+fn Scan.text(mut s: Scan) -> Vec<u8> fails { Fault } {
+    let c = s.peek()?
+    if c == '"' { return s.read_string()? }
+    if c != '{' && c != '[' { s.scalar(c)? }
+    fail Fault.UnexpectedToken
+}
+
+fn Scan.optional_text(mut s: Scan) -> Option<Vec<u8>> fails { Fault } {
+    if s.peek()? != 'n' { return .Some(s.text()?) }
+    s.word("null")?
+    .None
+}
+
+fn Scan.texts(mut s: Scan) -> Vec<Vec<u8>> fails { Fault } {
+    s.open('[')?
+    let list: Vec<Vec<u8>> = []
+    while s.item(list.is_empty())? {
+        let text = s.text()?
+        list.push(text)
+    }
+    list
+}
+
+/// Steps over one value.
+fn Scan.skip(mut s: Scan) fails { Fault } {
+    // Whether each holder that is still open is an object.
+    let open: Vec<bool> = []
+    while true {
+        let c = s.peek()?
+        let first = c == '{' || c == '['
+        if first {
+            s.at += 1
+            open.push(c == '{')
+        } else if c == '"' {
+            s.string(false)?
+        } else {
+            s.scalar(c)?
+        }
+        // Closes each holder that ends here.
+        while !open.is_empty() {
+            let more = if open[open.len() - 1] {
+                let ignored: Vec<Vec<u8>> = []
+                s.key(first, [], mut ignored)?.is_some()
+            } else {
+                s.item(first)?
+            }
+            if more { break }
+            first = false
+            open.truncate(open.len() - 1)
+        }
+        if open.is_empty() { return }
+    }
+}
+
+/// Steps over a number or a word that starts with `c`.
+fn Scan.scalar(mut s: Scan, c: u8) fails { Fault } {
+    match c {
+        't' => s.word("true")?,
+        'f' => s.word("false")?,
+        'n' => s.word("null")?,
+        _ => s.number()?,
+    }
+}
+
+fn Scan.word(mut s: Scan, word: [u8]) fails { Fault } {
+    for c in word {
+        if s.raw()? != c { fail Fault.SyntaxError }
+        s.at += 1
+    }
+}
+
+fn Scan.digits(mut s: Scan) fails { Fault } {
+    if !core.json.is_digit(s.raw()?) { fail Fault.SyntaxError }
+    while s.at < s.src.len() && core.json.is_digit(s.src[s.at]) { s.at += 1 }
+}
+
+fn Scan.number(mut s: Scan) fails { Fault } {
+    if s.src[s.at] == '-' { s.at += 1 }
+    if s.raw()? == '0' { s.at += 1 } else { s.digits()? }
+    if s.at < s.src.len() && s.src[s.at] == '.' {
+        s.at += 1
+        s.digits()?
+    }
+    if s.at < s.src.len() && (s.src[s.at] == 'e' || s.src[s.at] == 'E') {
+        s.at += 1
+        let sign = s.raw()?
+        if sign == '+' || sign == '-' { s.at += 1 }
+        s.digits()?
+    }
+}
+
+fn Scan.read_string(mut s: Scan) -> Vec<u8> fails { Fault } {
+    let from = s.at
+    s.string(false)?
+    let .Ok(d) = try core.json.parse(s.src[from..s.at]) else { fail Fault.SyntaxError }
+    d.text(core.json.ROOT).to_vec()
+}
+
+/// Steps over the string at the quote `s.at`, or with `start` only as far as Zig's scanner reads before it
+/// returns a first part.
+fn Scan.string(mut s: Scan, start: bool) fails { Fault } {
+    s.at += 1
+    let held = false
+    while true {
+        let c = s.raw()?
+        s.at += 1
+        match c {
+            '"' => { return },
+            '\\' => {
+                if start && held { return }
+                let plain = s.escape()?
+                if start && !plain { return }
+            },
+            _ => {
+                if c < 0x20 { fail Fault.SyntaxError }
+                if c >= 0x80 { s.character(c)? }
+            },
+        }
+        held = true
+    }
+}
+
+/// Steps over an escape after its backslash, and returns whether it stands for its own character.
+fn Scan.escape(mut s: Scan) -> bool fails { Fault } {
+    let c = s.raw()?
+    s.at += 1
+    match c {
+        '"' | '\\' | '/' => { return true },
+        'b' | 'f' | 'n' | 'r' | 't' => { return false },
+        'u' => {},
+        _ => fail Fault.SyntaxError,
+    }
+    let high = s.hex(0, 15)?
+    if high == 13 {
+        // A surrogate stands only for the first half of a pair.
+        if s.hex(0, 11)? >= 8 {
+            s.hex(0, 15)?
+            s.hex(0, 15)?
+            s.word("\\u")?
+            s.hex(13, 13)?
+            s.hex(12, 15)?
+        }
+    } else {
+        s.hex(0, 15)?
+    }
+    s.hex(0, 15)?
+    s.hex(0, 15)?
+    false
+}
+
+/// A hex digit from `least` to `most`.
+fn Scan.hex(mut s: Scan, least: u32, most: u32) -> u32 fails { Fault } {
+    let digit = std.num.digit_value(s.raw()?).to_u32()
+    if digit < least || digit > most { fail Fault.SyntaxError }
+    s.at += 1
+    digit
+}
+
+/// Steps over the bytes of a character after its first byte `c`.
+fn Scan.character(mut s: Scan, c: u8) fails { Fault } {
+    let least: u8 = if c == 0xE0 { 0xA0 } else if c == 0xF0 { 0x90 } else { 0x80 }
+    let most: u8 = if c == 0xED { 0x9F } else if c == 0xF4 { 0x8F } else { 0xBF }
+    if c < 0xC2 || c > 0xF4 { fail Fault.SyntaxError }
+    s.follow(least, most)?
+    if c >= 0xE0 { s.follow(0x80, 0xBF)? }
+    if c >= 0xF0 { s.follow(0x80, 0xBF)? }
+}
+
+fn Scan.follow(mut s: Scan, least: u8, most: u8) fails { Fault } {
+    let c = s.raw()?
+    if c < least || c > most { fail Fault.SyntaxError }
+    s.at += 1
+}

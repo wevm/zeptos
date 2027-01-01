@@ -1,0 +1,313 @@
+// The rows of the tree's log. Each holds a node's whole state, so the last one counts, and a restore
+// rebuilds the table from them.
+namespace tree
+
+/// Saves node `id`'s state as a row. A member that few nodes have is written only when set.
+fn Table.save(t: Table, id: u32) needs { Hooks } {
+    let a = t.agents[id.to_u64()]
+    let n = t.state.node(id)
+    let out: Vec<u8> = b"{"
+    let counts: [(str, u64); 9] = [
+        ("node", id.to_u64()),
+        ("parent", n.parent.to_u64()),
+        ("revision", n.revision.to_u64()),
+        ("received", a.received.to_u64()),
+        ("waited", a.waited.to_u64()),
+        ("turns", a.usage.turns.to_u64()),
+        ("input_tokens", a.usage.input),
+        ("output_tokens", a.usage.output),
+        ("messages", t.messages),
+    ]
+    for (name, count) in counts { core.json.push_count(mut out, name, count) }
+    core.json.push_text(mut out, "status", status_name(n.status))
+    core.json.push_text(mut out, "outcome", outcome_name(a.outcome))
+    core.json.push_text(mut out, "role", a.role)
+    core.json.push_text(mut out, "task", a.task)
+    core.json.push_text(mut out, "schema", a.schema)
+    core.json.push_text(mut out, "model", a.model)
+    core.json.push_text(mut out, "thinking", a.thinking)
+    match a.harness {
+        // A version that knows one provider for each tree misses the session here and refuses the log. It
+        // would otherwise send the node's history to the root's provider.
+        .Some(harness) => {
+            core.json.push_key(mut out, "agent")
+            out.push('{')
+            core.json.push_text(mut out, "session", a.session)
+            core.json.push_text(mut out, "provider", a.provider)
+            core.json.push_text(mut out, "harness", harness.name())
+            out.push('}')
+        },
+        .None => core.json.push_text(mut out, "session", a.session),
+    }
+    if a.result is .Some(text) { core.json.push_text(mut out, "result", text) }
+    if a.output is .Some(text) { core.json.push_text(mut out, "output", text) }
+    if !a.create_id.is_empty() {
+        core.json.push_text(mut out, "create_id", a.create_id)
+        core.json.push_flag(mut out, "foreground", a.foreground)
+        push_ids(mut out, "initial", a.initial)
+        if n.parked { core.json.push_flag(mut out, "idle", true) }
+    }
+    if a.conversation { core.json.push_flag(mut out, "conversation", true) }
+    if a.host_only { core.json.push_flag(mut out, "host_only", true) }
+    if a.virgin { core.json.push_flag(mut out, "virgin", true) }
+    if !a.reports.is_empty() { push_reports(mut out, a.reports) }
+    if !a.hand.is_empty() { core.json.push_text(mut out, "hand", a.hand) }
+    if !a.label.is_empty() { core.json.push_text(mut out, "label", a.label) }
+    if a.to_chat { core.json.push_flag(mut out, "to_chat", true) }
+    out.push('}')
+    Hooks.save(out)
+}
+
+fn push_ids(mut out: Vec<u8>, name: str, ids: [u32]) {
+    core.json.push_key(mut out, name)
+    out.push('[')
+    for i in 0..ids.len() {
+        if i > 0 { out.push(',') }
+        core.json.push_uint(mut out, ids[i].to_u64())
+    }
+    out.push(']')
+}
+
+fn push_reports(mut out: Vec<u8>, reports: [Report]) {
+    core.json.push_key(mut out, "reports")
+    out.push('[')
+    for i in 0..reports.len() {
+        if i > 0 { out.push(',') }
+        out.push('{')
+        core.json.push_count(mut out, "serial", reports[i].serial)
+        core.json.push_text(mut out, "key", reports[i].key)
+        push_ids(mut out, "targets", reports[i].targets)
+        match reports[i].text {
+            .Some(text) => core.json.push_text(mut out, "text", text),
+            .None => {
+                core.json.push_key(mut out, "text")
+                out.push_bytes("null")
+            },
+        }
+        out.push('}')
+    }
+    out.push(']')
+}
+
+/// The log or the journals do not read as this library writes them.
+@derive(Copy)
+pub struct Corrupt {}
+
+/// A record of a journal: a node and the bytes of one of its entries.
+@derive(Copy)
+struct Entry {
+    node: u32
+    from: u64
+    to: u64
+}
+
+/// The entries of one node's journal. A restore reads them for one node after another.
+struct Journal {
+    node: u32 = core.tree.NONE
+    entries: Vec<Entry> = []
+}
+
+/// The spans of the records in `blob`, each a little-endian u32 length and that many bytes.
+fn records(blob: [u8]) -> Vec<(u64, u64)> fails { Corrupt } {
+    let spans: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < blob.len() {
+        if blob.len() - i < 4 { fail Corrupt {} }
+        let from = i + 4
+        let len = std.bytes.load_u32_le(blob, i).to_u64()
+        if blob.len() - from < len { fail Corrupt {} }
+        i = from + len
+        spans.push((from, i))
+    }
+    spans
+}
+
+/// Rebuilds a new table from the log's rows before any child runs. `Table.restore_mail` ends the restore.
+/// The table is of no use after a failure.
+///
+/// The log can hold more resident nodes than the limit, which refuses only spawns and prompts.
+pub fn Table.restore_rows(mut t: Table, rows: [u8]) fails { Corrupt } {
+    for (from, to) in records(rows)? { t.restore_row(rows[from..to])? }
+    for i in 1..t.agents.len() {
+        // A process that died while it closed a subtree stopped every node in it.
+        if t.state.nodes[i].status == .Closing { t.state.nodes[i].status = .Closed }
+        if t.state.nodes[i].status != .Closed { t.state.nodes[t.state.nodes[i].parent.to_u64()].live += 1 }
+    }
+}
+
+/// Brings each completion that a parent's journal does not hold to that parent as mail (E3). A record of
+/// `journals` starts with its node's id as a little-endian u32.
+pub fn Table.restore_mail(mut t: Table, journals: [u8]) needs { Hooks } fails { Corrupt } {
+    let entries: Vec<Entry> = []
+    for (from, to) in records(journals)? {
+        if to - from < 4 { fail Corrupt {} }
+        entries.push(Entry { node: std.bytes.load_u32_le(journals, from), from: from + 4, to })
+    }
+    let journal = Journal {}
+    for id in 1..t.state.count() {
+        t.restore_reports(id, journals, entries, mut journal)?
+        t.restore_route(id, journals, entries, mut journal)
+    }
+}
+
+fn Table.restore_row(mut t: Table, row: [u8]) fails { Corrupt } {
+    let .Ok(d) = try core.json.parse(row) else { fail Corrupt {} }
+    let top = core.json.ROOT
+    if d.kind(top) != .Object || d.repeats(top) { fail Corrupt {} }
+    let id = uint_field(d, top, "node") ?? fail Corrupt {}
+    let parent = uint_field(d, top, "parent") ?? fail Corrupt {}
+    let status = status_of(d.get_text(top, "status") ?? fail Corrupt {}) ?? fail Corrupt {}
+    let own = d.get(top, "agent")
+    if own is .Some(at) { if d.kind(at) != .Object { fail Corrupt {} } }
+    let session = d.get_text(own ?? top, "session") ?? fail Corrupt {}
+    if id == core.tree.ROOT || id > t.state.count() || parent >= id || session.len() != 32 { fail Corrupt {} }
+    if id == t.state.count() && !t.reserve() { fail Corrupt {} }
+    let messages = count_field(d, top, "messages")
+    if messages > t.messages { t.messages = messages }
+    let a = Agent {
+        task: text_field(d, top, "task"),
+        role: text_field(d, top, "role"),
+        create_id: text_field(d, top, "create_id"),
+        conversation: mark_field(d, "conversation")?,
+        host_only: mark_field(d, "host_only")?,
+        virgin: mark_field(d, "virgin")?,
+        schema: text_field(d, top, "schema"),
+        model: text_field(d, top, "model"),
+        hand: text_field(d, top, "hand"),
+        label: text_field(d, top, "label"),
+        thinking: text_field(d, top, "thinking"),
+        session: session.to_vec(),
+        output: copy_of(d.get_text(top, "output")),
+        result: copy_of(d.get_text(top, "result")),
+        received: uint_field(d, top, "received") ?? 0,
+        outcome: read_outcome(d, status),
+        waited: uint_field(d, top, "waited") ?? 0,
+        usage: Usage {
+            turns: uint_field(d, top, "turns") ?? 0,
+            input: count_field(d, top, "input_tokens"),
+            output: count_field(d, top, "output_tokens"),
+        },
+        to_chat: flag_field(d, top, "to_chat"),
+    }
+    if own is .Some(at) {
+        a.provider = text_field(d, at, "provider")
+        a.harness = .Some(harness_of(d.get_text(at, "harness") ?? fail Corrupt {}) ?? fail Corrupt {})
+        if a.provider.is_empty() { fail Corrupt {} }
+    }
+    if !a.create_id.is_empty() {
+        a.foreground = if d.get(top, "foreground").is_some() { mark_field(d, "foreground")? } else { a.conversation || a.create_id == b"agent-retained" }
+        a.initial = match d.get(top, "initial") {
+            .Some(list) => read_ids(d, list, id)?,
+            .None => if a.host_only { [] } else { [parent] },
+        }
+    }
+    if d.get(top, "reports") is .Some(list) { a.reports = t.read_reports(d, list, id)? }
+    let n = core.tree.Node {
+        // E1: a node keeps its parent and its depth, and the table never shrinks.
+        parent,
+        depth: t.state.node(parent).depth.wrapping_add(1),
+        status,
+        parked: !a.create_id.is_empty() && is_terminal(status) && flag_field(d, top, "idle"),
+        revision: uint_field(d, top, "revision") ?? 0,
+    }
+    if id == t.state.count() {
+        t.state.nodes.push(n)
+        t.agents.push(a)
+    } else {
+        t.state.nodes[id.to_u64()] = n
+        t.agents[id.to_u64()] = a
+    }
+}
+
+/// How the last revision ended. An older row has it only in its status.
+fn read_outcome(d: core.json.Doc, status: core.tree.Status) -> core.tree.Outcome {
+    let ended = match d.get_text(core.json.ROOT, "outcome") {
+        .Some(name) => status_of(name) ?? .Completed,
+        .None => status,
+    }
+    match ended {
+        .Interrupted => .Interrupted,
+        .Failed => .Failed,
+        .Pending | .Running | .Completed | .Closing | .Closed => .Completed,
+    }
+}
+
+/// A list of at most 16 ids, each once and none the node's own.
+fn read_ids(d: core.json.Doc, list: u32, own: u32) -> Vec<u32> fails { Corrupt } {
+    if d.kind(list) != .Array || d.count(list).to_u64() > MAX_TARGETS { fail Corrupt {} }
+    let ids: Vec<u32> = []
+    let next = d.first(list)
+    while next is .Some(at) {
+        next = d.next(list, at)
+        let id = uint_of(d, at) ?? fail Corrupt {}
+        if id == own { fail Corrupt {} }
+        add_id(mut ids, id)
+    }
+    ids
+}
+
+fn Table.read_reports(t: Table, d: core.json.Doc, list: u32, id: u32) -> Vec<Report> fails { Corrupt } {
+    if d.kind(list) != .Array || d.count(list) > t.state.limits.unread { fail Corrupt {} }
+    let reports: Vec<Report> = []
+    let next = d.first(list)
+    while next is .Some(at) {
+        next = d.next(list, at)
+        let targets = read_ids(d, d.get(at, "targets") ?? fail Corrupt {}, id)?
+        let serial = count_field(d, at, "serial")
+        let key = d.get_text(at, "key") ?? fail Corrupt {}
+        if targets.is_empty() || serial == 0 || serial > t.messages { fail Corrupt {} }
+        reports.push(Report { serial, key: key.to_vec(), targets, text: copy_of(d.get_text(at, "text")) })
+    }
+    reports
+}
+
+/// Reads the journal of `node` unless it is the one read last.
+fn Journal.read(mut j: Journal, node: u32, entries: [Entry]) {
+    if j.node == node { return }
+    j.node = node
+    j.entries.clear()
+    for e in entries { if e.node == node { j.entries.push(e) } }
+}
+
+/// Sends each finished report of node `id` again to the recipients whose journals do not hold it.
+fn Table.restore_reports(mut t: Table, id: u32, journals: [u8], entries: [Entry], mut journal: Journal) needs { Hooks } fails { Corrupt } {
+    let at = id.to_u64()
+    let i = t.agents[at].reports.len()
+    while i > 0 {
+        i -= 1
+        let key = receipt(id, t.agents[at].reports[i].serial)
+        let ended = t.agents[at].reports[i].text.is_some()
+        for to in t.agents[at].reports[i].targets.clone() {
+            if !t.has(to) { fail Corrupt {} }
+            if !ended { continue }
+            let held = t.status(to) == .Closed
+            if !held {
+                journal.read(to, entries)
+                for e in journal.entries { if core.text.contains(journals[e.from..e.to], key) { held = true } }
+            }
+            if held { t.acknowledge(to, key) } else { t.deliver_report(id, i, to) }
+        }
+    }
+}
+
+/// Brings node `id`'s last completion to its parent unless the parent's journal holds it.
+fn Table.restore_route(mut t: Table, id: u32, journals: [u8], entries: [Entry], mut journal: Journal) needs { Hooks } {
+    let n = t.state.node(id)
+    if n.status == .Closed || n.revision == 0 { return }
+    if t.agents[id.to_u64()].waited >= n.revision {
+        t.state.nodes[id.to_u64()].routed = n.revision
+        return
+    }
+    let .Route(revision) = t.state.step(.Recover { node: id }) else { return }
+    journal.read(n.parent, entries)
+    let known = false
+    for e in journal.entries { if holds_completion(journals[e.from..e.to], id, revision) { known = true } }
+    match t.state.step(.Deliver { node: id, known }) {
+        .Admit => { t.post(n.parent, .Completion(id)) },
+        // A prompt counts only once the parent's journal holds its key, since `received` is set as the
+        // prompt is composed.
+        .Existing => { t.agents[id.to_u64()].received = revision },
+        _ => { return },
+    }
+    let _ = t.state.step(.Routed { node: id, revision })
+}

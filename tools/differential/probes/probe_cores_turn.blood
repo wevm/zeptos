@@ -1,0 +1,26 @@
+// The turn loop under a script of events.
+namespace capi
+
+@export("zeptos_blood_probe_turn")
+pub fn probe_turn(reply: u64, script: [u8]) -> u32 needs { Shim } {
+    let s = Script { bytes: script }
+    let out: Vec<u8> = []
+    let state = core.turn.State { max_continues: s.below(4).to_u8(), max_calls: s.below(12).to_u32() + 1 }
+    while s.more() {
+        let event: core.turn.Event = match s.below(11) {
+            0 => .Start { schema: s.flag(), stop: s.flag() },
+            1 => .Reply(s.int(2).to_u16()),
+            2 => .Reply(0),
+            3 => .CutOff,
+            4 => .ModelFailed,
+            5 => .ToolDone,
+            6 => .Output,
+            7 => .Held(s.flag()),
+            8 => .Stopped(s.flag()),
+            9 => .Cancel,
+            _ => .Yield,
+        }
+        out.push_bytes("${core.turn.step(mut state, event)} ${state}\n")
+    }
+    Shim.give(reply, out)
+}

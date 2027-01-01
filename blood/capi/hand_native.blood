@@ -1,0 +1,209 @@
+// What a native host needs of the hand protocol besides `zh_*` and `zs_*` (hand_native.c): `core.hands` keeps
+// the ledger of a brain's requests, `core.websocket` reads and writes both sides of a connection, and
+// `core.remote` reads a frame whose request the host looks up. A ledger and a reader each live in a box of
+// `std.hot` between calls.
+namespace capi
+
+const LEDGER: std.hot.BoxKey<core.hands.State> = std.hot.box_key<core.hands.State>()
+const SOCKET: std.hot.BoxKey<core.websocket.Reader> = std.hot.box_key<core.websocket.Reader>()
+
+@export("zeptos_blood_hand_native_ledger_open")
+pub fn hand_native_ledger_open(calls: u32) -> u64 {
+    let state = core.hands.State { calls: Vec.filled(calls.to_u64(), core.hands.Call {}) }
+    match move std.hot.try_box_new_shared_with_key<core.hands.State>(move state, LEDGER) {
+        .Ok(raw) => raw,
+        .Err(_) => 0,
+    }
+}
+
+@export("zeptos_blood_hand_native_ledger_close")
+pub fn hand_native_ledger_close(raw: u64) {
+    if move std.hot.try_box_lease<core.hands.State>(raw, LEDGER) is .Claimed((lease, _)) { std.hot.box_retire(move lease) }
+}
+
+/// Takes event `event` of request `call` and returns the move that follows. The events: 0 asks for the brain's
+/// next move, 1 frees the slot for a new request, 2 admits it, 3 connects to the runtime `value`, 4 drops the
+/// connection, 5 records it, 6 is its reply, where `value` 1 says that the hand never received it, 7 stores
+/// the reply, and 8 is its deadline. The moves are those of `number_of`.
+@export("zeptos_blood_hand_native_ledger_step")
+pub fn hand_native_ledger_step(raw: u64, event: u32, call: u32, value: u64) -> u32 {
+    let .Claimed((lease, state)) = move std.hot.try_box_lease<core.hands.State>(raw, LEDGER) else { return 0 }
+    let before = state.calls[call.to_u64()].phase
+    let plan: core.hands.Plan = match event {
+        0 => core.hands.act(mut state, call),
+        1 => {
+            state.calls[call.to_u64()] = core.hands.Call {}
+            .None
+        },
+        2 => core.hands.step(mut state, .Admit(call)),
+        3 => core.hands.step(mut state, .Connected(value)),
+        4 => core.hands.step(mut state, .Dropped),
+        5 => core.hands.step(mut state, .Recorded(call)),
+        6 => core.hands.step(mut state, .Reply { id: core.hands.request_id(call), reply: if value == 1 { .NotReceived } else { .Value } }),
+        7 => core.hands.step(mut state, .Stored(call)),
+        8 => core.hands.step(mut state, .Deadline(call)),
+        _ => .None,
+    }
+    let moved = state.calls[call.to_u64()].phase != before
+    std.hot.box_restore(move lease, move state)
+    number_of(plan, moved)
+}
+
+/// The number of a plan: 0 for none, and 1 when the call moved on without one, so the host asks again.
+fn number_of(plan: core.hands.Plan, moved: bool) -> u32 {
+    match plan {
+        .None => if moved { 1 } else { 0 },
+        .Record { .. } => 2,
+        .Send(_) => 3,
+        .Resume(_) => 4,
+        .Store { .. } => 5,
+        .Ack(_) => 6,
+        .Commit { outcome: .Value, .. } => 7,
+        .Commit { outcome: .NotDispatched, .. } => 8,
+        .Commit { outcome: .Unknown, .. } => 9,
+    }
+}
+
+@export("zeptos_blood_hand_native_ledger_link")
+pub fn hand_native_ledger_link(raw: u64) -> u32 {
+    let .Claimed((lease, state)) = move std.hot.try_box_lease<core.hands.State>(raw, LEDGER) else { return 0 }
+    let link = if state.up { state.conn } else { 0 }
+    std.hot.box_restore(move lease, move state)
+    link
+}
+
+@export("zeptos_blood_hand_native_ids")
+pub fn hand_native_ids(reply: u64, resume: u32, ids: [u64]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    if resume != 0 { core.hands.push_resume(mut out, ids) } else { core.hands.push_ack(mut out, ids) }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_hand_native_read")
+pub fn hand_native_read(reply: u64, text: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try parse_frame(text) else { return give_kind(reply, 5) }
+    let .Ok(frame) = try core.remote.read_frame(d) else { return give_kind(reply, 5) }
+    let out: Vec<u8> = []
+    match frame {
+        .Reply { id, answer: .Ok(value) } => {
+            Shim.mark(reply, 1, 0, 0, id)
+            Shim.give(reply, d.raw(value))
+        },
+        .Reply { id, answer: .Err(message) } => {
+            Shim.mark(reply, 2, if message == std.bytes.of_str(core.hands.NOT_RECEIVED) { 1 } else { 0 }, 0, id)
+            Shim.give(reply, message)
+        },
+        .Callback { id, name, input, context } => {
+            Shim.mark(reply, 3, 0, 0, id)
+            out.push('{')
+            core.json.push_text(mut out, "name", name)
+            core.json.push_text(mut out, "input", d.raw(input))
+            let call_id: Option<[u8]> = if d.kind(context) == .Object { d.get_text(context, "call_id") } else { .None }
+            core.json.push_text(mut out, "call_id", call_id ?? b"")
+            out.push('}')
+            Shim.give(reply, out)
+        },
+        .Catalog(catalog) => {
+            if d.kind(catalog.definitions) != .Array { return give_kind(reply, 5) }
+            Shim.mark(reply, 4, 0, 0, 0)
+            out.push('{')
+            if catalog.name is .Some(name) { core.json.push_text(mut out, "name", name) }
+            if catalog.workspace is .Some(workspace) { core.json.push_text(mut out, "workspace", workspace) }
+            if catalog.runtime_id is .Some(runtime_id) { core.json.push_text(mut out, "runtime_id", runtime_id) }
+            core.json.push_count(mut out, "tools", d.count(catalog.definitions).to_u64())
+            core.json.push_flag(mut out, "resumable", catalog.resumable)
+            core.json.push_flag(mut out, "cells", !catalog.tools_only)
+            out.push('}')
+            Shim.give(reply, out)
+        },
+        .Request { .. } | .CallbackResult { .. } | .CallbackCancel(_) | .Ack(_) | .Resume(_) | .Other => give_kind(reply, 0),
+    }
+}
+
+@export("zeptos_blood_hand_native_output")
+pub fn hand_native_output(reply: u64, value: [u8]) -> u32 needs { Shim } {
+    let .Ok(d) = try core.json.parse(value) else { return give_kind(reply, 1) }
+    match try core.remote.read_output(d, core.json.ROOT) {
+        .Ok(output) => give_outcome(reply, output.text, !output.success),
+        .Err(_) => give_kind(reply, 1),
+    }
+}
+
+@export("zeptos_blood_hand_native_socket_open")
+pub fn hand_native_socket_open(server: u32, limit: u32) -> u64 {
+    let reader = core.websocket.Reader.new(if server != 0 { .Server } else { .Client }, limit.to_u64())
+    match move std.hot.try_box_new_shared_with_key<core.websocket.Reader>(move reader, SOCKET) {
+        .Ok(raw) => raw,
+        .Err(_) => 0,
+    }
+}
+
+@export("zeptos_blood_hand_native_socket_close")
+pub fn hand_native_socket_close(raw: u64) {
+    if move std.hot.try_box_lease<core.websocket.Reader>(raw, SOCKET) is .Claimed((lease, _)) { std.hot.box_retire(move lease) }
+}
+
+@export("zeptos_blood_hand_native_socket_push")
+pub fn hand_native_socket_push(raw: u64, bytes: [u8]) -> u32 {
+    let .Claimed((lease, reader)) = move std.hot.try_box_lease<core.websocket.Reader>(raw, SOCKET) else { return 0 }
+    let taken = reader.push(bytes)
+    std.hot.box_restore(move lease, move reader)
+    taken.to_u32()
+}
+
+/// The kind of a result for a peer that broke the protocol.
+const BROKEN: u32 = 255
+
+@export("zeptos_blood_hand_native_socket_next")
+pub fn hand_native_socket_next(reply: u64, raw: u64) -> u32 needs { Shim } {
+    let .Claimed((lease, reader)) = move std.hot.try_box_lease<core.websocket.Reader>(raw, SOCKET) else { return 0 }
+    let (kind, given): (u32, u32) = match try reader.next() {
+        .Err(_) => (BROKEN, Shim.give(reply, "")),
+        .Ok(.None) => (0, Shim.give(reply, "")),
+        .Ok(.Some(.Text(text))) => (1, Shim.give(reply, text)),
+        .Ok(.Some(.Binary(bytes))) => (2, Shim.give(reply, bytes)),
+        .Ok(.Some(.Close { reason, .. })) => (8, Shim.give(reply, reason)),
+        .Ok(.Some(.Ping(bytes))) => (9, Shim.give(reply, bytes)),
+        .Ok(.Some(.Pong(bytes))) => (10, Shim.give(reply, bytes)),
+    }
+    let owed: u32 = 0
+    if std.mem.take(mut reader.reply) is .Some(frame) {
+        owed = frame.opcode.code().to_u32()
+        if Shim.give_extra(reply, frame.payload) == 0 { given = 0 }
+    }
+    std.hot.box_restore(move lease, move reader)
+    Shim.mark(reply, kind, owed, 0, 0)
+    given
+}
+
+@export("zeptos_blood_hand_native_socket_ended")
+pub fn hand_native_socket_ended(raw: u64) -> u32 {
+    let .Claimed((lease, reader)) = move std.hot.try_box_lease<core.websocket.Reader>(raw, SOCKET) else { return 0 }
+    let ended = (try reader.finish()).is_ok()
+    std.hot.box_restore(move lease, move reader)
+    if ended { 1 } else { 0 }
+}
+
+@export("zeptos_blood_hand_native_socket_bye")
+pub fn hand_native_socket_bye(raw: u64) -> u32 {
+    let .Claimed((lease, reader)) = move std.hot.try_box_lease<core.websocket.Reader>(raw, SOCKET) else { return 0 }
+    let sends = reader.send_close()
+    std.hot.box_restore(move lease, move reader)
+    if sends { 1 } else { 0 }
+}
+
+/// A whole frame around `payload`, masked with the 4 bytes of `key` when it has them.
+@export("zeptos_blood_hand_native_socket_frame")
+pub fn hand_native_socket_frame(reply: u64, opcode: u32, key: [u8], payload: [u8]) -> u32 needs { Shim } {
+    let .Ok(kind) = try core.websocket.opcode_of(opcode.to_u8()) else { return 0 }
+    let mask: Option<[u8; 4]> = if key.len() == 4 { .Some([key[0], key[1], key[2], key[3]]) } else { .None }
+    let out: Vec<u8> = Vec.with_capacity(payload.len() + core.websocket.MAX_HEADER)
+    core.websocket.push_header(mut out, kind, true, payload.len(), mask)
+    let from = out.len()
+    out.push_bytes(payload)
+    if mask is .Some(k) { core.websocket.mask(mut out.slice_mut(from, out.len()), k, 0) }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_hand_native_socket_accept")
+pub fn hand_native_socket_accept(reply: u64, key: [u8]) -> u32 needs { Shim } { Shim.give(reply, core.websocket.accept_key(key)) }

@@ -44,6 +44,7 @@ const Journal = journal_file.Journal;
 const Inbox = @import("inbox.zig").Inbox;
 const tree = @import("tree.zig");
 const hand_mod = @import("hand.zig");
+const protocol = @import("hand");
 const Hand = hand_mod.Hand;
 const Mcp = @import("mcp.zig").Mcp;
 const Cells = @import("cell.zig").Cells;
@@ -619,9 +620,6 @@ pub const HandContext = struct {
     session_id: []const u8 = "",
     /// This process's turn, from 1, as the codex harness counts it.
     turn: u32 = 1,
-    /// The tool output budget in tokens: 2,500 for a model the codex harness does not know, and
-    /// `u64` max, an unbounded budget, for one it knows.
-    output_token_budget: u64 = 2500,
     /// The id drawn for the session's host, which the hand keys its state by.
     host_context: []const u8 = "",
     /// The harness of the session or the agent, whose tools the hand may run and whose texts and
@@ -689,20 +687,21 @@ pub fn handCell(
     const arena = arena_state.allocator();
     const call = parseCall(arena, payload) catch |err|
         return e.complete(id, 1, try callText(err));
-    const turn_id = try arena.print("{s}:{d}", .{ context.session_id, context.turn });
-    const cell: core.remote.Operation.Cell = .{ .input = call.input, .harness = context.harness, .host_tools = if (host_tools) |t| t.names else &.{}, .context = .{
-        .model = context.model,
-        .session_id = context.session_id,
-        .call_id = call.id,
-        .turn_id = turn_id,
-        .output_token_budget = context.output_token_budget,
-        .host_context = context.host_context,
-    } };
     var answered: std.ArrayList(hand_mod.Answered) = .empty;
     var message: []const u8 = "";
     const value = h.request(
         arena,
-        if (std.mem.eql(u8, call.name, "wait")) .{ .wait = cell } else .{ .execute = cell },
+        .{ .cell = .{
+            .harness = context.harness,
+            .model = context.model,
+            .session_id = context.session_id,
+            .call_id = call.id,
+            .turn = context.turn,
+            .host_context = context.host_context,
+            .name = call.name,
+            .input = call.input,
+            .host_tools = if (host_tools) |t| t.names else &.{},
+        } },
         .{ .alone = true, .answered = &answered, .host_tools = host_tools, .message = &message },
     ) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
@@ -811,7 +810,7 @@ pub const Remote = struct {
     /// The acks of results on their way to the journal.
     pending: std.ArrayList(struct { op: u64, ack: Hand.Ack }) = .empty,
     /// The live cells on the hand: the hash of each one's slot, and the operation that last drove it.
-    cells: [core.cells.max_cells]struct { slot: u64 = 0, op: u64 = 0 } = @splat(.{}),
+    cells: [cell_steps.max_cells]struct { slot: u64 = 0, op: u64 = 0 } = @splat(.{}),
     /// The turn ran a cell on the hand. A cancel forgets the cell while its script still computes.
     reached: bool = false,
 
@@ -1003,34 +1002,33 @@ pub const Remote = struct {
     }
 };
 
-/// Runs a `run_on_hand` call: `core.offload` decides each step, and each is an `sh.command` on the
+/// Runs a `run_on_hand` call: `protocol.offload` decides each step, and each is an `sh.command` on the
 /// turn's hand or on the named one. The reply borrows the job's arena.
 fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
-    const steps = core.offload;
     const arena = job.arena.allocator();
     const call = parseCall(arena, job.payload) catch |err| return .{ .text = try callText(err) };
-    const input = try steps.Input.read(arena, call.input) orelse
-        return .{ .text = steps.invalid_input };
-    if (std.mem.eql(u8, input.hand, named.own)) return .{ .text = steps.own_hand };
-    const there = try named.resolve(named.ctx, input.hand) orelse
-        return .{ .text = steps.unknown_hand };
-    std.debug.assert(there != job.hand);
-    there.beginTurn();
     var key: u64 = undefined;
     job.hand.io.random(std.mem.asBytes(&key));
-    var run: steps.Call = .init(arena, .{
-        .command = input.command,
-        .hand = input.hand,
-        .here = job.hand.workspace orelse "",
-        .there = there.workspace orelse "",
-        .key = key,
-    });
+    const run: protocol.offload.Run = try .open(call.input, named.own, key);
+    defer run.close();
+    const name = switch (try run.target(arena)) {
+        .ok => |name| name,
+        .err => |text| return .{ .text = text },
+    };
+    const there = try named.resolve(named.ctx, name) orelse
+        return .{ .text = (try run.start(arena, "", null)).done.text };
+    std.debug.assert(there != job.hand);
+    there.beginTurn();
     // Each holds one piece of a pack at a time: a step's input, and the reply to it.
     var asked: std.heap.ArenaAllocator = .init(job.hand.gpa);
     defer asked.deinit();
     var answered: std.heap.ArenaAllocator = .init(job.hand.gpa);
     defer answered.deinit();
-    var step = try run.next(asked.allocator(), "", false);
+    var step = try run.start(
+        asked.allocator(),
+        job.hand.workspace orelse "",
+        there.workspace orelse "",
+    );
     var count: u32 = 0;
     while (step == .call) : (count += 1) {
         _ = answered.reset(.retain_capacity);
@@ -1103,15 +1101,14 @@ fn cellReport(
         _ = scratch.reset(.retain_capacity);
         const a = scratch.allocator();
         const sending = sent < job.payload.len;
-        const operation: core.remote.Operation = if (sending) step: {
+        const operation: protocol.Operation = if (sending) step: {
             const bytes = job.payload[sent..@min(job.payload.len, sent + piece_bytes)];
-            const data = try a.alloc(u8, standard.Encoder.calcSize(bytes.len));
             break :step .{ .cell_step = .{
                 .session_id = session_id,
                 .run = h.cell_run,
                 .op = job.id,
                 .at = sent,
-                .data = standard.Encoder.encode(data, bytes),
+                .data = bytes,
                 .more = sent + bytes.len < job.payload.len,
                 .max_checks = limits.max_checks,
                 .memory_bytes = limits.memory_bytes,
@@ -1176,25 +1173,21 @@ fn handCall(
             if (std.mem.eql(u8, name, call.name)) break;
         } else return .{ .text = "Tool not allowed by this hand." };
     }
-    const turn_id = try arena.print("{s}:{d}", .{ context.session_id, context.turn });
     var message: []const u8 = "";
     var asked = asks;
     asked.message = &message;
     asked.fresh = context.fresh and std.mem.eql(u8, call.name, "Write");
     const output = h.call(arena, .{
         .call = .{
+            .harness = context.harness,
+            .model = context.model,
+            .session_id = context.session_id,
+            // The workspace recognizes structured Bash by the /code- in a nested id.
+            .call_id = if (call.operation_id) |op| try arena.print("zeptos/code-{s}", .{op}) else call.id,
+            .turn = context.turn,
+            .host_context = context.host_context,
             .name = call.name,
             .input = call.input,
-            .context = .{
-                .model = context.model,
-                .session_id = context.session_id,
-                // The workspace recognizes structured Bash by the /code- in a nested id.
-                .call_id = if (call.operation_id) |op| try arena.print("zeptos/code-{s}", .{op}) else call.id,
-                .turn_id = turn_id,
-                .output_token_budget = context.output_token_budget,
-                .host_context = context.host_context,
-            },
-            .selected_tools = core.remote.selectedTools(context.harness),
         },
     }, asked) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,

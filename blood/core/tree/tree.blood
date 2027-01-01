@@ -1,0 +1,453 @@
+// A session's agent tree: which nodes exist and under whom, who may message and manage whom, which
+// message a node reads next, when a finished node's completion goes to its parent, how a close stops a
+// subtree, and how budgets are reserved and returned. A caller reports an event, `State.step` answers
+// with a `Plan`, and the caller carries the plan out.
+//
+// Its laws are E1 to E6 of specs/010-tree/README.md, and each rule below names its law. The D numbers
+// are that chapter's decisions. Ports src/core/tree.zig at 1ae7751b. The table is a `Vec` that grows,
+// so `capacity` holds the bound that the Zig table has from its slice.
+namespace core.tree
+
+/// The root's id. An id is an index into the table.
+pub const ROOT: u32 = 0
+/// No node: the root's parent.
+pub const NONE: u32 = 0xFFFF_FFFF
+/// The caller id of the host, which manages every node.
+pub const HOST: u32 = 0xFFFF_FFFE
+
+/// `Limits.unread` when the host sets none.
+pub const DEFAULT_UNREAD: u32 = 64
+/// `Limits.max_concurrent` when the host sets none: the 16 calls that a native host runs at once.
+pub const DEFAULT_MAX_CONCURRENT: u32 = 16
+
+@derive(Copy, Eq, std.EnumTag)
+pub enum Status {
+    Pending
+    Running
+    Completed
+    Interrupted
+    Failed
+    Closing
+    Closed
+}
+
+/// Managed, and closed by a close.
+pub fn Status.is_open(s: Status) -> bool { s != .Closing && s != .Closed }
+
+/// Takes messages and reads them.
+pub fn Status.is_started(s: Status) -> bool { s.is_open() && s != .Pending }
+
+@derive(Copy, Eq)
+pub struct Node {
+    pub parent: u32 = NONE
+    pub depth: u8 = 0
+    pub status: Status = .Pending
+    /// The host can bring an idle session back from its journal, so it holds no place at its depth.
+    pub parked: bool = false
+    /// Messages admitted and not yet read.
+    pub unread: u32 = 0
+    /// Children that are not closed.
+    pub live: u32 = 0
+    /// The node's budget.
+    pub grant: u64 = 0
+    /// Its own spending, with that of its closed descendants.
+    pub spent: u64 = 0
+    /// The grants of its children that are not closed.
+    pub held: u64 = 0
+    /// Finished revisions.
+    pub revision: u32 = 0
+    /// The last revision whose route the host confirmed.
+    pub routed: u32 = 0
+}
+
+/// A management action, which the policy allows by kinship.
+@derive(Copy, Eq)
+pub enum Action {
+    Delegate
+    Interrupt
+    Close
+    Budget
+}
+
+/// Which callers may take one action: those at most `max_up` steps up from the target's common ancestor
+/// with them, and at least one and at most `max_down` steps down from it to the target.
+@derive(Copy)
+pub struct Rule {
+    pub max_up: u8 = 0
+    pub max_down: u8 = 255
+}
+
+/// The host's policy over kinship. The default allows only strict ancestors.
+@derive(Copy)
+pub struct Policy {
+    pub delegate: Rule = Rule {}
+    pub interrupt: Rule = Rule {}
+    pub close: Rule = Rule {}
+    pub budget: Rule = Rule {}
+}
+
+/// How one node is related to another: the steps up to their lowest common ancestor, then down. A parent
+/// is (1, 0), a child (0, 1), a sibling (1, 1) and a cousin (2, 2).
+@derive(Copy, Eq)
+pub struct Relation {
+    pub up: u8
+    pub down: u8
+}
+
+/// E4: `down` is at least 1 under every policy, so no node manages itself or one of its ancestors.
+pub fn Policy.allows(p: Policy, action: Action, r: Relation) -> bool {
+    let rule = match action {
+        .Delegate => p.delegate,
+        .Interrupt => p.interrupt,
+        .Close => p.close,
+        .Budget => p.budget,
+    }
+    r.down != 0 && r.up <= rule.max_up && r.down <= rule.max_down
+}
+
+@derive(Copy)
+pub struct Limits {
+    /// The deepest a node may sit. The root is at depth 0.
+    pub max_depth: u8 = 0
+    /// The most unread messages a node holds.
+    pub unread: u32 = DEFAULT_UNREAD
+    /// The most resident nodes at one depth.
+    pub max_concurrent: u32 = DEFAULT_MAX_CONCURRENT
+}
+
+pub struct State {
+    /// Every node ever made. Ids are never used twice.
+    pub nodes: Vec<Node>
+    /// The most nodes the table takes.
+    pub capacity: u32
+    pub limits: Limits = Limits {}
+    pub policy: Policy = Policy {}
+}
+
+/// A tree whose root runs with `budget`.
+pub fn State.new(capacity: u32, limits: Limits, policy: Policy, budget: u64) -> State {
+    assert capacity > 0
+    State { nodes: [Node { status: .Running, grant: budget }], capacity, limits, policy }
+}
+
+/// The number of ids handed out, the root's included.
+@inline
+pub fn State.count(s: State) -> u32 { s.nodes.len().to_u32() }
+
+@inline
+pub fn State.has(s: State, id: u32) -> bool { id < s.count() }
+
+@inline
+pub fn State.node(s: State, id: u32) -> Node { s.nodes[id.to_u64()] }
+
+/// Whether `depth` holds as many resident nodes as it may. A spawn and a wake compete for these places.
+pub fn State.at_capacity(s: State, depth: u8) -> bool {
+    assert depth > 0
+    let resident: u32 = 0
+    for n in s.nodes { if n.depth == depth && n.status.is_open() && !n.parked { resident += 1 } }
+    resident >= s.limits.max_concurrent
+}
+
+/// Whether `a` is a strict ancestor of `b`.
+pub fn State.is_ancestor(s: State, a: u32, b: u32) -> bool {
+    if !s.has(b) { return false }
+    let at = s.node(b).parent
+    while at != NONE {
+        if at == a { return true }
+        at = s.node(at).parent
+    }
+    false
+}
+
+/// How `b` is related to `a`. Both exist.
+pub fn State.relation(s: State, a: u32, b: u32) -> Relation {
+    let x = a
+    let y = b
+    while s.node(x).depth > s.node(y).depth { x = s.node(x).parent }
+    while s.node(y).depth > s.node(x).depth { y = s.node(y).parent }
+    while x != y {
+        x = s.node(x).parent
+        y = s.node(y).parent
+    }
+    let top = s.node(x).depth
+    Relation { up: s.node(a).depth - top, down: s.node(b).depth - top }
+}
+
+/// E4: whether the host, or a node that the policy allows at its relation to `target`, takes `action`.
+pub fn State.allows(s: State, action: Action, caller: u32, target: u32) -> bool {
+    if caller == HOST { return true }
+    s.has(caller) && s.has(target) && s.policy.allows(action, s.relation(caller, target))
+}
+
+/// Why an event was refused. A host reads the tag, so the order is part of the ABI.
+@derive(Copy, Eq, std.EnumTag)
+pub enum Refusal {
+    /// The node was never made.
+    Unknown
+    /// The policy does not allow the caller to take the action on the target.
+    Unauthorized
+    /// The caller of an action, or the target of an interrupt, is not in a turn.
+    NotRunning
+    /// The child would sit deeper than `Limits.max_depth`.
+    TooDeep
+    /// The grant or the spending exceeds what is left of the budget.
+    OverBudget
+    /// `Limits.max_concurrent` nodes are resident at the child's depth.
+    Capacity
+    /// The table is full.
+    Full
+    NotStarted
+    /// The target is closing or closed.
+    Closing
+    /// The target holds `Limits.unread` unread messages.
+    UnreadFull
+    /// A node messages or manages itself.
+    Itself
+    /// The node is not in a state the event applies to.
+    Busy
+}
+
+@derive(Copy, Eq)
+pub enum Outcome {
+    Completed
+    Interrupted
+    Failed
+}
+
+@derive(Copy)
+pub enum Event {
+    /// `caller` spawns a child of `parent` with `grant`. A node spawns only its own children, in its turn.
+    /// The host spawns under any started node (D-10).
+    Spawn { caller: u32, parent: u32, grant: u64 }
+    /// The host started a pending child's session.
+    Start { node: u32 }
+    /// `source`, a node or the host, sends `target` a message.
+    Message { source: u32, target: u32 }
+    /// The node reads one of its unread messages, whose places in send order `pending` lists.
+    Read { node: u32, pending: [u64] }
+    /// The node's turn ended.
+    Finish { node: u32, outcome: Outcome }
+    /// The host delivered the node's completion into its parent. `known`: the parent's journal holds its
+    /// key, the node and its revision.
+    Deliver { node: u32, known: bool }
+    /// The host stored that the parent holds this revision of the node.
+    Routed { node: u32, revision: u32 }
+    /// After a restore, the host asks whether the node owes its parent a completion.
+    Recover { node: u32 }
+    /// The node spent `units` of its budget.
+    Spend { node: u32, units: u64 }
+    /// `caller` sets the node's budget.
+    Budget { caller: u32, node: u32, grant: u64 }
+    /// `caller` interrupts the node's turn.
+    Interrupt { caller: u32, node: u32 }
+    /// `caller` closes the node and every open node below it.
+    Close { caller: u32, node: u32 }
+    /// The host asks which closing node to stop next.
+    StopNext
+    /// The host stopped the node's session.
+    Stopped { node: u32 }
+}
+
+@derive(Copy, Eq)
+pub enum Plan {
+    Nothing
+    Refused { reason: Refusal }
+    /// The child exists with this id, pending until the host starts it.
+    Created { id: u32 }
+    /// Store the message, or the completion, for the target to read.
+    Admit
+    /// The parent's journal holds the completion.
+    Existing
+    /// The node reads the message at this place.
+    Take { seq: u64 }
+    /// Deliver the node's completion for this revision to its parent.
+    Route { revision: u32 }
+    /// Cancel the target's turn, which then finishes as interrupted.
+    Interrupt
+    /// The subtree is closing: stop it with `StopNext`.
+    Close
+    /// Stop this node's session.
+    Stop { id: u32 }
+    /// The node is closed, and this many unread messages were dropped.
+    Dropped { count: u32 }
+}
+
+pub fn State.step(mut s: State, event: Event) -> Plan {
+    match event {
+        .Spawn { caller, parent, grant } => s.spawn(caller, parent, grant),
+        .Start { node } => {
+            if !s.has(node) { return .Refused(.Unknown) }
+            if s.node(node).status != .Pending { return .Refused(.Busy) }
+            s.nodes[node.to_u64()].status = .Running
+            .Nothing
+        },
+        .Message { source, target } => s.message(source, target),
+        .Read { node, pending } => s.read(node, pending),
+        .Finish { node, outcome } => s.finish(node, outcome),
+        .Deliver { node, known } => {
+            if !s.has(node) { return .Refused(.Unknown) }
+            let n = s.node(node)
+            if n.parent == NONE || n.routed >= n.revision { return .Refused(.Busy) }
+            if !s.node(n.parent).status.is_open() { return .Refused(.Closing) }
+            // E3: the parent admits a completion once, and answers a key its journal holds.
+            if known { .Existing } else { .Admit }
+        },
+        .Routed { node, revision } => {
+            if !s.has(node) { return .Refused(.Unknown) }
+            // E3: only what the parent holds counts, so a revision that finished since keeps its route.
+            let n = s.node(node)
+            let held = if revision < n.revision { revision } else { n.revision }
+            if held > n.routed { s.nodes[node.to_u64()].routed = held }
+            .Nothing
+        },
+        .Recover { node } => {
+            if !s.has(node) { return .Refused(.Unknown) }
+            // E3: a revision whose route is unconfirmed goes out again after a restore.
+            let n = s.node(node)
+            if n.parent == NONE || n.routed >= n.revision { .Nothing } else { .Route(n.revision) }
+        },
+        .Spend { node, units } => {
+            if !s.has(node) { return .Refused(.Unknown) }
+            let n = s.node(node)
+            if n.status != .Running { return .Refused(.NotRunning) }
+            // E6: spending stays within what the node has not granted to its children.
+            if units > n.grant - n.spent - n.held { return .Refused(.OverBudget) }
+            s.nodes[node.to_u64()].spent += units
+            .Nothing
+        },
+        .Budget { caller, node, grant } => s.budget(caller, node, grant),
+        .Interrupt { caller, node } => {
+            if !s.has(node) { return .Refused(.Unknown) }
+            if caller == node { return .Refused(.Itself) }
+            if !s.allows(.Interrupt, caller, node) { return .Refused(.Unauthorized) }
+            if s.node(node).status != .Running { return .Refused(.NotRunning) }
+            .Interrupt
+        },
+        .Close { caller, node } => s.close(caller, node),
+        .StopNext => {
+            // E5: the lowest closing node whose children are all closed, so leaves stop first.
+            for i in 0..s.nodes.len() {
+                let n = s.nodes[i]
+                if n.status == .Closing && n.live == 0 { return .Stop(i.to_u32()) }
+            }
+            .Nothing
+        },
+        .Stopped { node } => s.stopped(node),
+    }
+}
+
+fn State.spawn(mut s: State, caller: u32, parent: u32, grant: u64) -> Plan {
+    if !s.has(parent) { return .Refused(.Unknown) }
+    if caller != HOST && caller != parent { return .Refused(.Unauthorized) }
+    let above = s.node(parent)
+    // D-10: the host also spawns for a node in a conversation with it, a turn the core does not count, so
+    // it needs only a started parent.
+    let ready = if caller == HOST { above.status.is_started() } else { above.status == .Running }
+    if !ready { return .Refused(.NotRunning) }
+    // E1: a child sits one below its parent, at most `max_depth` deep.
+    if above.depth >= s.limits.max_depth { return .Refused(.TooDeep) }
+    // E6: the grant comes out of what the parent neither spent nor granted.
+    if grant > above.grant - above.spent - above.held { return .Refused(.OverBudget) }
+    if s.at_capacity(above.depth + 1) { return .Refused(.Capacity) }
+    if s.count() >= s.capacity { return .Refused(.Full) }
+    // E1: the table only grows, so no id repeats.
+    let id = s.count()
+    s.nodes.push(Node { parent, depth: above.depth + 1, grant })
+    s.nodes[parent.to_u64()].held += grant
+    s.nodes[parent.to_u64()].live += 1
+    .Created(id)
+}
+
+fn State.message(mut s: State, source: u32, target: u32) -> Plan {
+    if source == target { return .Refused(.Itself) }
+    if source != HOST {
+        if !s.has(source) { return .Refused(.Unknown) }
+        if s.node(source).status != .Running { return .Refused(.NotRunning) }
+    }
+    if !s.has(target) { return .Refused(.Unknown) }
+    // E4: a message goes only to a node that has started and is not closing.
+    let n = s.node(target)
+    if !n.status.is_open() { return .Refused(.Closing) }
+    if n.status == .Pending { return .Refused(.NotStarted) }
+    // E2: at most `Limits.unread` unread messages.
+    if n.unread >= s.limits.unread { return .Refused(.UnreadFull) }
+    s.nodes[target.to_u64()].unread += 1
+    .Admit
+}
+
+fn State.read(mut s: State, node: u32, pending: [u64]) -> Plan {
+    if !s.has(node) { return .Refused(.Unknown) }
+    let n = s.node(node)
+    if !n.status.is_started() || n.unread == 0 || pending.is_empty() { return .Nothing }
+    // E2: the oldest message first, whatever order the host listed them in.
+    let oldest = pending[0]
+    for seq in pending { if seq < oldest { oldest = seq } }
+    s.nodes[node.to_u64()].unread -= 1
+    s.nodes[node.to_u64()].status = .Running
+    .Take(oldest)
+}
+
+fn State.finish(mut s: State, node: u32, outcome: Outcome) -> Plan {
+    if !s.has(node) { return .Refused(.Unknown) }
+    if s.node(node).status != .Running { return .Refused(.Busy) }
+    s.nodes[node.to_u64()].status = match outcome {
+        .Completed => .Completed,
+        .Interrupted => .Interrupted,
+        .Failed => .Failed,
+    }
+    // A log can name the last revision, after which the count wraps as Zig's does.
+    let revision = s.node(node).revision.wrapping_add(1)
+    s.nodes[node.to_u64()].revision = revision
+    // E3: the completion goes to the parent. The root's goes to the host.
+    if s.node(node).parent == NONE { .Nothing } else { .Route(revision) }
+}
+
+fn State.budget(mut s: State, caller: u32, node: u32, grant: u64) -> Plan {
+    if !s.has(node) { return .Refused(.Unknown) }
+    if !s.allows(.Budget, caller, node) { return .Refused(.Unauthorized) }
+    let n = s.node(node)
+    if !n.status.is_open() { return .Refused(.Closing) }
+    // E6: a grant covers what the node spent and granted, and fits in its parent's.
+    if grant < n.spent + n.held { return .Refused(.OverBudget) }
+    if n.parent != NONE {
+        let above = s.node(n.parent)
+        // Subtracted, not summed: two grants near the largest u64 overflow a sum.
+        let others = above.held - n.grant
+        if grant > above.grant - above.spent - others { return .Refused(.OverBudget) }
+        s.nodes[n.parent.to_u64()].held = others + grant
+    }
+    s.nodes[node.to_u64()].grant = grant
+    .Nothing
+}
+
+fn State.close(mut s: State, caller: u32, node: u32) -> Plan {
+    if !s.has(node) { return .Refused(.Unknown) }
+    if caller == node { return .Refused(.Itself) }
+    // E4: the host or a running node the policy allows closes a node.
+    if !s.allows(.Close, caller, node) { return .Refused(.Unauthorized) }
+    if caller != HOST && s.node(caller).status != .Running { return .Refused(.NotRunning) }
+    if !s.node(node).status.is_open() { return .Refused(.Closing) }
+    // E5: the node and every open node below it close, so none gets a child or a message from here on.
+    for i in 0..s.nodes.len() {
+        if !s.nodes[i].status.is_open() { continue }
+        if i == node.to_u64() || s.is_ancestor(node, i.to_u32()) { s.nodes[i].status = .Closing }
+    }
+    .Close
+}
+
+fn State.stopped(mut s: State, node: u32) -> Plan {
+    if !s.has(node) { return .Refused(.Unknown) }
+    let n = s.node(node)
+    if n.status != .Closing || n.live != 0 { return .Refused(.Busy) }
+    s.nodes[node.to_u64()].status = .Closed
+    // E5: a closed node holds no unread message.
+    s.nodes[node.to_u64()].unread = 0
+    // E6: the spending returns to the parent with the rest of the grant.
+    if n.parent != NONE {
+        let above = n.parent.to_u64()
+        s.nodes[above].held -= n.grant
+        s.nodes[above].spent += n.spent
+        s.nodes[above].live -= 1
+    }
+    .Dropped(n.unread)
+}

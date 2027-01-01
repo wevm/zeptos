@@ -206,6 +206,6 @@ fn is_primitive(d: core.json.Doc, schema: u32) -> bool {
 
 /// Whether `text` can name an HTTP header: one or more `tchar` (RFC 9110, section 5.6.2).
 pub fn is_token(text: [u8]) -> bool {
-    for c in text { if !is_alphanumeric(c) && !core.text.holds(b"!#$%&'*+-.^_`|~", c) { return false } }
+    for c in text { if !core.text.is_alphanumeric(c) && !core.text.holds(b"!#$%&'*+-.^_`|~", c) { return false } }
     !text.is_empty()
 }

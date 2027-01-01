@@ -1,0 +1,129 @@
+// The `codex` harness: an OpenAI Responses request with Codex CLI's prompts and tools, for a model that
+// Codex knows or one it does not. Ports src/core/harness/codex.zig at 1ae7751b.
+//
+// The texts are what Codex CLI 0.174.0 sends, captured from the client (tools/capture.zig). The request
+// follows that capture:
+// - A model that Codex does not know gets the base prompt as its first developer message, and its tools
+//   in `tools`.
+// - A known model gets a base prompt of its own and the Responses lite shape: its tools in an
+//   `additional_tools` item under the namespace `functions`.
+// - An output schema goes as the strict `text.format` of `codex exec --output-schema`.
+//
+// The harness's own choices, which Codex does not make:
+// - The direct catalog is `exec_command`, and `apply_patch` for a known model. Codex's `write_stdin` and
+//   `view_image` stay out, since each command runs to its end.
+// - Another vendor's model without the lite shape (`Known.lite`) takes `exec` as a function.
+// - Ids are `msg_{session}`, `msg_{session}-{segment}-{n}` and `fco_{session}-{segment}-{n}`, where Codex
+//   draws a UUID, so they stay the same when a session resumes.
+// - The agent tools are zeptos's own (core.harness.agents), in place of Codex's multi-agent tools.
+//
+// A compaction follows the requests of `codex exec`, with two differences: a prompt that passes the
+// budget is left out with each older one, where Codex cuts its text, and the context holds the note
+// about the hands.
+namespace core.harness.codex
+
+pub struct Options {
+    pub model: [u8]
+    /// The reasoning effort (`default_effort`).
+    pub effort: [u8]
+    pub env: core.harness.codex.shared.Environment
+    pub session_id: [u8]
+    /// This process's turn, from 1, so a resumed session counts from 1 again.
+    pub turn: u32 = 1
+    /// Tools the host defines, as comma-joined Responses functions, which go after the catalog.
+    pub host_tools: [u8] = ""
+    /// Their entries in the description of `exec`, escaped, which Code Mode sends in their place.
+    pub host_nested: [u8] = ""
+    /// The note about the hands that are ready (`push_hands`), or empty.
+    pub hands: [u8] = ""
+    /// The list of the skills and the rules of the user and the repository, or empty. Codex sends the
+    /// first as a developer message before the permissions, and the second as a user message before the
+    /// environment.
+    pub skills: [u8] = ""
+    pub instructions: [u8] = ""
+    /// What the history of a session that opened again sent (`sent_rules`). The next prompt sends what
+    /// changed.
+    pub sent: Option<Sent> = .None
+    /// The session's hand changed, which changes the environment.
+    pub hand_switched: bool = false
+    /// Code Mode: `exec` and `wait` in place of the direct catalog.
+    pub code_mode: bool = false
+    /// The JSON Schema of the final message, or empty.
+    pub output_schema: [u8] = ""
+    /// The agent tree tools, when the session may have children.
+    pub agents: Option<core.harness.agents.Offer> = .None
+    /// The request is the summary call of a compaction.
+    pub summary: Option<Summary> = .None
+    /// The host's system prompt in place of Codex's, or empty.
+    pub system: [u8] = ""
+    /// Codex's own tools and the context about them and the machine. Off, for a host without a
+    /// workspace, the request offers the host's tools only. That is zeptos's own choice.
+    pub tools: bool = true
+    /// What the SessionStart hooks added, which goes before the prompt, and what the UserPromptSubmit
+    /// hooks added, which goes after it: escaped texts with a line feed between two.
+    pub session_context: [u8] = ""
+    pub prompt_context: [u8] = ""
+    /// The turn before the prompt was cancelled.
+    pub interrupted: bool = false
+}
+
+/// How a compaction asks for its summary.
+@derive(Copy)
+pub struct Summary {
+    /// The API answers with its `compaction` item. Without it, the model answers a prompt.
+    pub remote: bool
+    pub manual: bool
+    /// The compaction runs before the turn's first call.
+    pub pre_turn: bool
+    /// The session went to a model that cannot read the block at the head of the history.
+    pub switched: bool = false
+}
+
+fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut out, POOL, SPANS, text) }
+
+/// The tools that a request offers.
+@derive(Copy, Eq)
+pub enum Catalog {
+    Direct
+    /// Those of a model that Codex knows, which also has `apply_patch`.
+    Known
+    /// `exec` and `wait`. A cell may call any tool and `wait` may stop one.
+    CodeMode
+}
+
+/// The effect of the tool `name` in `catalog`, or none for another name.
+pub fn effect(name: [u8], catalog: Catalog) -> Option<core.harness.Effect> {
+    let offered = if catalog == .CodeMode {
+        name == b"exec" || name == b"wait"
+    } else {
+        name == b"exec_command" || catalog == .Known && name == b"apply_patch" || core.harness.agents.offers(name)
+    }
+    if offered { .Some(.External) } else { .None }
+}
+
+/// A hand that the session has ready.
+pub struct Hand {
+    pub name: Vec<u8>
+    /// The workspace that its catalog names.
+    pub workspace: Option<Vec<u8>>
+    pub tools: u32
+}
+
+/// Appends the note about the hands that a cell can run on, as plain text.
+pub fn push_hands(mut out: Vec<u8>, hands: [Hand]) {
+    assert !hands.is_empty()
+    out.push_bytes("Hands ready for this session: ")
+    for i in 0..hands.len() {
+        if i > 0 { out.push_bytes("; ") }
+        out.push_bytes(hands[i].name)
+        out.push_bytes(" (workspace ")
+        match hands[i].workspace {
+            .Some(workspace) => { out.push_bytes(workspace) },
+            .None => { out.push_bytes("not advertised") },
+        }
+        out.push_bytes(", ")
+        core.json.push_uint(mut out, hands[i].tools.to_u64())
+        out.push_bytes(" tools)")
+    }
+    out.push_bytes(". Exec cells run on the selected hands. Call the runners tool with action=select to choose one hand, several, or all of them.")
+}

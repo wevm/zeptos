@@ -1,0 +1,8 @@
+/// The agent tree's semantics over `core.tree`: the agent tools, each node's record and mail, the
+/// completions that go to a parent, and the rows of the tree's log.
+Package {
+    name: "tree"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
