@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs for specs/012-delegate/README.md: in src/core/delegate.zig, which the lab must catch, and in the engine and the sandbox runtime that carry out its plans, which only the delegate sim reaches. Each must be caught by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/delegate.zig",
+  "about": "Planted bugs for specs/012-delegate/README.md: in src/core/delegate/delegate.blood, which the lab must catch, and in the engine, the record and the sandbox that carry out its plans, which only a host reaches. Each must be caught by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds those in the Blood sources (tools/plant.zig), and tools/mutate.zig applies the others one at a time to a copy.",
+  "file": "src/core/delegate/delegate.blood",
   "code": [
     {
       "id": "resend_thawed",
@@ -16,9 +16,9 @@
     {
       "id": "resend",
       "breaks": "G1",
-      "find": "        .none => {\n            state.phase = .idle;\n            state.outcome = .none;\n            return .none;\n        },\n        .intent, .interrupted => {",
-      "replace": "        .none, .intent => {\n            state.phase = .idle;\n            state.outcome = .none;\n            return .none;\n        },\n        .interrupted => {",
-      "unreachable": "the journal core carries out a restart (J4, J10), so no host reads this rule; resend_thawed plants the same bug in src/engine.zig, which the delegate sim catches"
+      "find": "        .Nothing => {\n            s = State {}\n            .Nothing\n        },\n        .Intent | .Interrupted => {",
+      "replace": "        .Nothing | .Intent => {\n            s = State {}\n            .Nothing\n        },\n        .Interrupted => {",
+      "unreachable": "the journal core carries out a restart (J4, J10), so no host reads this rule. resend_thawed plants the same bug in src/engine/nest.blood, which the delegate sim catches"
     },
     {
       "id": "unknown_as_success",
@@ -34,26 +34,34 @@
     {
       "id": "answer_unsaved",
       "breaks": "G2",
-      "find": "            state.phase = .ran;\n            return .save;",
-      "replace": "            state.phase = .saved;\n            state.stored = .result;\n            return .answer;",
-      "unreachable": "the engine answers the cell after the result's store ack (saveReceipt in src/engine.zig), and an answer sent earlier leaves no trace a host can read, since every later effect needs a later store (specs/012-delegate/README.md)"
+      "find": "            s.phase = .Ran\n            .Save\n",
+      "replace": "            s.phase = .Saved\n            s.stored = .Result\n            .Answer\n",
+      "unreachable": "the engine answers the cell after the result's store ack (src/engine), and an answer sent earlier leaves no trace a host can read, since every later effect needs a later store (specs/012-delegate/README.md)"
     },
     {
       "id": "skip_interrupt",
       "breaks": "G2",
-      "find": "            if (state.stored == .interrupted) return .none;\n            state.stored = .interrupted;\n            return .interrupt;",
-      "replace": "            return .none;",
+      "find": "            if first { .Interrupt } else { .Nothing }\n",
+      "replace": "            s.stored = if first { .Intent } else { .Interrupted }\n            .Nothing\n",
       "unreachable": "the journal core stores the interrupted record before a restart answers the cell (J10), so no host reads this rule"
     },
     {
       "id": "settle_conflict_ok",
       "breaks": "G3",
-      "find": "                .conflict => .conflict,\n            };\n            return .{ .settle = state.outcome };",
-      "replace": "                .conflict => .ok,\n            };\n            return .{ .settle = state.outcome };",
+      "file": "bindings/zig/sdk/sandbox.zig",
+      "find": "    if (applied.status == .conflict) {\n        const paths = try std.mem.join(arena, \", \", applied.paths);\n        return .{ .reject = try arena.print(\"the sandbox changed {s} after the command started, \" ++\n            \"so none of its changes applied\", .{if (paths.len > 0) paths else \"the mount's revision\"}) };\n    }\n    std.debug.assert(applied.status == .committed);\n",
+      "replace": "    _ = applied;\n",
       "check": [
         "sim",
         "-Dsim=delegate"
       ]
+    },
+    {
+      "id": "conflict_as_success",
+      "breaks": "G3",
+      "find": "s.outcome = if conflict { .Conflict } else { .Success }",
+      "replace": "s.outcome = .Success",
+      "unreachable": "each sandbox reads the conflict of its own apply, so no host reads this rule. settle_conflict_ok plants the same bug in bindings/zig/sdk/sandbox.zig, which the delegate sim catches"
     },
     {
       "id": "skip_land",
@@ -91,9 +99,9 @@
     {
       "id": "forget_deletions",
       "breaks": "G6",
-      "file": "src/workspace/record.zig",
-      "find": "    try deleted.appendSlice(arena, base.deleted);\n",
-      "replace": "",
+      "file": "src/workspace/delegate/record.blood",
+      "find": "Changes { deleted: base.deleted.clone(), version",
+      "replace": "Changes { version",
       "check": [
         "scenarios",
         "-Dscenario=codex-cell-seeded"
@@ -102,9 +110,9 @@
     {
       "id": "show_mount_again",
       "breaks": "G6",
-      "file": "src/workspace/record.zig",
-      "find": "return kind != .directory;",
-      "replace": "return false;",
+      "file": "src/workspace/delegate/record.blood",
+      "find": ".None => kind != .Folder }",
+      "replace": ".None => false }",
       "check": [
         "scenarios",
         "-Dscenario=codex-cell-seeded"

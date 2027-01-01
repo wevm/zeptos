@@ -6,7 +6,7 @@ with at most 4 nodes. This file proves them with no bound, in core Lean with no 
 the first `count` exist. `Good` holds what every reachable table keeps: E1, E2, E5 and E6. Two
 results speak about more than one step. `close_spares_line` shows that no policy lets an agent
 close itself or an ancestor, and `subtree_within_grant` derives the bound of a whole subtree from
-the local budget rule. `tests/labs/tree_model_lab.zig` compares `step` here with the Zig code.
+the local budget rule. `tests/labs/tree/model.blood` compares `step` here with the core.
 -/
 
 inductive Status where
@@ -1925,8 +1925,8 @@ theorem tree_keeps_laws (limits : Limits) (policy : Policy) (budget : Nat) (es :
 
 `lean --run Tree.lean CASES` reads one case per line: the depth, the unread cap, the width, the
 slots, the root's budget and the two bounds of each action's rule, then the events. It prints the
-plan and the changed table after each event. `tests/labs/tree_model_lab.zig` compares them with the
-Zig core's, as AWS compares Cedar's Rust with its Lean model. -/
+plan and the changed table after each event. `tests/labs/tree/model.blood` compares them with the
+core's, as AWS compares Cedar's Rust with its Lean model. -/
 
 def parseCaller (t : String) : Option Caller :=
   if t = "h" then some .host else t.toNat?.map .agent

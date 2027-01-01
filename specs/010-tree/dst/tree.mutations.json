@@ -1,90 +1,104 @@
 {
-  "about": "Planted bugs in src/tree/tree.zig that bindings/zig/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, and restore_within_limit refuses a tree that a completion woke past its limit. `zig build mutate -Dpackets=sim-tree` requires the simulation to catch each.",
-  "file": "src/tree/tree.zig",
+  "about": "Planted bugs in src/tree that bindings/zig/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, and restore_within_limit refuses a tree that a completion woke past its limit. `zig build mutate -Dpackets=sim-tree` requires the simulation to catch each.",
+  "file": "src/tree/mail.blood",
   "code": [
     {
       "id": "close_late",
       "breaks": "close freezes usage",
-      "find": "            if (at == node) t.agents[i].close = true;\n",
-      "replace": "            if (at == node) {}\n"
+      "file": "src/tree/close.blood",
+      "find": "    for i in 1..t.agents.len() { if i == id.to_u64() || t.state.is_ancestor(id, i.to_u32()) { t.agents[i].close = true } }\n",
+      "replace": ""
     },
     {
       "id": "list_every_finish",
       "breaks": "E3 at most once",
-      "find": "if (std.mem.indexOfScalar(Id, ids.items, child) == null) try ids.append(gpa, child);",
-      "replace": "try ids.append(gpa, child);"
+      "file": "src/tree/mail.blood",
+      "find": "                    add_id(mut assigned, child)\n",
+      "replace": "                    assigned.push(child)\n"
     },
     {
       "id": "unread_steer_lost",
       "breaks": "E3 arrives",
-      "find": "            _ = t.post(id, .{ .completion = key[0] }) catch {};\n",
-      "replace": "            {}\n"
+      "file": "src/tree/turns.blood",
+      "find": "        if t.state.node(child).revision == revision { t.post(id, .Completion(child)) }\n",
+      "replace": "        let _ = (child, revision)\n"
     },
     {
       "id": "read_steer_again",
       "breaks": "E3 at most once",
-      "find": "                if (holdsCompletion(&.{request}, key[0], key[1])) continue;\n",
-      "replace": "                if (request.len == 0 and holdsCompletion(&.{request}, key[0], key[1])) continue;\n"
+      "file": "src/tree/turns.blood",
+      "find": "        t.agents[at].steered.retain { key => !holds_completion(request, key.0, key.1) }\n",
+      "replace": "        t.agents[at].steered.retain { key => !request.is_empty() || !holds_completion(request, key.0, key.1) }\n"
     },
     {
       "id": "count_closing_turn",
       "breaks": "close freezes usage",
-      "find": "        if (a.close) return;\n",
-      "replace": ""
+      "file": "src/tree/turns.blood",
+      "find": "    if t.agents[at].close { return }\n    let run",
+      "replace": "    let run"
     },
     {
       "id": "forget_journal",
       "breaks": "E3 at most once across a restore",
-      "find": ".known = holdsCompletion(@ptrCast(entries.items), id, revision)",
-      "replace": ".known = false"
+      "file": "src/tree/rows.blood",
+      "find": "{ known = true } }\n    match",
+      "replace": "{ known = false } }\n    match"
     },
     {
       "id": "restore_drops_turns",
       "breaks": "restore keeps state",
-      "find": ".turns = intField(row, \"turns\") orelse 0,",
-      "replace": ".turns = 0,"
+      "file": "src/tree/rows.blood",
+      "find": "turns: uint_field(d, top, \"turns\") ?? 0,",
+      "replace": "turns: 0,"
     },
     {
       "id": "close_as_host",
       "breaks": "E4 authority to close",
-      "find": "if (try t.closeSubtree(caller, id, &stopped))",
-      "replace": "if (try t.closeSubtree(tree.host, id, &stopped))"
+      "file": "src/tree/tools.blood",
+      "find": "t.begin_close(caller, id)",
+      "replace": "t.begin_close(core.tree.HOST, id)"
     },
     {
       "id": "interrupt_as_host",
       "breaks": "E4 authority to interrupt",
-      "find": ".{ .interrupt = .{ .caller = caller, .node = id } }",
-      "replace": ".{ .interrupt = .{ .caller = if (caller == id) caller else tree.host, .node = id } }"
+      "file": "src/tree/tools.blood",
+      "find": ".Interrupt { caller, node: id }",
+      "replace": ".Interrupt { caller: if caller == id { caller } else { core.tree.HOST }, node: id }"
     },
     {
       "id": "delegate_upward",
       "breaks": "E4 authority to delegate",
-      "find": "if (kind == .delegate and caller != 0 and !t.state.allows(.delegate, caller, to))",
-      "replace": "if (kind == .delegate and caller != 0 and caller == to)"
+      "file": "src/tree/tools.blood",
+      "find": "if delegate && !root && !t.state.allows(.Delegate, caller, to) {",
+      "replace": "if delegate && !root && caller == to {"
     },
     {
       "id": "one_place_more",
       "breaks": "at most 16 nodes hold a place at one depth",
-      "find": ".{ .max_depth = config.max_depth, .unread = config.unread },",
-      "replace": ".{ .max_depth = config.max_depth, .unread = config.unread, .max_concurrent = 17 },"
+      "file": "src/tree/table.blood",
+      "find": "core.tree.Limits { max_depth: config.max_depth }",
+      "replace": "core.tree.Limits { max_depth: config.max_depth, max_concurrent: 17 }"
     },
     {
       "id": "restore_on_root",
       "breaks": "an agent keeps its provider across a restore",
-      "find": "            if (own) |fields| {\n",
-      "replace": "            if (@as(?std.json.ObjectMap, null)) |fields| {\n"
+      "file": "src/tree/rows.blood",
+      "find": "    if own is .Some(at) {\n        a.provider",
+      "replace": "    if own is .Some(at) && at != at {\n        a.provider"
     },
     {
       "id": "spawn_on_root",
       "breaks": "an agent runs on its parent's provider",
-      "find": ".{ .id = above.provider, .harness = t.harnessOf(caller) };",
-      "replace": ".{ .id = above.provider[0..0], .harness = t.harness };"
+      "file": "src/tree/spawn.blood",
+      "find": "    let provider = t.agents[above].provider.clone()\n    let harness = t.harness(parent)\n",
+      "replace": "    let provider: Vec<u8> = []\n    let harness = t.config.harness\n"
     },
     {
       "id": "restore_within_limit",
       "breaks": "restore keeps state past the resident limit",
-      "find": "        assert(t.nodes[0].live < t.state.count);\n        var entries",
-      "replace": "        if (t.residentCount() > t.resident_limit) return error.Corrupt;\n        var entries"
+      "file": "src/tree/rows.blood",
+      "find": "    for (from, to) in records(rows)? { t.restore_row(rows[from..to])? }\n    for i in 1..t.agents.len() {\n",
+      "replace": "    for (from, to) in records(rows)? { t.restore_row(rows[from..to])? }\n    let resident: u32 = 1\n    for i in 1..t.agents.len() {\n        let n = t.state.nodes[i]\n        if t.agents[i].create_id.is_empty() || (!n.parked && !(n.status == .Closed || n.status == .Closing)) { resident += 1 }\n    }\n    if resident > t.config.max_nodes { fail Corrupt {} }\n    for i in 1..t.agents.len() {\n"
     }
   ]
 }

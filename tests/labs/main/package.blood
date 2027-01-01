@@ -5,12 +5,14 @@ Package {
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
         Dep { name: "compaction_lab" },
+        Dep { name: "delegate_lab" },
         Dep { name: "graph" },
         Dep { name: "lean" },
         Dep { name: "queue_lab" },
         Dep { name: "retry_lab" },
         Dep { name: "streams_lab" },
         Dep { name: "tools_lab" },
+        Dep { name: "tree_lab" },
         Dep { name: "turn_lab" },
     ]
 }

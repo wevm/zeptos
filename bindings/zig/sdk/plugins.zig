@@ -44,8 +44,11 @@ pub const HandOptions = struct {
     /// Sessions on another hand then offer the model `run_on_hand`, which runs a command here with
     /// the files of the session's workspace and brings back what the command changed. Both
     /// workspaces are clones of one git repository. `allowed_tools`, if set, needs `sh.command`.
+    /// Agents reach the hand too, with the files of the hand that they run on.
     description: ?[]const u8 = null,
-    /// A unique plugin id. Named hands attach on first use and stay open for the session.
+    /// A unique plugin id. Named hands attach on first use and stay open for the session. One hand
+    /// of a client may have none if each other one has a `description`. Every turn then runs on it,
+    /// and the others only take `run_on_hand` calls.
     id: ?[]const u8 = null,
     /// A hand that listens at `url`, `ws://HOST:PORT` or `wss://HOST`, with `token` as its bearer.
     /// A link that drops is dialed again, and the hand's kept replies resume its calls while the
