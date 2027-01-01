@@ -6,8 +6,8 @@ input and every division into chunks, in core Lean with no library.
 `push` and `drain` are `Framer.push` and the host's loop over `Framer.next` in `src/core/sse`.
 `emit` is the WHATWG rule applied one byte at a time, which cannot see a chunk boundary.
 `framer_reads_bytes` proves that the framer emits what `emit` emits. `split_free`,
-`cut_emits_prefix` and `ends_with_blank` follow. `tests/labs/sse_model_lab.zig` compares the
-framer here with the Zig code.
+`cut_emits_prefix` and `ends_with_blank` follow. `tests/labs/streams/sse.blood` compares the
+framer here with the core.
 
 A byte is a natural number, so the proofs hold for bytes in particular.
 -/

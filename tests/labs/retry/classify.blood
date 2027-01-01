@@ -1,0 +1,85 @@
+// The cases of `classify` against the model's: each status from 0 to 599 with each protocol and each kind of
+// `x-should-retry`, body and Retry-After, and the error events of both stream formats. The model names a class of
+// body or event, and the lab sends what one looks like on the wire.
+namespace retry_lab
+
+/// The two headers of a wait as the server sent them, and as the model reads them, in milliseconds.
+struct Waits {
+    ms: Option<[u8]> = .None
+    s: Option<[u8]> = .None
+    ms_read: str = "-"
+    s_read: str = "-"
+}
+
+fn push_statuses(mut lines: lean.Lines) {
+    let headers: [(str, Option<[u8]>); 4] = [
+        ("absent", .None), ("yes", .Some(b"true")), ("no", .Some(b"false")), ("other", .Some(b" true")),
+    ]
+    let bodies: [(str, [u8]); 5] = [
+        ("plain", b"{\"error\":{\"type\":\"error\",\"message\":\"429: busy\"}}"),
+        ("upstream", b"{\"error\":{\"message\":\"400: {\\\"code\\\":422}\"}}"),
+        ("payment", b"{\"type\":\"https://paymentauth.org/problems/verification-failed\"}"),
+        ("terminal", b"{\"error\":{\"code\":\"context_length_exceeded\"}}"),
+        ("quota", b"{\"error\":{\"type\":\"insufficient_quota\"}}"),
+    ]
+    let waits: [Waits; 6] = [
+        Waits {},
+        Waits { ms: .Some(b"1200.9"), ms_read: "1200" },
+        Waits { s: .Some(b"5"), s_read: "5000" },
+        Waits { ms: .Some(b"250"), s: .Some(b"5"), ms_read: "250", s_read: "5000" },
+        // An unreadable value is no value.
+        Waits { ms: .Some(b"soon"), s: .Some(b"7"), s_read: "7000" },
+        Waits { s: .Some(b"Wed, 21 Oct 2026 07:28:00 GMT") },
+    ]
+    for status in 0u16..600 {
+        for (header, should_retry) in headers {
+            for (class, body) in bodies {
+                for wait in waits {
+                    let http = core.retry.Http {
+                        status, body, should_retry, retry_after_ms: wait.ms, retry_after: wait.s,
+                    }
+                    let end = "$status $header $class ${wait.ms_read} ${wait.s_read}"
+                    push_cause(mut lines, "H messages $end", .Http(http))
+                    push_cause(mut lines, "H responses $end", .ResponsesHttp(http))
+                    push_cause(mut lines, "H chat $end", .ChatHttp(http))
+                }
+            }
+        }
+    }
+}
+
+fn push_events(mut lines: lean.Lines) {
+    let refused = b"400: {\"code\":400}"
+    let errors: [(str, [u8], [u8]); 7] = [
+        ("overloaded", b"overloaded_error", b""),
+        ("limited", b"rate_limit_error", b""),
+        ("broken", b"api_error", b"500: {}"),
+        ("broken", b"timeout_error", b""),
+        ("terminal", b"invalid_request_error", b""),
+        ("upstream", b"overloaded_error", refused),
+        ("upstream", b"api_error", refused),
+    ]
+    for (class, kind, message) in errors { push_cause(mut lines, "E $class", .StreamError { kind, message }) }
+    let codes: [(str, str); 8] = [
+        ("overloaded", "server_is_overloaded"),
+        ("overloaded", "slow_down"),
+        ("limited", "rate_limit_exceeded"),
+        ("broken", "server_error"),
+        ("broken", "anything_else"),
+        ("terminal", "context_length_exceeded"),
+        ("terminal", "insufficient_quota"),
+        ("terminal", "invalid_prompt"),
+    ]
+    for (class, code) in codes {
+        let event = "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"$code\"}}}"
+        push_cause(mut lines, "E $class", .ResponsesEvent(std.bytes.of_str(event)))
+    }
+    push_cause(mut lines, "E broken", .ResponsesEvent(b"{\"type\":\"response.incomplete\"}"))
+    push_cause(mut lines, "E terminal", .ResponsesEvent(b"not json"))
+}
+
+fn push_cause(mut lines: lean.Lines, text: str, cause: core.retry.Cause) {
+    lines.cases.push_bytes(text)
+    push_failure(mut lines.answers, core.retry.classify(cause))
+    lines.end_case()
+}

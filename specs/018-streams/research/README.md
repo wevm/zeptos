@@ -103,5 +103,5 @@ zig build proofs -Dpackets=streams -Dlean="$LEAN"
 
 - [RFC 6455, section 5](https://www.rfc-editor.org/rfc/rfc6455#section-5) defines frames, masks and
   fragments.
-- [Reader](../../../src/core/websocket.zig): `takeFrame` holds both conditions.
+- [Reader](../../../src/core/websocket/websocket.blood): `take_frame` holds both conditions.
 - [Streams](../README.md) states the law and its neighbors.

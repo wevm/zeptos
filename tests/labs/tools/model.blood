@@ -1,0 +1,117 @@
+// The tools core against the executable model in specs/002-tools/lean/Tools.lean, whose laws hold for every number
+// of calls.
+//
+// The cases are every sequence of 4 events for a reply of one call and of 3 for two calls, for every choice of
+// gated and safe calls, and 4,000 seeded runs. A run draws 1 to 64 calls, and three in four of its events answer an
+// open call, so wide replies finish. The rest name any call or one past the end, late or twice.
+namespace tools_lab
+
+/// The engine's default limit of calls in a reply.
+const MOST_CALLS: u64 = 64
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    exhaust(mut lines, 1, 4)
+    exhaust(mut lines, 2, 3)
+    let rng = std.rand.seeded(20261225)
+    for run in 0u64..4000 {
+        // One run in twenty is as wide as a reply may be.
+        let n = if run % 20 == 0 { MOST_CALLS } else { rng.below(8) + 1 }
+        let gated = rng.next()
+        // Three calls in four only read, so batches of several calls are common.
+        let safe = rng.next() | rng.next()
+        let reply = begin(mut lines, n, rng.below(2) == 0, gated, safe)
+        for _ in 0..n * 3 + 4 {
+            let stray = rng.below(4) == 0
+            let event = if stray { event_at(rng.below(events(n)), n) } else { likely(mut rng, reply) }
+            // A cancel ends the run, so few draws take it.
+            if event == .Cancel && !reply.finished && rng.below(8) != 0 { event = likely(mut rng, reply) }
+            step(mut lines, mut reply, event)
+            if reply.finished && rng.below(2) == 0 { break }
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+/// Every sequence of `depth` events for the replies of `n` calls.
+fn exhaust(mut lines: lean.Lines, n: u64, depth: u32) {
+    let sequences: u64 = 1
+    for _ in 0..depth { sequences *= events(n) }
+    let flags = 1u64 << n.to_u32()
+    for shape in 0..2 * flags * flags {
+        for sequence in 0..sequences {
+            let reply = begin(mut lines, n, shape >= flags * flags, shape % flags, shape / flags % flags)
+            let rest = sequence
+            for _ in 0..depth {
+                step(mut lines, mut reply, event_at(rest % events(n), n))
+                rest /= events(n)
+            }
+            lines.end_case()
+        }
+    }
+}
+
+/// The events that a reply of `n` calls may meet: a start, a cancel, and 4 for each index up to one past the end.
+fn events(n: u64) -> u64 { 2 + 4 * (n + 1) }
+
+fn event_at(k: u64, n: u64) -> core.tools.Event {
+    if k == 0 { return .Start }
+    if k == 1 { return .Cancel }
+    let index = ((k - 2) / 4).to_u16()
+    assert index.to_u64() <= n
+    let good = (k - 2) % 2 == 0
+    if (k - 2) % 4 < 2 { .Permitted { index, allowed: good } } else { .Ran { index, ok: good } }
+}
+
+/// An answer to an open call, looked for from a random one on.
+fn likely(mut rng: std.rand.Rng, reply: core.tools.Reply) -> core.tools.Event {
+    if !reply.started { return .Start }
+    let n = reply.calls.len()
+    let from = rng.below(n)
+    for k in 0..n {
+        let at = (from + k) % n
+        let index = at.to_u16()
+        match reply.calls[at].phase {
+            .Permitting => return .Permitted { index, allowed: rng.below(4) != 0 },
+            .Running => return .Ran { index, ok: rng.below(2) == 0 },
+            .Waiting | .Done => {},
+        }
+    }
+    .Cancel
+}
+
+/// Starts a case. Bit `i` of `gated` and `safe` is for call `i`.
+fn begin(mut lines: lean.Lines, n: u64, parallel: bool, gated: u64, safe: u64) -> core.tools.Reply {
+    assert n > 0
+    assert n <= MOST_CALLS
+    lines.cases.push_bytes("${bit(parallel)} ")
+    let calls: Vec<core.tools.Call> = []
+    for i in 0..n {
+        let call = core.tools.Call { gated: gated >> i.to_u32() & 1 == 1, safe: safe >> i.to_u32() & 1 == 1 }
+        lines.cases.push_bytes("${bit(call.gated) + 2 * bit(call.safe)}")
+        calls.push(call)
+    }
+    core.tools.Reply.new(calls, parallel)
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut r: core.tools.Reply, event: core.tools.Event) {
+    let plan = core.tools.step(mut r, event)
+    lines.cases.push_bytes(match event {
+        .Start => " start",
+        .Cancel => " cancel",
+        .Permitted { index, allowed } => if allowed { " a$index" } else { " d$index" },
+        .Ran { index, ok } => if ok { " o$index" } else { " f$index" },
+    })
+    for call in r.calls {
+        lines.answers.push(phase_name(call.phase)[0])
+        lines.answers.push(if call.outcome == .None { '-' } else { outcome_name(call.outcome)[0] })
+    }
+    let (from, to): (u16, u16) = if plan is .Started { from, to } { (from, to) } else { (0, 0) }
+    lines.answers.push_bytes(",${r.batch_start},${r.batch_end},$from,$to,")
+    lines.answers.push_bytes(if plan is .Run(index) { "$index" } else { "-" })
+    lines.answers.push_bytes(",${bit(r.started)}${bit(r.cancelled)}${bit(r.finished)}${bit(plan == .Finished)} ")
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }

@@ -1,12 +1,12 @@
 {
-  "about": "Planted bugs in src/core/retry.zig, one per law of specs/003-retry/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/retry.zig",
+  "about": "Planted bugs in src/core/retry/retry.blood, one per law of specs/003-retry/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/retry/retry.blood",
   "code": [
     {
       "id": "off_by_one_attempts",
       "breaks": "R1",
-      "find": "        if (n >= attempts) break :reason .attempts;\n        if (delay > longest_wait_ms) break :reason .wait_too_long;",
-      "replace": "        if (n > attempts) break :reason .attempts;\n        if (delay > longest_wait_ms) break :reason .wait_too_long;",
+      "find": "    } else if n >= attempts {\n",
+      "replace": "    } else if n > attempts {\n",
       "check": [
         "scenarios",
         "-Dscenario=retry-attempts"
@@ -15,8 +15,8 @@
     {
       "id": "retry_rejected",
       "breaks": "R2",
-      "find": "    if (failure.kind == .rejected) return finish(state, .failed, .rejected);",
-      "replace": "",
+      "find": "if failure.kind == .Rejected {\n        .Rejected\n    } else if stalled_twice {",
+      "replace": "if stalled_twice {",
       "check": [
         "scenarios",
         "-Dscenario=invalid"
@@ -25,7 +25,7 @@
     {
       "id": "ignore_retry_after",
       "breaks": "R3",
-      "find": "    if (failure.retry_after_ms) |after| delay = @max(hinted(after, jitter, patient), backoff);",
+      "find": "    if failure.retry_after_ms is .Some(after) { delay = std.num.max(hinted(after, jitter, patient), delay) }\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -35,8 +35,8 @@
     {
       "id": "share_unjittered",
       "breaks": "R3",
-      "find": "patientShare(state.waited_ms, attempts -| n) * jitter / 100",
-      "replace": "patientShare(state.waited_ms, attempts -| n)",
+      "find": "delay = std.num.max(delay, left * jitter / 100)",
+      "replace": "delay = std.num.max(delay, left)",
       "check": [
         "sim",
         "-Dsim=retry"
@@ -45,7 +45,7 @@
     {
       "id": "unbounded_wait",
       "breaks": "R4",
-      "find": "        if (delay > longest_wait_ms) break :reason .wait_too_long;\n",
+      "find": "    } else if delay > LONGEST_WAIT_MS {\n        .WaitTooLong\n",
       "replace": "",
       "check": [
         "scenarios",
@@ -55,15 +55,15 @@
     {
       "id": "attempt_after_cancel",
       "breaks": "R5",
-      "find": "            // R5: cancel ends a wait or an attempt at once, and an idle call never sends.\n            return finish(state, .cancelled, .none);",
-      "replace": "            // R5: cancel ends a wait or an attempt at once, and an idle call never sends.\n            if (state.phase == .waiting) return .none;\n            return finish(state, .cancelled, .none);",
-      "unreachable": "the engine ends a cancelled run itself, cancels the retry's wait, and drops a late answer to it (the waiting guard of the retrying phase in src/engine.zig). retrying_stale_wait in bindings/zig/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
+      "find": "        .Cancel => finish(mut s, .Cancelled, .None),\n",
+      "replace": "        .Cancel => if s.phase == .Waiting { .None } else { finish(mut s, .Cancelled, .None) },\n",
+      "unreachable": "the engine ends a cancelled run itself, cancels the retry's wait, and drops a late answer to it (the guard of the retrying phase in src/engine/command.blood). retrying_stale_wait in bindings/zig/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
     },
     {
       "id": "silent_retry",
       "breaks": "R6",
-      "find": "    state.waited_ms = after;\n    state.phase = .waiting;\n    return .{ .wait = .{",
-      "replace": "    state.waited_ms = after;\n    state.phase = .waiting;\n    if (true) return .none;\n    return .{ .wait = .{",
+      "find": "    s.waited_ms = waited\n    s.phase = .Waiting\n",
+      "replace": "    s.waited_ms = waited\n    s.phase = .Waiting\n    if s.phase == .Waiting { return .None }\n",
       "check": [
         "scenarios",
         "-Dscenario=rate-limit"
@@ -72,8 +72,8 @@
     {
       "id": "stall_forgotten",
       "breaks": "R7",
-      "find": "    state.stalled = state.stalled or stall;",
-      "replace": "    state.stalled = stall;",
+      "find": "    if failure.kind == .Timeout { s.stalled = true }\n",
+      "replace": "    s.stalled = failure.kind == .Timeout\n",
       "check": [
         "scenarios",
         "-Dscenario=retry-stall-twice"
@@ -82,15 +82,15 @@
     {
       "id": "retry_after_success",
       "breaks": "R8",
-      "find": "    if (state.terminal()) return .none;",
-      "replace": "    if (state.terminal()) {\n        if (event != .timer_fired or state.phase != .completed) return .none;\n        state.phase = .waiting;\n        return send(state);\n    }",
-      "unreachable": "the engine sends timer_fired only while it retries and only for the wait in flight. retrying_stale_wait in bindings/zig/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
+      "find": "    if s.terminal() { return .None }\n",
+      "replace": "    if s.terminal() {\n        if event != .TimerFired || s.phase != .Completed { return .None }\n        s.phase = .Waiting\n        return send(mut s)\n    }\n",
+      "unreachable": "the engine sends TimerFired only while it retries and only for the wait in flight. retrying_stale_wait in bindings/zig/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
     },
     {
       "id": "lost_timer",
       "breaks": "R9",
-      "find": "    state.waited_ms = after;\n    state.phase = .waiting;\n",
-      "replace": "    state.waited_ms = after;\n",
+      "find": "    s.waited_ms = waited\n    s.phase = .Waiting\n",
+      "replace": "    s.waited_ms = waited\n",
       "check": [
         "scenarios",
         "-Dscenario=rate-limit"
@@ -99,8 +99,8 @@
     {
       "id": "head_timeout_uncounted",
       "breaks": "R10",
-      "find": "    const stall = failure.kind == .timeout;",
-      "replace": "    const stall = failure.opened and failure.kind == .timeout;",
+      "find": "    let stalled_twice = failure.kind == .Timeout && s.stalled\n    if failure.kind == .Timeout { s.stalled = true }\n",
+      "replace": "    let stalled_twice = failure.opened && failure.kind == .Timeout && s.stalled\n    if failure.opened && failure.kind == .Timeout { s.stalled = true }\n",
       "check": [
         "scenarios",
         "-Dscenario=retry-deadline"
@@ -109,42 +109,46 @@
     {
       "id": "server_verdict_ignored",
       "breaks": "R11",
-      "find": "            const transient = shouldRetry(http.should_retry) orelse transient: {",
-      "replace": "            const transient = transient: {",
+      "find": "        .Some(asked) => asked,\n        .None => {\n",
+      "replace": "        .Some(_) => is_retryable(http.status),\n        .None => {\n",
       "check": [
         "scenarios",
         "-Dscenario=retry-server-decides"
-      ]
+      ],
+      "file": "src/core/retry/classify.blood"
     },
     {
       "id": "responses_quota_retries",
       "breaks": "R11",
-      "find": "(retryableStatus(http.status) and !responsesTerminal(http.body));",
-      "replace": "retryableStatus(http.status);",
+      "find": "is_retryable(http.status) && !(read_fields(http.body, ENVELOPE_PATHS, .Strict) is .Some(f) && is_terminal(f))",
+      "replace": "is_retryable(http.status)",
       "check": [
         "scenarios",
         "-Dscenario=codex-quota"
-      ]
+      ],
+      "file": "src/core/retry/classify.blood"
     },
     {
       "id": "chat_quota_retries",
       "breaks": "R11",
-      "find": "(http.status == 429 and !quotaBody(http.body));",
-      "replace": "http.status == 429;",
+      "find": "http.status == 429 && !is_quota(http.body) ||",
+      "replace": "http.status == 429 ||",
       "check": [
         "scenarios",
         "-Dscenario=generic-quota"
-      ]
+      ],
+      "file": "src/core/retry/classify.blood"
     },
     {
       "id": "chat_retries_conflict",
       "breaks": "R11",
-      "find": "    const transient = server_status or (http",
-      "replace": "    const transient = server_status or http.status == 409 or (http",
+      "find": "http.status == 429 && !is_quota(http.body) ||",
+      "replace": "http.status == 409 || http.status == 429 && !is_quota(http.body) ||",
       "check": [
         "scenarios",
         "-Dscenario=generic-conflict"
-      ]
+      ],
+      "file": "src/core/retry/classify.blood"
     },
     {
       "id": "late_body_stalls",
@@ -160,8 +164,8 @@
     {
       "id": "offline_counts",
       "breaks": "R13",
-      "find": "    state.attempt = n - 1;\n",
-      "replace": "    state.attempt = n;\n",
+      "find": "    s.attempt = n - 1\n",
+      "replace": "    s.attempt = n\n",
       "check": [
         "scenarios",
         "-Dscenario=retry-offline"
@@ -170,8 +174,8 @@
     {
       "id": "offline_limit",
       "breaks": "R13",
-      "find": "const offline_limit_ms: u32 = 3_600_000;",
-      "replace": "const offline_limit_ms: u32 = 7_200_000;",
+      "find": "const OFFLINE_LIMIT_MS: u32 = 3_600_000",
+      "replace": "const OFFLINE_LIMIT_MS: u32 = 7_200_000",
       "check": [
         "sim",
         "-Dsim=retry"

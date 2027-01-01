@@ -360,7 +360,7 @@ zig build sim -Dsim=hands -Dseed=7
 ## References
 
 - [Ledger](../../src/core/hands.zig): `State`, `Event`, `Plan`, `step`, `act`, `writeRequest`, `writeAck`, `writeResume`
-- [Frames](../../src/core/remote.zig) and [WebSocket framing](../../src/core/websocket.zig)
+- [Frames](../../src/core/remote.zig) and [WebSocket framing](../../src/core/websocket/websocket.blood)
 - [Native brain](../../src/host/hand.zig): `Hand.dial`, `Hand.spawn`, `Hand.lazy`, `Hand.request`
 - [Hand's decisions](../../src/hand/server.zig): `Server.receive`, its [memory](../../src/hand/memory.zig): `keep`, `acked`, `repeated`, `resumed`, and the [native server](../../src/host/hand_server.zig) that runs them
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [delegated commands](../012-delegate/README.md)

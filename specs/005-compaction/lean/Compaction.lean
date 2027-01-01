@@ -4,11 +4,11 @@ the laws for at most seven messages of one token each. This file proves them for
 with no library.
 
 `step` is `step` of `src/core/compaction`, rule for rule, in `Nat`, and `Option.none` stands
-where the Zig code asserts what its caller owes. `World` adds the history that the engine keeps
+where the core asserts what its caller owes. `World` adds the history that the engine keeps
 beside the core and changes as the plans say. `scan` reads a history as a provider does and refuses
 a result without its call, or a call without its results. `Good` holds in every reachable world, and
-each law follows from it. `tests/labs/compaction_model_lab.zig` compares `step`, `threshold` and
-`pack` here with the Zig code.
+each law follows from it. `tests/labs/compaction/model.blood` compares `step`, `threshold` and
+`pack` here with the core.
 -/
 
 inductive Phase where
@@ -81,7 +81,7 @@ structure State where
   estimate : Nat := 0
   deriving DecidableEq
 
-/-- The largest `u64`, where the Zig code's `+|` stops. -/
+/-- The largest `u64`, where the core's saturating sum stops. -/
 def sat (n : Nat) : Nat := min n (2 ^ 64 - 1)
 
 /-! ## The core -/
@@ -1117,7 +1117,7 @@ theorem threshold_in_window (window : Nat) (limit : Option Nat) (rule : Rule) :
     threshold window limit rule ≤ window := by
   cases rule <;> cases limit <;> simp [threshold] <;> (try split) <;> omega
 
-/-- The two divisions of the Zig code give the exact percentage, so they round once. -/
+/-- The two divisions of the core give the exact percentage, so they round once. -/
 theorem threshold_exact (window : Nat) :
     threshold window .none .codex = window * 90 / 100 ∧
       threshold window .none .generic = window * 80 / 100 ∧
@@ -1135,7 +1135,7 @@ theorem threshold_fits (window : Nat) (u64 : window < 2 ^ 64) :
 
 `lean --run Compaction.lean CASES` reads one case per line. `T` asks for a threshold, `P` packs a
 history of numbers, and `S` runs the core from its start through the events that follow. It prints
-one line per case, and `tests/labs/compaction_model_lab.zig` compares them with the Zig core's. -/
+one line per case, and `tests/labs/compaction/model.blood` compares them with the core's. -/
 
 def bit (b : Bool) : String := if b then "1" else "0"
 

@@ -40,7 +40,7 @@ The cut always falls before a reply or a prompt, so each reply stays with its re
 
 ### States
 
-The [core](../../src/core/compaction.zig) keeps the shape of history in 56 bytes: its length, the
+The [core](../../src/core/compaction/compaction.blood) keeps the shape of history in 56 bytes: its length, the
 start of the round, the token estimate and a few counters. The engine owns the segments.
 
 ```mermaid
@@ -300,7 +300,7 @@ All except `compaction-tight` include refusals, blocks, switches, one steer and 
 no violation in any row. Seventeen planted faults in the model each violate their law. Nine witnesses
 show that the model reaches the paths that the laws describe.
 
-The [lab](../../tests/labs/compaction_lab.zig) walks the core along every edge of the first three
+The [lab](../../tests/labs/compaction/walk.blood) walks the core along every edge of the first three
 graphs and rebuilds history from its plans. Of 18 planted faults in the core, 17 fail the lab. The
 last one changes the threshold formula, which the lab does not call. All except one fail a scenario:
 no host starts a compaction inside a batch. Three more faults, in the engine, leave the calls of a
@@ -316,7 +316,7 @@ every limit and every run. It also proves bounds that no law states:
 - The threshold formulas round once and fit a `u64` for every window that does.
 
 The proof speaks about a Lean copy of `step`, `threshold` and `pack`. The
-[differential lab](../../tests/labs/compaction_model_lab.zig) gives 5,000 seeded sessions, 1,692
+[differential lab](../../tests/labs/compaction/model.blood) gives 5,000 seeded sessions, 1,692
 thresholds and every cut of 12 messages to the copy and to the core. It requires equal states and
 plans. Twenty-three planted faults in the copy each break a proof.
 
@@ -349,7 +349,7 @@ zig build traces -Dpackets=compaction -Dtla2tools="$TLA2TOOLS_JAR"
 
 ## References
 
-- [Core](../../src/core/compaction.zig): `State`, `Event`, `Plan`, `step`, `threshold`, `shrinks`, `pack`
+- [Core](../../src/core/compaction/compaction.blood): `State`, `Event`, `Plan`, `step`, `threshold`, `shrinks`, `pack`
 - [Engine](../../src/engine.zig): `compactThreshold`, `startSummary`, `commitSummary`, `summaryEstimate`, `trimSummary`, `contextOverflow`
 - [Claude harness](../../src/core/harness/claude.zig): `defaultWindow`, `knownModel`. [Codex harness](../../src/core/harness/codex.zig): `compHash`, `keptPromptTokens`
 - [Turns](../001-turn/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)

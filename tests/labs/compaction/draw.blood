@@ -1,0 +1,69 @@
+// The events of the seeded runs. A run draws each event from those that the core accepts in its phase, a late answer
+// and the choice of a resumed turn among them. Its estimates come from small numbers and from all of `u64`, so a run
+// meets a due compaction, both sides of each bound, and the sums that saturate.
+namespace compaction_lab
+
+/// An event that the core accepts in `s`: mostly the next one, and at times one that it ignores.
+fn drawn(mut rng: std.rand.Rng, s: core.compaction.State) -> core.compaction.Event {
+    match rng.below(24) {
+        0 => return .Summarized(summary(mut rng)),
+        1 => return .Cancelled,
+        2 => return .Failed,
+        3 => return .Compact,
+        4 => return boundary(mut rng, s),
+        _ => {},
+    }
+    if s.stored < s.made && rng.below(8) != 0 { return .Stored }
+    match s.phase {
+        .Idle => match rng.below(6) {
+            0 => .Compact,
+            1 => .Switched(s.summary && rng.below(2) == 0),
+            _ => .Prompt(tokens(mut rng)),
+        },
+        .Tools => {
+            if rng.below(24) == 0 { return .End }
+            if s.open > 0 { return .Result(tokens(mut rng)) }
+            if rng.below(6) != 0 { return boundary(mut rng, s) }
+            .Appended { messages: rng.below(3).to_u8(), tokens: tokens(mut rng) }
+        },
+        .Call => {
+            let picked = rng.below(16)
+            if picked == 0 { return .End }
+            if picked < 4 { return .Overflow }
+            // A reply waits for the store.
+            if s.stored < s.made { return .Stored }
+            let calls = rng.below(4).to_u8()
+            .Reply { calls, tokens: tokens(mut rng), message: calls > 0 || rng.below(4) != 0 }
+        },
+        .Compacting => if rng.below(5) == 0 { .Failed } else { .Summarized(summary(mut rng)) },
+    }
+}
+
+fn boundary(mut rng: std.rand.Rng, s: core.compaction.State) -> core.compaction.Event {
+    let logged: core.compaction.Logged = match rng.below(12) {
+        0 => .Call,
+        // The log holds a summary only where one could start.
+        1 if s.anchor > (if s.summary && !s.foreign { 1 } else { 0 }) => .Compact,
+        _ => .None,
+    }
+    .Boundary { steers: rng.below(3).to_u8(), tokens: tokens(mut rng), logged }
+}
+
+fn summary(mut rng: std.rand.Rng) -> core.compaction.Summary {
+    let replaced = rng.below(7)
+    // Two of three summaries shrink, and the others are as large or larger.
+    let size = match rng.below(6) {
+        0 => replaced,
+        1 => replaced + 1,
+        _ => replaced.saturating_sub(1),
+    }
+    core.compaction.Summary { tokens: tokens(mut rng), summary: size, replaced, held: rng.below(4) }
+}
+
+fn tokens(mut rng: std.rand.Rng) -> u64 {
+    match rng.below(24) {
+        0 => rng.next(),
+        1 => std.u64.MAX,
+        _ => rng.below(13),
+    }
+}

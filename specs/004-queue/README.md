@@ -18,7 +18,7 @@ clock and within fixed memory.
 ### Requests
 
 A **request** is one prompt with an ID that the sender chooses. The engine numbers requests in the
-order they arrive, and the [core](../../src/core/queue.zig) sees only those numbers. A request that
+order they arrive, and the [core](../../src/core/queue/queue.blood) sees only those numbers. A request that
 cannot start waits in the **queue**.
 
 A **steer** is a prompt that joins the running turn. The turn adds it to its next model call as a
@@ -205,10 +205,10 @@ commands. `step_balances` keeps a ledger: a request enters once and leaves once,
 `waits_bounded` proves the bound under [Bounds](#bounds): without a move, a request with $k$ ahead of
 it waits for at most $k$ starts. Twelve planted faults in the proof each break it.
 
-The proof speaks about a Lean copy of `step`. The [differential lab](../../tests/labs/queue_model_lab.zig)
+The proof speaks about a Lean copy of `step`. The [differential lab](../../tests/labs/queue/model.blood)
 gives 41,416 event sequences to the copy and to the core, and requires equal plans and states.
 
-The [lab](../../tests/labs/queue_lab.zig) walks the core along every edge of the `queue` and
+The [lab](../../tests/labs/queue/walk.blood) walks the core along every edge of the `queue` and
 `queue-tight` graphs, and of `queue-wide` in the full run. At each state it also sends the events that
 the model does not allow there. Each must return a refusal that changes nothing.
 
@@ -247,7 +247,7 @@ zig build sim -Dsim=engine
 
 ## References
 
-- [Core](../../src/core/queue.zig): `State`, `Event`, `Plan`, `step`, `max_limit`, `default_limit`
+- [Core](../../src/core/queue/queue.blood): `State`, `Event`, `Plan`, `step`, `MAX_LIMIT`, `DEFAULT_LIMIT`
 - [Engine](../../src/engine.zig): `Request`, `retire`, `request_window`
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)

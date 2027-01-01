@@ -1,0 +1,6 @@
+/// The labs of specs/003-retry: the retry core along TLC's graph, and its cases for the Lean model.
+Package {
+    name: "retry_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "lean" }]
+}

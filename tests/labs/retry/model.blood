@@ -1,0 +1,158 @@
+// The retry core against the executable model in specs/003-retry/lean/Retry.lean, whose laws hold for every seed,
+// index and Retry-After.
+//
+// The cases are every pair of failures from 7 kinds, 9 Retry-After values and both states of the stream, with tools
+// on and off, and 20,000 seeded runs of a whole call. A run draws its seed and index from all 32-bit values, and its
+// Retry-After from the bounds of each rule and from all of `u64`. So the runs reach the eleventh attempt, every
+// reason to end, and the sums that saturate. classify.blood adds the cases of `classify`.
+namespace retry_lab
+
+const KINDS: [core.retry.Kind; 7] = [
+    .Rejected, .Server, .Unavailable, .Throttled, .StreamThrottled, .Timeout, .Offline,
+]
+
+/// Both sides of 60 s, 180 s and 600 s, and values whose sums with the jitter saturate.
+const AFTERS: [Option<u64>; 9] = [
+    .None, .Some(0), .Some(1), .Some(59_999), .Some(60_000), .Some(60_001), .Some(180_001), .Some(600_000),
+    .Some(std.u64.MAX),
+]
+
+const FAILURES: u64 = 126
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    push_statuses(mut lines)
+    push_events(mut lines)
+    for tools_off in [false, true] {
+        for a in 0..FAILURES {
+            for b in 0..FAILURES {
+                let s = begin(mut lines, tools_off, 0, 7)
+                step(mut lines, mut s, .Start)
+                step(mut lines, mut s, .Failed(failure_at(a)))
+                step(mut lines, mut s, .TimerFired)
+                step(mut lines, mut s, .Failed(failure_at(b)))
+                lines.end_case()
+            }
+        }
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..20_000 { run(mut lines, mut rng) }
+    lines
+}
+
+/// One seeded run, most of whose failures have one kind.
+fn run(mut lines: lean.Lines, mut rng: std.rand.Rng) {
+    let tools_off = rng.below(8) == 0
+    let index = rng.below(1 << 32).to_u32()
+    let s = begin(mut lines, tools_off, index, rng.below(1 << 32).to_u32())
+    let usual = KINDS[1 + rng.below(KINDS.len() - 1)]
+    // Two events for each of 11 attempts or 118 waits for a network, and room for strays. A stray cancel would end
+    // nearly every run offline before its hour.
+    let (events, strays): (u32, u64) = if usual == .Offline { (300, 2000) } else { (30, 40) }
+    for _ in 0..events {
+        let event: core.retry.Event = match rng.below(strays) {
+            0 => .Start,
+            1 => .Succeeded,
+            2 => .TimerFired,
+            3 => .Cancel,
+            _ => match s.phase {
+                .Idle => .Start,
+                .Waiting => .TimerFired,
+                _ => .Failed(drawn(mut rng, usual)),
+            },
+        }
+        step(mut lines, mut s, event)
+        if s.terminal() && rng.below(2) == 0 { break }
+    }
+    lines.end_case()
+}
+
+fn failure_at(k: u64) -> core.retry.Failure {
+    assert k < FAILURES
+    core.retry.Failure {
+        kind: KINDS[k % KINDS.len()],
+        retry_after_ms: AFTERS[k / KINDS.len() % AFTERS.len()],
+        opened: k / KINDS.len() / AFTERS.len() == 1,
+    }
+}
+
+fn drawn(mut rng: std.rand.Rng, usual: core.retry.Kind) -> core.retry.Failure {
+    let failure = failure_at(rng.below(FAILURES))
+    // An hour offline is over 100 failures in a row that end nothing.
+    if rng.below(if usual == .Offline { 100 } else { 4 }) != 0 { failure.kind = usual }
+    match rng.below(16) {
+        0 => {},
+        1 => failure.retry_after_ms = .Some(rng.below(700_001)),
+        2 => failure.retry_after_ms = .Some(rng.next()),
+        3 | 4 => failure.retry_after_ms = .Some(rng.below(60_001)),
+        _ => failure.retry_after_ms = .None,
+    }
+    failure
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn begin(mut lines: lean.Lines, tools_off: bool, index: u32, seed: u32) -> core.retry.State {
+    lines.cases.push_bytes("${bit(tools_off)} $index $seed")
+    core.retry.State { tools_off, index, seed }
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut s: core.retry.State, event: core.retry.Event) {
+    let plan = core.retry.step(mut s, event)
+    lines.cases.push(' ')
+    match event {
+        .Start => lines.cases.push_bytes("start"),
+        .Succeeded => lines.cases.push_bytes("ok"),
+        .TimerFired => lines.cases.push_bytes("timer"),
+        .Cancel => lines.cases.push_bytes("cancel"),
+        .Failed(failure) => push_failure(mut lines.cases, failure),
+    }
+    lines.answers.push_bytes(phase_name(s.phase))
+    lines.answers.push_bytes(",${s.attempt},${s.waited_ms},${s.offline_waits},${s.offline_ms},${bit(s.stalled)},")
+    lines.answers.push_bytes(reason_name(s.reason))
+    lines.answers.push(',')
+    match plan {
+        .None => lines.answers.push_bytes("none"),
+        .Send(n) => lines.answers.push_bytes("send:$n"),
+        .Wait(w) => {
+            lines.answers.push_bytes("wait:${w.attempt}:${w.next_attempt}:${w.max_attempts}:${w.delay_ms}:")
+            lines.answers.push_bytes("${bit(w.server_requested_delay)}:${bit(w.throttled)}")
+        },
+        .End { phase, reason } => {
+            lines.answers.push_bytes("end:")
+            lines.answers.push_bytes(phase_name(phase))
+            lines.answers.push(':')
+            lines.answers.push_bytes(reason_name(reason))
+        },
+    }
+    lines.answers.push(' ')
+}
+
+/// A failure as both the cases and the answers write it.
+fn push_failure(mut out: Vec<u8>, f: core.retry.Failure) {
+    out.push_bytes(match f.kind {
+        .Rejected => "rejected",
+        .Server => "server",
+        .Unavailable => "unavailable",
+        .Throttled => "throttled",
+        .StreamThrottled => "stream_throttled",
+        .Timeout => "timeout",
+        .Offline => "offline",
+    })
+    out.push_bytes(if f.retry_after_ms is .Some(ms) { ":$ms:" } else { ":-:" })
+    out.push_bytes("${bit(f.opened)}")
+}
+
+fn reason_name(reason: core.retry.Reason) -> [u8] {
+    match reason {
+        .None => b"none",
+        .Rejected => b"rejected",
+        .Attempts => b"attempts",
+        .WaitTooLong => b"wait_too_long",
+        .ThrottledWait => b"throttled_wait",
+        .Patience => b"patience",
+        .StalledTwice => b"stalled_twice",
+        .Offline => b"offline",
+    }
+}

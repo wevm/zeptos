@@ -1,0 +1,134 @@
+// The tools core against specs/002-tools/tla/Tools.tla. The graph has an initial state for each choice of `parallel`,
+// `gated` and `safe`, and each path builds its reply from the one that it starts at.
+//
+// The model also records a history: who asked, what ran, and whether something started after a cancel. The lab
+// rebuilds it from the plans, since the engine acts on plans and on nothing else.
+namespace tools_lab
+
+/// The most calls of a config that the lab walks.
+const MAX_CALLS: u64 = 4
+
+struct Lab {
+    reply: core.tools.Reply
+    permits: [u32; 4] = [0; 4]
+    runs: [u32; 4] = [0; 4]
+    granted: [bool; 4] = [false; 4]
+    started_after_cancel: bool = false
+    /// The plan of the last step said that the reply finished.
+    announced: bool = false
+}
+
+pub fn walk(g: graph.Graph, _args: [str]) -> Result<str, str> { g.conform(1000) { path => replay(g, path) } }
+
+fn replay(g: graph.Graph, path: [u32]) -> Option<graph.Mismatch> {
+    let lab = lab_at(g, g.start_of(path))
+    if lab.differs(g, g.start_of(path), false) is .Some(field) { return .Some(lab.mismatch(0, field)) }
+    for i in 0..path.len() {
+        let edge = g.edges[path[i].to_u64()]
+        lab.apply(g, g.label(path[i]), edge.from)
+        if lab.differs(g, edge.to, g.flag(edge.from, b"finished")) is .Some(field) {
+            return .Some(lab.mismatch(i + 1, field))
+        }
+    }
+    .None
+}
+
+fn Lab.mismatch(lab: Lab, at: u64, move field: str) -> graph.Mismatch { graph.Mismatch { at, field, core: "${lab.reply}" } }
+
+/// The reply of an initial state.
+fn lab_at(g: graph.Graph, n: u32) -> Lab {
+    let count = graph.tuple_len(g.text(n, b"gated"))
+    assert count >= 1
+    assert count <= MAX_CALLS
+    let calls: Vec<core.tools.Call> = []
+    for i in 0..count { calls.push(core.tools.Call { gated: flag_at(g, n, b"gated", i), safe: flag_at(g, n, b"safe", i) }) }
+    Lab { reply: core.tools.Reply.new(calls, g.flag(n, b"parallel")) }
+}
+
+fn flag_at(g: graph.Graph, n: u32, name: [u8], k: u64) -> bool { graph.flag_of(graph.element(g.text(n, name), k)) }
+
+/// Takes one action of the model, which leaves state `from`.
+fn Lab.apply(mut lab: Lab, g: graph.Graph, label: [u8], from: u32) {
+    lab.announced = false
+    let .Some(event) = event_of(g, label, from) else { return }
+    let ended = lab.reply.cancelled || event == .Cancel
+    match core.tools.step(mut lab.reply, event) {
+        .None => {},
+        .Started { from: first, to } => {
+            for i in first.to_u64()..to.to_u64() {
+                match lab.reply.calls[i].phase {
+                    .Permitting => lab.permits[i] += 1,
+                    .Running => lab.runs[i] += 1,
+                    .Waiting | .Done => {},
+                }
+            }
+            if ended { lab.started_after_cancel = true }
+        },
+        .Run(index) => {
+            lab.runs[index.to_u64()] += 1
+            lab.granted[index.to_u64()] = true
+            if ended { lab.started_after_cancel = true }
+        },
+        .Finished => lab.announced = true,
+    }
+}
+
+/// The event that the core sees for an action of the model, or none for one of the world alone. `Late` is a second
+/// report of a call that is done, and `LatePermit` a second answer. Both say the opposite of the first, so a core
+/// that overwrites the outcome shows.
+fn event_of(g: graph.Graph, label: [u8], from: u32) -> Option<core.tools.Event> {
+    if label == b"Start" { return .Some(.Start) }
+    if label == b"Cancel" { return .Some(.Cancel) }
+    if label == b"Done" { return .None }
+    let (name, rest) = core.text.cut(label, '(')
+    let text = rest ?? b")"
+    let (call, answer) = core.text.cut(text[..text.len() - 1], ',')
+    // The model counts its calls from 1.
+    let index = (graph.number_of(call) - 1).to_u16()
+    let outcome = graph.element(g.text(from, b"outcome"), index.to_u64())
+    if name == b"Permitted" { return .Some(.Permitted { index, allowed: graph.flag_of(answer ?? b"") }) }
+    if name == b"Ran" { return .Some(.Ran { index, ok: graph.flag_of(answer ?? b"") }) }
+    if name == b"LatePermit" { return .Some(.Permitted { index, allowed: outcome == b"denied" }) }
+    assert name == b"Late"
+    .Some(.Ran { index, ok: outcome != b"ok" })
+}
+
+/// The first variable of the model that the core's state or the history of its plans does not have. A plan says that
+/// the reply finished on exactly the step that finishes it.
+fn Lab.differs(lab: Lab, g: graph.Graph, n: u32, finished_before: bool) -> Option<str> {
+    let r = lab.reply
+    if graph.tuple_len(g.text(n, b"phase")) != r.calls.len() { return .Some("calls") }
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        if graph.element(g.text(n, b"phase"), i) != phase_name(call.phase) { return .Some("phase") }
+        if graph.element(g.text(n, b"outcome"), i) != outcome_name(call.outcome) { return .Some("outcome") }
+        if graph.number_of(graph.element(g.text(n, b"permits"), i)) != lab.permits[i] { return .Some("permits") }
+        if graph.number_of(graph.element(g.text(n, b"runs"), i)) != lab.runs[i] { return .Some("runs") }
+        if flag_at(g, n, b"granted", i) != lab.granted[i] { return .Some("granted") }
+    }
+    if g.flag(n, b"started") != r.started { return .Some("started") }
+    if g.flag(n, b"cancelled") != r.cancelled { return .Some("cancelled") }
+    if g.flag(n, b"finished") != r.finished { return .Some("finished") }
+    if g.flag(n, b"startedAfterCancel") != lab.started_after_cancel { return .Some("startedAfterCancel") }
+    if lab.announced != (r.finished && !finished_before) { return .Some("plan.finished") }
+    .None
+}
+
+fn phase_name(phase: core.tools.Phase) -> [u8] {
+    match phase {
+        .Waiting => b"waiting",
+        .Permitting => b"permitting",
+        .Running => b"running",
+        .Done => b"done",
+    }
+}
+
+fn outcome_name(outcome: core.tools.Outcome) -> [u8] {
+    match outcome {
+        .None => b"none",
+        .Ok => b"ok",
+        .Failed => b"failed",
+        .Denied => b"denied",
+        .Interrupted => b"interrupted",
+    }
+}

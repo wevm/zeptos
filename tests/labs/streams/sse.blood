@@ -1,0 +1,129 @@
+// The event framer against the executable model in specs/018-streams/lean/Sse.lean, whose laws hold for every input
+// and division.
+//
+// The cases are every sequence of 4 of the 11 tokens below, cut once at a place that moves with the case, and 4,000
+// seeded streams of up to 40 tokens in chunks of 1 to 24 bytes. A bound of 24 to 400 bytes makes some overflow.
+namespace streams_lab
+
+/// The marks of the format, and the byte order mark whole and cut.
+fn tokens() -> Vec<Vec<u8>> {
+    [
+        b"data".to_vec(), b"event".to_vec(), b":".to_vec(), b" ".to_vec(), b"\n".to_vec(), b"\r".to_vec(),
+        b"x".to_vec(), b"\xef\xbb\xbf".to_vec(), b"\xef".to_vec(), b": c".to_vec(), [],
+    ]
+}
+
+/// A framer whose host pushes each chunk and takes every event, as the engine does.
+struct Framing {
+    framer: core.sse.Framer
+    ended: bool = false
+}
+
+pub fn sse_cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    let tokens = tokens()
+    let count: u64 = 0
+    for a in tokens {
+        for b in tokens {
+            for c in tokens {
+                for d in tokens {
+                    let text: Vec<u8> = []
+                    text.push_bytes(a)
+                    text.push_bytes(b)
+                    text.push_bytes(c)
+                    text.push_bytes(d)
+                    text.push_bytes(b"\n\ndata:z\r\n\r")
+                    let host = frames(mut lines, 64)
+                    let cut = count % (text.len() + 1)
+                    host.push_part(mut lines, text[..cut])
+                    host.push_part(mut lines, text[cut..])
+                    lines.end_case()
+                    count += 1
+                }
+            }
+        }
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..4000 {
+        let text = stream(mut rng, tokens)
+        let host = frames(mut lines, if rng.below(2) == 0 { 400 } else { 24 + rng.below(137) })
+        let at: u64 = 0
+        while at < text.len() {
+            let to = std.num.min(at + 1 + rng.below(24), text.len())
+            host.push_part(mut lines, text[at..to])
+            at = to
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+/// A stream, most of whose tokens are whole lines, so most streams hold events.
+fn stream(mut rng: std.rand.Rng, tokens: [Vec<u8>]) -> Vec<u8> {
+    let text: Vec<u8> = []
+    if rng.below(4) == 0 { text.push_bytes(b"\xef\xbb\xbf") }
+    for _ in 0..rng.below(41) {
+        match rng.below(8) {
+            0 | 1 => text.push_bytes("data: ${rng.below(65_536)}\n"),
+            2 => text.push_bytes(b"event: e\r\n"),
+            3 => text.push_bytes(b"\r\n"),
+            // A name of exactly the longest length, and one past it.
+            4 => if rng.below(8) == 0 {
+                text.push_bytes(b"event:")
+                for _ in 0..core.sse.MAX_NAME + rng.below(2) { text.push('n') }
+                text.push('\r')
+            },
+            _ => text.push_bytes(tokens[rng.below(tokens.len())]),
+        }
+    }
+    text
+}
+
+fn frames(mut lines: lean.Lines, cap: u64) -> Framing {
+    lines.cases.push_bytes("$cap")
+    Framing { framer: core.sse.Framer.new(cap) }
+}
+
+/// Pushes a chunk, and writes each event and what the framer holds then. A failure ends the stream.
+fn Framing.push_part(mut host: Framing, mut lines: lean.Lines, chunk: [u8]) {
+    if host.ended { return }
+    push_chunk(mut lines.cases, chunk)
+    if (try host.framer.push(chunk)) is .Err(_) {
+        host.ended = true
+        lines.answers.push_bytes("full")
+        return
+    }
+    while true {
+        match try host.framer.next() {
+            .Ok(.Some(event)) => {
+                push_hex(mut lines.answers, event.name)
+                lines.answers.push(':')
+                push_hex(mut lines.answers, event.data)
+                lines.answers.push(';')
+            },
+            .Ok(.None) => break,
+            .Err(_) => {
+                host.ended = true
+                lines.answers.push_bytes("large;")
+                return
+            },
+        }
+    }
+    let f = host.framer
+    lines.answers.push_bytes("${bit(f.first)}${bit(f.skip_lf)}${f.buffer.len() - f.start} ")
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+/// A chunk of a case in hexadecimal, or `-` for an empty one.
+fn push_chunk(mut out: Vec<u8>, chunk: [u8]) {
+    out.push(' ')
+    if chunk.is_empty() { out.push('-') } else { push_hex(mut out, chunk) }
+}
+
+fn push_hex(mut out: Vec<u8>, bytes: [u8]) {
+    for b in bytes {
+        out.push(core.text.hex(b >> 4))
+        out.push(core.text.hex(b & 15))
+    }
+}

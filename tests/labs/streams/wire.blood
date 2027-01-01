@@ -1,0 +1,72 @@
+// The seeded wires of the WebSocket reader: up to 12 frames, most of them legal.
+namespace streams_lab
+
+fn drawn_wire(mut rng: std.rand.Rng, role: core.websocket.Role) -> Vec<u8> {
+    let wire: Vec<u8> = []
+    // A fragmented message is open, so the next data frame continues it.
+    let open = false
+    for _ in 0..1 + rng.below(12) { push_frame(mut rng, role, mut wire, mut open) }
+    wire
+}
+
+fn push_frame(mut rng: std.rand.Rng, role: core.websocket.Role, mut wire: Vec<u8>, mut open: bool) {
+    let control = rng.below(4) == 0
+    let odd = rng.below(40) == 0
+    let opcode = if odd {
+        rng.below(16).to_u8()
+    } else if control {
+        if rng.below(8) == 0 { 8 } else { 9 + rng.below(2).to_u8() }
+    } else if open {
+        0
+    } else {
+        1 + rng.below(2).to_u8()
+    }
+    let fin = if control { !odd } else { rng.below(3) == 0 }
+    if !control { open = !fin }
+    let most: u64 = if rng.below(2) == 0 { 12 } else if control && !odd { core.websocket.MAX_CONTROL } else { 140 }
+    let payload = drawn_payload(mut rng, rng.below(most + 1))
+    let size = payload.len()
+    if opcode == 8 && size >= 2 {
+        let code = 990 + rng.below(31)
+        payload[0] = (code >> 8).to_u8()
+        payload[1] = (code & 0xFF).to_u8()
+    }
+    // One frame in 60 sets a reserved bit.
+    let reserved: u8 = if rng.below(60) == 0 { 0x10 } else { 0 }
+    wire.push(opcode | reserved | (if fin { 0x80 } else { 0 }))
+    let masked = (role == .Server) != odd
+    let bit: u8 = if masked { 0x80 } else { 0 }
+    // The reader takes the long forms of a short length too.
+    let form = rng.below(10)
+    if size >= 126 || form == 0 {
+        wire.push(bit | 126)
+        wire.push_u16_be(size.to_u16())
+    } else if form == 1 {
+        wire.push(bit | 127)
+        wire.push_u64_be(size)
+    } else {
+        wire.push(bit | size.to_u8())
+    }
+    if masked {
+        let key: [u8; 4] = [0; 4]
+        for i in 0..4 { key[i] = rng.below(256).to_u8() }
+        wire.push_bytes(key)
+        for i in 0..size { payload[i] = payload[i] ^ key[i & 3] }
+    }
+    wire.push_bytes(payload)
+}
+
+/// Mostly text of one to four bytes a character, which the end may cut, and at times a wrong byte.
+fn drawn_payload(mut rng: std.rand.Rng, size: u64) -> Vec<u8> {
+    let pieces: [[u8]; 5] = [b"a", b"\xc3\xa9", b"\xe2\x82\xac", b"\xf0\x9f\x98\x80", b"\xed\x9f\xbf"]
+    let out: Vec<u8> = []
+    while out.len() < size {
+        let piece = pieces[rng.below(pieces.len())]
+        out.push_bytes(piece[..std.num.min(piece.len(), size - out.len())])
+    }
+    if size > 0 && rng.below(24) == 0 {
+        let at = rng.below(size)
+        out[at] = rng.below(256).to_u8()
+    }
+    out
+}

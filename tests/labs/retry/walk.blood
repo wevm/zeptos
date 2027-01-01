@@ -1,0 +1,206 @@
+// The retry core against specs/003-retry/tla/Retry.tla. The arguments are the config's `ToolsOff` as 1 or 0,
+// `Index` and `Seed`, which are constants of the model.
+//
+// The model also records a history: the failures that counted, the last one and its wait, and what came after a
+// cancel. The lab rebuilds it from the events and the plans, since the engine acts on plans and on nothing else.
+// The graph holds no event after the end of a call, so the lab sends each event to each ended call (R8).
+namespace retry_lab
+
+struct Lab {
+    s: core.retry.State
+    cancelled: bool = false
+    sent_after_cancel: bool = false
+    /// The timeouts, up to 2.
+    stalls: u32 = 0
+    /// A wait runs, and its plan carried the retrying event.
+    announced: bool = false
+    /// The failures of attempts that left the machine.
+    counted: u32 = 0
+    /// The model's name of the last failure, its Retry-After, and the wait after it.
+    kind: Vec<u8>
+    after: u64 = 0
+    delay: u64 = 0
+    /// The plan of the last step said that the call ended.
+    ended: bool = false
+}
+
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 3 { return .Err("usage: labs retry GRAPH TOOLS_OFF INDEX SEED") }
+    if g.initials.len() != 1 { return .Err("the graph has ${g.initials.len()} initial states") }
+    let first = core.retry.State { tools_off: args[0] == "1", index: number(args[1]), seed: number(args[2]) }
+    g.conform(1000) { path => replay(g, path, first) }
+}
+
+fn number(arg: str) -> u32 { graph.number_of(std.bytes.of_str(arg)) }
+
+fn replay(g: graph.Graph, path: [u32], first: core.retry.State) -> Option<graph.Mismatch> {
+    let lab = Lab { s: first, kind: b"none".to_vec() }
+    // The model starts with the first attempt in flight.
+    if core.retry.step(mut lab.s, .Start) != .Send(1) { return .Some(lab.mismatch(0, "plan")) }
+    if lab.differs(g, g.start_of(path), false) is .Some(field) { return .Some(lab.mismatch(0, field)) }
+    for i in 0..path.len() {
+        let ended_before = lab.s.terminal()
+        if !lab.apply(g.label(path[i])) { return .Some(lab.mismatch(i + 1, "plan")) }
+        if lab.differs(g, g.edges[path[i].to_u64()].to, ended_before) is .Some(field) {
+            return .Some(lab.mismatch(i + 1, field))
+        }
+        if moves_ended(lab.s) is .Some(event) { return .Some(lab.mismatch(i + 1, "a late $event")) }
+    }
+    .None
+}
+
+fn Lab.mismatch(lab: Lab, at: u64, move field: str) -> graph.Mismatch { graph.Mismatch { at, field, core: "${lab.s}" } }
+
+/// The event that an ended call does not ignore (R8), or none.
+fn moves_ended(before: core.retry.State) -> Option<str> {
+    if !before.terminal() { return .None }
+    let others: [core.retry.Event; 4] = [.Start, .Succeeded, .TimerFired, .Cancel]
+    for event in others { if moves(before, event) { return .Some("$event") } }
+    for kind in KINDS {
+        for opened in [false, true] {
+            let failure = core.retry.Failure { kind, opened, retry_after_ms: if opened { .Some(1000) } else { .None } }
+            if moves(before, .Failed(failure)) { return .Some("${failure}") }
+        }
+    }
+    .None
+}
+
+fn moves(before: core.retry.State, event: core.retry.Event) -> bool {
+    let s = before
+    core.retry.step(mut s, event) != .None || s != before
+}
+
+/// Takes one action of the model. False when the plan is not the one for it.
+fn Lab.apply(mut lab: Lab, label: [u8]) -> bool {
+    lab.ended = false
+    // Neither is an event of the core: the host's deadline of an attempt ignores a ping.
+    if label == b"Done" || label == b"Ping" { return true }
+    let event = event_of(label)
+    let before = lab.s
+    let plan = core.retry.step(mut lab.s, event)
+    lab.ended = plan is .End { .. }
+    match event {
+        .Failed(failure) => lab.note(label, failure, plan),
+        .TimerFired => lab.announced = false,
+        .Cancel => lab.cancelled = true,
+        .Start | .Succeeded => {},
+    }
+    match plan {
+        .None => true,
+        .Send(n) => {
+            if lab.cancelled { lab.sent_after_cancel = true }
+            n == lab.s.attempt && lab.s.phase == .Sending
+        },
+        .Wait(w) => {
+            // An attempt that never left the machine goes again under its number, and its wait counts apart.
+            let (next, waited, away): (u8, u64, u64) = if event is .Failed(f) && f.kind == .Offline {
+                (before.attempt, 0, w.delay_ms)
+            } else {
+                (before.attempt + 1, w.delay_ms, 0)
+            }
+            w.attempt == before.attempt && w.next_attempt == next && lab.s.waited_ms - before.waited_ms == waited &&
+                (lab.s.offline_ms - before.offline_ms).to_u64() == away
+        },
+        .End { phase, reason } => phase == lab.s.phase && reason == lab.s.reason,
+    }
+}
+
+/// Keeps what the model records of a failure.
+fn Lab.note(mut lab: Lab, label: [u8], failure: core.retry.Failure, plan: core.retry.Plan) {
+    lab.kind = match failure.kind {
+        .Offline => b"offline".to_vec(),
+        // The model counts the deadline of an attempt as a stall.
+        .Timeout => b"stall".to_vec(),
+        _ => kind_in(label).to_vec(),
+    }
+    lab.after = failure.retry_after_ms ?? 0
+    lab.announced = false
+    if plan is .Wait(w) {
+        lab.delay = w.delay_ms
+        lab.announced = true
+    }
+    if failure.kind != .Offline { lab.counted += 1 }
+    if failure.kind == .Timeout && lab.stalls < 2 { lab.stalls += 1 }
+}
+
+fn event_of(label: [u8]) -> core.retry.Event {
+    if label == b"Succeed" { return .Succeeded }
+    if label == b"Wake" { return .TimerFired }
+    if label == b"Cancel" { return .Cancel }
+    // The deadline of an attempt, here before the head arrived, which is a timeout all the same.
+    if label == b"Deadline" { return .Failed(core.retry.Failure { kind: .Timeout }) }
+    if label == b"Offline" { return .Failed(core.retry.Failure { kind: .Offline }) }
+    assert label.starts_with(b"Fail(")
+    // The HTTP kinds fail before the stream opens, and the kinds of the stream after it.
+    let name = kind_in(label)
+    let (kind, opened): (core.retry.Kind, bool) = if name == b"rejected" {
+        (.Rejected, false)
+    } else if name == b"server" {
+        (.Server, false)
+    } else if name == b"unavailable" {
+        (.Unavailable, false)
+    } else if name == b"throttled" {
+        (.Throttled, false)
+    } else if name == b"stream_throttled" {
+        (.StreamThrottled, true)
+    } else {
+        assert name == b"stall"
+        (.Timeout, true)
+    }
+    let after = number_in(label, b"ra |-> ")
+    .Failed(core.retry.Failure { kind, retry_after_ms: if after == 0 { .None } else { .Some(after) }, opened })
+}
+
+/// The `kind` of a record such as `[kind |-> \"server\", ra |-> 0]`, whose quotes the file escapes.
+fn kind_in(text: [u8]) -> [u8] from { text } {
+    let start = after_key(text, b"kind |-> \\\"")
+    text[start..std.bytes.find(text, start, text.len(), b"\\\"")]
+}
+
+fn number_in(text: [u8], key: [u8]) -> u64 {
+    let start = after_key(text, key)
+    let end = start
+    while end < text.len() && text[end] >= '0' && text[end] <= '9' { end += 1 }
+    graph.number_of(text[start..end]).to_u64()
+}
+
+fn after_key(text: [u8], key: [u8]) -> u64 {
+    let at = std.bytes.find(text, 0, text.len(), key)
+    assert at < text.len()
+    at + key.len()
+}
+
+/// The first variable of the model that the core's state or the history does not have. A plan reports a wait only as
+/// it starts, so the delay counts while the call waits. A plan ends the call on exactly the step that ends it.
+fn Lab.differs(lab: Lab, g: graph.Graph, n: u32, ended_before: bool) -> Option<str> {
+    let s = lab.s
+    if g.text(n, b"phase") != phase_name(s.phase) { return .Some("phase") }
+    if g.number(n, b"attempt") != s.attempt.to_u32() { return .Some("attempt") }
+    if g.number(n, b"waited") != s.waited_ms { return .Some("waited") }
+    if g.flag(n, b"stalled") != s.stalled { return .Some("stalled") }
+    let offline = g.text(n, b"offline")
+    if number_in(offline, b"waits |-> ") != s.offline_waits.to_u64() { return .Some("offline.waits") }
+    if number_in(offline, b"ms |-> ") != s.offline_ms.to_u64() { return .Some("offline.ms") }
+    if g.number(n, b"counted") != lab.counted { return .Some("counted") }
+    if g.number(n, b"stalls") != lab.stalls { return .Some("stalls") }
+    if g.flag(n, b"announced") != lab.announced { return .Some("announced") }
+    if g.flag(n, b"cancelled") != lab.cancelled { return .Some("cancelled") }
+    if g.flag(n, b"sentAfterCancel") != lab.sent_after_cancel { return .Some("sentAfterCancel") }
+    let last = g.text(n, b"last")
+    if kind_in(last) != lab.kind { return .Some("last.kind") }
+    if number_in(last, b"ra |-> ") != lab.after { return .Some("last.ra") }
+    if s.phase == .Waiting && number_in(last, b"delay |-> ") != lab.delay { return .Some("last.delay") }
+    if lab.ended != (s.terminal() && !ended_before) { return .Some("plan.end") }
+    .None
+}
+
+fn phase_name(phase: core.retry.Phase) -> [u8] {
+    match phase {
+        .Idle => b"idle",
+        .Sending => b"sending",
+        .Waiting => b"waiting",
+        .Completed => b"completed",
+        .Failed => b"failed",
+        .Cancelled => b"cancelled",
+    }
+}

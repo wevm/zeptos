@@ -6,7 +6,7 @@ no bound, in core Lean with no library.
 `step` is `step` of `src/core/queue`, rule for rule, over lists in place of arrays. The
 proofs balance books: a request enters when the core accepts it and leaves when it ends, and a
 steer enters when the turn takes it and leaves when a call reads it or its turn drops it.
-`tests/labs/queue_model_lab.zig` compares `step` here with the Zig code.
+`tests/labs/queue/model.blood` compares `step` here with the core.
 -/
 
 inductive Turn where
@@ -593,8 +593,8 @@ theorem refusal_changes_nothing (s : State) (e : Event)
 /-! ## The executable model
 
 `lean --run Queue.lean CASES` reads one case per line: the two limits, then the events. It prints
-the plan and the state after each event, and `tests/labs/queue_model_lab.zig` compares them with
-the Zig core's. -/
+the plan and the state after each event, and `tests/labs/queue/model.blood` compares them with
+the core's. -/
 
 def parseEvent (t : String) : Option Event := do
   let rest := (t.drop 1).toString

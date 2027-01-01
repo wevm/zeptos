@@ -1,19 +1,19 @@
 {
-  "about": "Planted bugs in src/core/sse.zig. The comparison with the Lean model must catch each (tests/labs/model_check.sh), and so must the integration check in its `check` unless `unreachable` says why no host reaches it.",
-  "file": "src/core/sse.zig",
+  "about": "Planted bugs in src/core/sse/sse.blood. The comparison with the Lean model must catch each (zig build proofs), and so must the integration check in its `check` unless `unreachable` says why no host reaches it.",
+  "file": "src/core/sse/sse.blood",
   "code": [
     {
       "id": "forget_line_feed",
       "breaks": "S1",
-      "find": "        self.skip_lf = skip_lf;",
-      "replace": "        self.skip_lf = false;",
+      "find": "    f.skip_lf = skip_lf\n",
+      "replace": "    f.skip_lf = false\n",
       "unreachable": "a LF that opens the next read then ends an empty line between two events, which dispatches nothing"
     },
     {
       "id": "settle_mark_early",
       "breaks": "S1",
-      "find": "if (head.len < 3 and std.mem.startsWith(u8, \"\\xef\\xbb\\xbf\", head)) return null;",
-      "replace": "if (head.len == 0) return null;",
+      "find": "if head.len() < BOM.len() && BOM[..head.len()] == head { return .None }",
+      "replace": "if head.is_empty() { return .None }",
       "check": [
         "sim",
         "-Dsim=streams"
@@ -22,8 +22,8 @@
     {
       "id": "consume_partial",
       "breaks": "S2",
-      "find": "orelse return null;\n            std.debug.assert(cursor + len < self.end);",
-      "replace": "orelse {\n                self.start = cursor;\n                return null;\n            };\n            std.debug.assert(cursor + len < self.end);",
+      "find": "        let end = line_end(f.buffer, at)?\n",
+      "replace": "        let .Some(end) = line_end(f.buffer, at) else {\n            f.start = at\n            return .None\n        }\n",
       "check": [
         "sim",
         "-Dsim=streams"
@@ -32,8 +32,8 @@
     {
       "id": "dispatch_on_line",
       "breaks": "S2",
-      "find": "            if (len == 0) blank = cursor;",
-      "replace": "            if (len == 0 or std.mem.startsWith(u8, self.buffer[cursor..self.end], \"data\")) blank = cursor;",
+      "find": "        if end == at { break }\n",
+      "replace": "        if end == at || f.buffer[at..].starts_with(b\"data\") { break }\n",
       "check": [
         "sim",
         "-Dsim=streams"
@@ -42,7 +42,7 @@
     {
       "id": "crlf_is_two_lines",
       "breaks": "S1",
-      "find": "            if (skip_lf and cursor < self.end and self.buffer[cursor] == '\\n') cursor += 1;",
+      "find": "        if skip_lf && at < f.buffer.len() && f.buffer[at] == '\\n' { at += 1 }\n",
       "replace": "",
       "check": [
         "sim",
@@ -52,8 +52,8 @@
     {
       "id": "join_without_break",
       "breaks": "S3",
-      "find": "                        self.buffer[event_start + data_len] = '\\n';\n                        data_len += 1;",
-      "replace": "",
+      "find": "                if len is .Some(n) {\n                    f.buffer[from + n] = '\\n'\n                    to = from + n + 1\n                }\n",
+      "replace": "                if len is .Some(n) { to = from + n }\n",
       "check": [
         "sim",
         "-Dsim=streams"
@@ -62,8 +62,8 @@
     {
       "id": "name_past_bound",
       "breaks": "S3",
-      "find": "                    if (field.value.len > max_name) return error.EventTooLarge;",
-      "replace": "                    if (field.value.len > max_name) continue;",
+      "find": "                if value > MAX_NAME { fail EventTooLarge {} }\n",
+      "replace": "                if value > MAX_NAME {\n                    at = stop + 1\n                    continue\n                }\n",
       "check": [
         "sim",
         "-Dsim=streams"
@@ -72,8 +72,8 @@
     {
       "id": "push_drops_overflow",
       "breaks": "S3",
-      "find": "        if (bytes.len > self.buffer.len - self.end) return error.EventTooLarge;",
-      "replace": "        if (bytes.len > self.buffer.len - self.end) return;",
+      "find": "if bytes.len() > f.cap - f.buffer.len() { fail EventTooLarge {} }",
+      "replace": "if bytes.len() > f.cap - f.buffer.len() { return }",
       "check": [
         "sim",
         "-Dsim=streams"

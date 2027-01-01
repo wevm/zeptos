@@ -7,8 +7,8 @@ library.
 `parse` is `Reader.takeFrame`, `onFrame` is `Reader.read`, and `feed` is the host's loop over `push`
 and `next`. `decode_encode` proves that a frame survives the wire. `feed_whole` proves that
 chunks do not matter and that a full buffer never stalls the loop. `fragments_join` proves that a
-fragmented message arrives whole. `tests/labs/websocket_model_lab.zig` compares the reader here
-with the Zig code.
+fragmented message arrives whole. `tests/labs/streams/websocket.blood` compares the reader here
+with the core.
 
 A byte is a natural number below 256, which `decode_encode` assumes only of the header.
 -/

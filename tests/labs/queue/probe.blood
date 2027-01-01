@@ -1,0 +1,56 @@
+// The events that the model has no edge for. Each goes to a copy of the core, which must refuse it and change
+// nothing.
+namespace queue_lab
+
+/// Sends each event that the model of `requests` requests lacks in this state. Returns the one that did something.
+fn Lab.probe(lab: Lab, requests: u64) -> Option<str> {
+    let s = lab.s
+    if (s.turn != .Idle || s.queue.is_empty()) && !refuses(s, .Start, .None) { return .Some("Start") }
+    // Q5: a closing turn reads nothing more, and another hold does not end it.
+    if s.turn != .Accepting {
+        if !refuses(s, .NextCall, .None) { return .Some("NextCall") }
+        if !refuses(s, .Hold, .None) { return .Some("Hold") }
+    }
+    if s.turn == .Idle && !refuses(s, .End(.Failed), .None) { return .Some("End") }
+    for i in 0..requests { if lab.probe_request(i) is .Some(event) { return .Some(event) } }
+    .None
+}
+
+fn Lab.probe_request(lab: Lab, i: u64) -> Option<str> {
+    let s = lab.s
+    let id = (i + 1).to_u32()
+    let status = lab.status[i]
+    let takes = s.turn == .Accepting && s.taken < s.steer_limit
+    if status == .Absent {
+        // Q7: a new id meets a full queue, unless the running turn takes it as a steer.
+        if s.queue.len() == s.limit {
+            if !refuses(s, .Send { id, steer: false }, .QueueFull) { return .Some("Send") }
+            if !takes && !refuses(s, .Send { id, steer: true }, .QueueFull) { return .Some("Send with a steer") }
+        }
+    } else if !refuses(s, .Resend { id, steer: false }, .None) {
+        // Q3: a known id, without a steer.
+        return .Some("Resend")
+    }
+    if status == .Queued {
+        // Q2: a move to where the request already is.
+        if !refuses(s, .Move { id, before: .Some(id) }, .None) { return .Some("Move before itself") }
+        let last = s.queue[s.queue.len() - 1] == id
+        if last && !refuses(s, .Move { id, before: .None }, .None) { return .Some("Move to the back") }
+        // Q9: a turn that took all its steers refuses as one that takes none.
+        if !takes && !refuses(s, .Steer(id), .NotRunning) { return .Some("Steer") }
+        return .None
+    }
+    if !refuses(s, .Steer(id), .NotQueued) { return .Some("Steer") }
+    if !refuses(s, .Cancel(id), .NotQueued) { return .Some("Cancel") }
+    if !refuses(s, .Move { id, before: .None }, .NotQueued) { return .Some("Move") }
+    // Q2: a move before a request that is not queued.
+    if !s.queue.is_empty() && !refuses(s, .Move { id: s.queue[0], before: .Some(id) }, .NotQueued) {
+        return .Some("Move before it")
+    }
+    .None
+}
+
+fn refuses(before: core.queue.State, event: core.queue.Event, plan: core.queue.Plan) -> bool {
+    let after = before.clone()
+    core.queue.step(mut after, event) == plan && after == before
+}

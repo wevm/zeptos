@@ -19,7 +19,7 @@ A cancel must take effect at once, although it cannot undo a command or establis
 ### Calls, batches and permits
 
 A reply holds $n$ calls in the order the model wrote them, with $1 \le n \le 64$ by default. The
-[core](../../src/core/tools.zig) keeps two things for each call besides two fixed flags: its
+[core](../../src/core/tools/tools.blood) keeps two things for each call besides two fixed flags: its
 **phase** and, at the end, its **outcome**.
 
 - A **batch** is a run of consecutive calls that may overlap.
@@ -219,7 +219,7 @@ a constraint that could hide a violation of T7.
 | `tools-deep` | 5 calls | 516,555 states, no violation |
 
 The world may answer a permit again after its call ran, was denied or ended, and the core ignores it.
-Eight planted faults in the model each violate their law. The [lab](../../tests/labs/tools_lab.zig)
+Eight planted faults in the model each violate their law. The [lab](../../tests/labs/tools/walk.blood)
 walks the core along every edge of the `tools` graph, then along 1,000 random walks. It rebuilds the
 counts of permits and runs from the plans, so a plan that starts a call twice fails even when the
 phases agree.
@@ -234,7 +234,7 @@ events that change it, and an unfinished reply always waits for one. A host that
 therefore finishes every reply.
 
 The proof speaks about a Lean copy of `step`. The
-[differential lab](../../tests/labs/tools_model_lab.zig) gives every sequence of 4 events for a
+[differential lab](../../tests/labs/tools/model.blood) gives every sequence of 4 events for a
 reply of one call and of 3 for two calls, and 4,000 seeded runs with up to 64 calls, to the copy and
 to the core. It requires equal plans and states over 171,808 cases. Twelve planted faults in the copy each break a proof.
 
@@ -270,7 +270,7 @@ zig build sim -Dsim=engine
 
 ## References
 
-- [Core](../../src/core/tools.zig): `Call`, `Reply`, `Event`, `Plan`, `step`
+- [Core](../../src/core/tools/tools.blood): `Call`, `Reply`, `Event`, `Plan`, `step`
 - [Engine](../../src/engine.zig): `runTools`, `carryOut`, `pump`, `toolsFinished`
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md), [Code Mode cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)

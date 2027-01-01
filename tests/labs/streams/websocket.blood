@@ -1,0 +1,165 @@
+// The WebSocket reader and header against the executable model in specs/018-streams/lean/Websocket.lean, whose laws
+// hold for every input, division and buffer.
+//
+// The cases are each short wire cut at every point and byte by byte, headers at both sides of each bound of a
+// length, and 6,000 seeded wires. A seeded wire holds up to 12 frames (wire.blood), in a buffer of 139 to 300 bytes
+// that the fragments often fill, cut into chunks of 1 to 80 bytes.
+namespace streams_lab
+
+/// The frames of RFC 6455, section 5.7, then a wire for each rule that the reader checks.
+fn wires() -> Vec<(core.websocket.Role, Vec<u8>)> {
+    [
+        (.Client, b"\x81\x05Hello".to_vec()),
+        (.Server, b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58".to_vec()),
+        (.Client, b"\x01\x03Hel\x89\x01p\x80\x02lo\x82\x00".to_vec()),
+        (.Client, b"\x01\x02a\xe2\x00\x01\x82\x80\x01\xac".to_vec()),
+        (.Client, b"\x01\x02a\xe2\x80\x01\x82".to_vec()),
+        (.Client, b"\x01\x01\xed\x80\x02\xa0\x80".to_vec()),
+        (.Client, b"\x82\x7e\x00\x02ab\x82\x7f\x00\x00\x00\x00\x00\x00\x00\x01c".to_vec()),
+        (.Client, b"\x82\x7f\x80\x00\x00\x00\x00\x00\x00\x01".to_vec()),
+        (.Client, b"\x88\x02\x03\xe8\x89\x00".to_vec()),
+        (.Client, b"\x88\x02\x03\xed\x81\x00".to_vec()),
+        (.Client, b"\x88\x04\x03\xe8a\xff".to_vec()),
+        (.Client, b"\x88\x01\x03".to_vec()),
+        (.Client, b"\x88\x00".to_vec()),
+        (.Client, b"\x83\x00".to_vec()),
+        (.Client, b"\x91\x00".to_vec()),
+        (.Client, b"\x09\x00".to_vec()),
+        (.Client, b"\x80\x01a".to_vec()),
+        (.Client, b"\x01\x01a\x81\x01b".to_vec()),
+        (.Client, b"\x81\x81\x00\x00\x00\x00a".to_vec()),
+        (.Server, b"\x81\x01a".to_vec()),
+        (.Server, b"\xc1\x01a".to_vec()),
+    ]
+}
+
+/// The least bound of a reader.
+const SMALLEST: u64 = core.websocket.MAX_HEADER + core.websocket.MAX_CONTROL
+
+/// A reader whose host pushes what fits, takes every message, and pushes the rest.
+struct Reading {
+    reader: core.websocket.Reader
+    failed: bool = false
+}
+
+pub fn websocket_cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for (role, wire) in wires() { push_cuts(mut lines, role, wire) }
+    // A control frame with a payload past its bound.
+    let long = b"\x89\x7e\x00\x7e".to_vec()
+    for _ in 0..126 { long.push('p') }
+    push_cuts(mut lines, .Client, long)
+    for size in [0u64, 1, 125, 126, 127, 65_535, 65_536, 1 << 32, std.u64.MAX] {
+        push_header(mut lines, size, .None)
+        push_header(mut lines, size, .Some([0x37, 0xfa, 0, 0xff]))
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..6000 {
+        let role: core.websocket.Role = if rng.below(2) == 0 { .Server } else { .Client }
+        let wire = drawn_wire(mut rng, role)
+        let host = reads(mut lines, role, SMALLEST + rng.below(301 - SMALLEST))
+        let at: u64 = 0
+        while at < wire.len() {
+            let to = std.num.min(at + 1 + rng.below(80), wire.len())
+            host.push_wire(mut lines, wire[at..to])
+            at = to
+            if rng.below(200) == 0 { host.close_host(mut lines) }
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+/// A wire cut at every point, with a close of the host at some cuts, and byte by byte.
+fn push_cuts(mut lines: lean.Lines, role: core.websocket.Role, wire: [u8]) {
+    for cut in 0..wire.len() + 1 {
+        let host = reads(mut lines, role, SMALLEST)
+        host.push_wire(mut lines, wire[..cut])
+        if cut % 5 == 4 { host.close_host(mut lines) }
+        host.push_wire(mut lines, wire[cut..])
+        lines.end_case()
+    }
+    let host = reads(mut lines, role, SMALLEST)
+    for i in 0..wire.len() { host.push_wire(mut lines, wire[i..i + 1]) }
+    lines.end_case()
+}
+
+fn push_header(mut lines: lean.Lines, size: u64, key: Option<[u8; 4]>) {
+    let opcode: core.websocket.Opcode = if size % 2 == 0 { .Text } else { .Binary }
+    let fin = size % 3 != 0
+    lines.cases.push_bytes("write ${bit(fin)} ${opcode.code()} $size")
+    if key is .Some(k) { push_chunk(mut lines.cases, k) } else { lines.cases.push_bytes(" -") }
+    let out: Vec<u8> = []
+    core.websocket.push_header(mut out, opcode, fin, size, key)
+    push_hex(mut lines.answers, out)
+    lines.end_case()
+}
+
+fn reads(mut lines: lean.Lines, role: core.websocket.Role, limit: u64) -> Reading {
+    lines.cases.push_bytes(if role == .Client { "read client $limit" } else { "read server $limit" })
+    Reading { reader: core.websocket.Reader.new(role, limit) }
+}
+
+fn Reading.close_host(mut host: Reading, mut lines: lean.Lines) {
+    if host.failed { return }
+    lines.cases.push_bytes(" close")
+    let _ = host.reader.send_close()
+}
+
+/// Pushes a chunk, and writes each message, the reply to it, and what the reader holds then.
+fn Reading.push_wire(mut host: Reading, mut lines: lean.Lines, chunk: [u8]) {
+    if host.failed { return }
+    push_chunk(mut lines.cases, chunk)
+    let at: u64 = 0
+    while true {
+        let took = host.reader.push(chunk[at..])
+        at += took
+        if !host.take(mut lines.answers) { return }
+        if at == chunk.len() { break }
+        if took == 0 {
+            host.failed = true
+            lines.answers.push_bytes("stuck")
+            return
+        }
+    }
+    let r = host.reader
+    lines.answers.push_bytes("${r.buffer.len() - r.start},${r.held} ")
+}
+
+/// Takes every whole message. False when the reader fails.
+fn Reading.take(mut host: Reading, mut out: Vec<u8>) -> bool {
+    while true {
+        match try host.reader.next() {
+            .Ok(.Some(message)) => push_message(mut out, message),
+            .Ok(.None) => return true,
+            .Err(why) => {
+                // The model answers the bare name.
+                let name = "$why"["Error.".len()..]
+                host.failed = true
+                out.push_bytes("${name};")
+                return false
+            },
+        }
+        if host.reader.reply is .Some(reply) {
+            out.push_bytes("reply:${reply.opcode.code()}:")
+            push_hex(mut out, reply.payload)
+            out.push(';')
+        }
+        host.reader.reply = .None
+    }
+    true
+}
+
+fn push_message(mut out: Vec<u8>, message: core.websocket.Message) {
+    let (name, bytes): (str, [u8]) = match message {
+        .Text(bytes) => ("text:", bytes),
+        .Binary(bytes) => ("binary:", bytes),
+        .Ping(bytes) => ("ping:", bytes),
+        .Pong(bytes) => ("pong:", bytes),
+        .Close { code: .Some(code), reason } => ("close:$code:", reason),
+        .Close { code: .None, .. } => ("close", b""),
+    }
+    out.push_bytes(name)
+    push_hex(mut out, bytes)
+    out.push(';')
+}
