@@ -1,6 +1,6 @@
-// The C declarations of the static library the Swift binding links (src/swift.zig). The engine's
-// six functions and their types follow src/abi.zig, whose layout src/abi.golden pins. Each
-// module's exports follow the comment at the top of its wasm.zig, with native pointers.
+// The C declarations of libzeptos.a, which src/capi defines and the Swift binding links. The layout
+// of the engine's types is pinned by src/abi.golden. The comment at the top of each file in src/capi
+// describes its exports.
 #ifndef ZEPTOS_H
 #define ZEPTOS_H
 
@@ -32,7 +32,7 @@ typedef struct {
   uint32_t model_calls;
 } zeptos_limits;
 
-// `Host` in src/abi.zig. Neither callback may call back into the engine.
+// The host of an engine. Neither callback may call back into the engine.
 typedef struct {
   void *ctx;
   void (*op)(void *ctx, const zeptos_op_header *header, const uint8_t *payload, size_t len);

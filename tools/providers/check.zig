@@ -352,9 +352,9 @@ fn pulls(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
     const new = "pub const acme = .{\n    .id = \"acme\",\n    .name = \"Acme AI\",\n" ++
         "    .base_url = \"https://acme.example/v1\",\n};\n";
     const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, work ++ "/src/core");
+    try cwd.createDirPath(io, work ++ "/bindings/zig/core");
     try cwd.writeFile(io, .{ .sub_path = work ++ "/oracle.lock", .data = lock });
-    try cwd.writeFile(io, .{ .sub_path = work ++ "/src/core/providers.zig", .data = old });
+    try cwd.writeFile(io, .{ .sub_path = work ++ "/bindings/zig/core/providers.zig", .data = old });
     try cwd.writeFile(io, .{ .sub_path = base ++ "/report.md", .data = "All answered.\n" });
     for ([_][]const []const u8{
         &.{ "git", "init", "-q" },
@@ -363,7 +363,7 @@ fn pulls(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
         const git = try std.process.run(arena, io, .{ .argv = argv, .cwd = .{ .path = work } });
         if (!git.term.success()) return expect(false, "git", git.stderr);
     }
-    try cwd.writeFile(io, .{ .sub_path = work ++ "/src/core/providers.zig", .data = new });
+    try cwd.writeFile(io, .{ .sub_path = work ++ "/bindings/zig/core/providers.zig", .data = new });
 
     const absolute = try cwd.realPathFileAlloc(io, tool, arena);
     var failures: u32 = 0;

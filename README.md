@@ -2092,7 +2092,7 @@ zig build -Dfamilies=anthropic -Doptimize=ReleaseSafe
 
 ### Proofs
 
-Each stateful core in `src/core` has a numbered chapter in [`specs`](./specs/README.md). The chapter defines the design and its laws, and holds a TLA+ model that TLC checks. A lab walks the Zig code along every edge of the model's state graph, and each law names a planted bug that a check must catch.
+Each stateful core in `src/core` has a numbered chapter in [`specs`](./specs/README.md). The chapter defines the design and its laws, and holds a TLA+ model that TLC checks. A lab walks the core along every edge of the model's state graph, and each law names a planted bug that a check must catch.
 
 The parts without a state machine have checks of their own:
 
@@ -2100,12 +2100,12 @@ The parts without a state machine have checks of their own:
 | --- | --- |
 | `src/core/sse` | Exhaustively tested (every split point of every recorded fixture, and byte at a time) |
 | `src/core/harness/claude` | Conformance-tested: requests equal the reviewed `claude-direct-ping` and `claude-direct-bash` goldens in `tests/golden` after canonicalization |
-| `src/engine`, `src/abi.zig` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |
+| `src/engine`, `src/capi` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |
 | [Replay](./tests/replay/cases.json) and [scenarios](./tests/scenarios/scenarios.json) | Differential (the native engine and wasm on recorded exchanges), plus `zeptos exec` end to end |
 
 ## Development
 
-Requires Zig 0.17.1 exactly, Java 11 or later with `tla2tools.jar` for the spec steps, Binaryen's `wasm-opt`, LLVM 22, and the Blood compiler that builds the kernel. `tools/ci/install.sh <dir> --tla --llvm` installs all but Java and Blood, which `tools/toolchain.sh` installs:
+The kernel in `src` is [Blood](https://github.com/wevm/blood), and the Zig host, SDK, and command line in `bindings/zig` link its C library. A build requires the pinned Blood compiler, which `tools/toolchain.sh` installs, Clang and LLVM 22, Zig 0.17.1 exactly, and Binaryen's `wasm-opt`. The spec steps also take Java 11 or later with `tla2tools.jar`. `tools/ci/install.sh <dir> --llvm --tla` installs LLVM and the pinned Zig, jar, and `wasm-opt`:
 
 ```sh
 # Build, test, and run the checks

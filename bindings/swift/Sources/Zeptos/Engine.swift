@@ -4,7 +4,7 @@ import Foundation
 /// The bridge to the engine in the static library, as `internal/Engine.ts` bridges `zeptos.wasm`:
 /// one engine per session. The engine asks for operations through the `op` callback and
 /// publishes events through `emit`. Both only queue work here and never call back into the
-/// engine, as the ABI requires (`src/abi.zig`). The layout of `zeptos_op_header` and `zeptos_limits`
+/// engine, as the ABI requires (`src/capi/engine.c`). The layout of `zeptos_op_header` and `zeptos_limits`
 /// mirrors `src/abi.golden`.
 ///
 /// Every rule of the TypeScript bridge holds here, and its comments name them: notices merge

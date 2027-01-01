@@ -68,6 +68,24 @@ pub const Limits = extern struct {
     model_calls: u32 = 500,
 };
 
+/// What `zeptos_command` and `zeptos_complete` answer.
+pub const Status = enum(i32) {
+    ok = 0,
+    out_of_memory = -1,
+    invalid_command = -2,
+    busy = -3,
+    no_run = -4,
+    unknown_operation = -5,
+    invalid_argument = -6,
+    queue_full = -7,
+    not_queued = -8,
+    not_running = -9,
+    conflict = -10,
+    corrupt = -11,
+    limit_exceeded = -12,
+    unsupported = -13,
+};
+
 pub const Error = error{
     OutOfMemory,
     InvalidCommand,
@@ -359,20 +377,21 @@ const Reader = struct {
 };
 
 fn refusal(status: i32) Error!void {
-    return switch (status) {
-        0 => {},
-        -1 => error.OutOfMemory,
-        -2 => error.InvalidCommand,
-        -3 => error.Busy,
-        -4 => error.NoRun,
-        -5 => error.UnknownOperation,
-        -7 => error.QueueFull,
-        -8 => error.NotQueued,
-        -9 => error.NotRunning,
-        -10 => error.Conflict,
-        -11 => error.Corrupt,
-        -12 => error.LimitExceeded,
-        -13 => error.Unsupported,
-        else => unreachable,
+    return switch (@as(Status, @fromBackingInt(status))) {
+        .ok => {},
+        .out_of_memory => error.OutOfMemory,
+        .invalid_command => error.InvalidCommand,
+        .busy => error.Busy,
+        .no_run => error.NoRun,
+        .unknown_operation => error.UnknownOperation,
+        // Only a call without an engine or its bytes gets it.
+        .invalid_argument => unreachable,
+        .queue_full => error.QueueFull,
+        .not_queued => error.NotQueued,
+        .not_running => error.NotRunning,
+        .conflict => error.Conflict,
+        .corrupt => error.Corrupt,
+        .limit_exceeded => error.LimitExceeded,
+        .unsupported => error.Unsupported,
     };
 }
