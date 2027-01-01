@@ -46,7 +46,13 @@ done
 
 export BLOOD_WASM_LD="$tree/wasm-ld" ZEPTOS_LINK_DIR="${ZEPTOS_LINK_DIR:-$work}"
 export ZEPTOS_LINK_EXPORTS="$work/exports" ZEPTOS_LINK_EXTRA="$work/extra"
-zig build-exe -OReleaseSafe --cache-dir "${ZIG_GLOBAL_CACHE_DIR:-${TMPDIR:-/tmp}/zeptos-zig}/link" "$tools/link.zig" -femit-bin="$BLOOD_WASM_LD"
+# One compiled linker serves every copy of the tree that holds the same source.
+linker=/tmp/zeptos-link-$(sha256sum "$tools/link.zig" | cut -c1-16)
+if [ ! -x "$linker" ]; then
+  zig build-exe -OReleaseSafe --cache-dir "${ZIG_GLOBAL_CACHE_DIR:-${TMPDIR:-/tmp}/zeptos-zig}/link" "$tools/link.zig" -femit-bin="$work/linker"
+  mv "$work/linker" "$linker"
+fi
+cp "$linker" "$BLOOD_WASM_LD"
 "$BLOOD_WASM_LD" --self-test
 (cd "$tree" && blood build blood/capi --release --emit cdylib --target wasm32-unknown-unknown \
   --opt z --strip-blame --lto full -o "$work/raw.wasm")

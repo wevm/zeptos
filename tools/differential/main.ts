@@ -6,6 +6,7 @@
  * Each module's calls come from `tools/differential/MODULE.ts`, which exports `calls`.
  * @module
  */
+import * as Crypto from 'node:crypto'
 import * as Fs from 'node:fs'
 import * as Path from 'node:path'
 
@@ -21,9 +22,13 @@ const port = Module.load(Fs.readFileSync(blood), suite)
 const random = Random.create(Number(seed))
 
 const results = new Map<string, Set<string>>()
+const calls = suite.calls(random)[Symbol.iterator]()
 let made = 0
-for (const call of suite.calls(random)) {
-  if (made === Number(count)) break
+let last = ''
+while (made < Number(count)) {
+  const next = calls.next(last)
+  if (next.done) break
+  const call = next.value
   made++
 
   const [wanted, got] = [oracle.run(call), port.run(call)]
@@ -36,7 +41,9 @@ for (const call of suite.calls(random)) {
   }
 
   const seen = results.get(call.name) ?? new Set()
-  results.set(call.name, seen.add(wanted))
+  // A digest keeps long results out of memory.
+  results.set(call.name, seen.add(Crypto.hash('md5', wanted)))
+  last = wanted
 }
 
 console.log(`${made} equal calls, seed ${seed}`)
