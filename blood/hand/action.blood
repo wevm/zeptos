@@ -22,6 +22,26 @@ pub struct Call {
     /// `TaskStop`, whose model could not stop one, so each command ends at its timeout.
     pub background: bool = true
     pub flags: core.hands.Flags = core.hands.Flags {}
+    /// Set for an operation on a cell whose engine the brain runs.
+    pub cell: Option<CellOp> = .None
+}
+
+/// Runs a piece of a cell's operation, asks for a piece of its report, or drops the cell that operation `op`
+/// last drove, where none drops each of them.
+@derive(Copy, Eq, Show)
+pub enum CellKind { Step, Read, Drop }
+
+/// An operation on a cell of the brain's engine, for the cells that `run` names.
+pub struct CellOp {
+    pub kind: CellKind
+    pub run: u64
+    pub op: Option<u64>
+    pub at: u64
+    /// Base64.
+    pub data: Vec<u8>
+    pub more: bool
+    pub max_checks: u64
+    pub memory_bytes: u64
 }
 
 /// An operation of a Code Mode cell, which the host answers through `Server.cell_answer`.
@@ -52,8 +72,22 @@ pub enum Ran {
     Output { text: Vec<u8>, is_error: bool, notices: Vec<Vec<u8>> }
     /// The notices of a `Notices` wait, and whether a task still runs.
     Notices { notices: Vec<Vec<u8>>, busy: bool }
+    /// The answer to an operation on a cell: the reply's JSON value, or the text of its refusal.
+    Cell { answer: CellAnswer }
     /// A cancel stopped the call before it ended.
     Cancelled
+}
+
+pub enum CellAnswer {
+    Value { json: Vec<u8> }
+    Refused { reason: Vec<u8> }
+}
+
+fn CellAnswer.result(a: CellAnswer) -> Result from { a } {
+    match a {
+        .Value(json) => .Value(json),
+        .Refused(reason) => .Refused(reason),
+    }
 }
 
 /// Appends `action` as JSON.
@@ -126,6 +160,29 @@ fn push_call(mut out: Vec<u8>, call: Call) {
     push_switch(mut out, "output_prefix", call.flags.output_prefix)
     push_switch(mut out, "resumable", call.flags.resumable)
     push_switch(mut out, "fresh", call.flags.fresh)
+    if call.cell is .Some(cell) { push_cell_op(mut out, cell) }
+    out.push('}')
+}
+
+fn push_cell_op(mut out: Vec<u8>, cell: CellOp) {
+    out.push_bytes(",\"cell\":{\"kind\":\"")
+    out.push_bytes(match cell.kind {
+        .Step => "step",
+        .Read => "read",
+        .Drop => "drop",
+    })
+    out.push_bytes("\",\"run\":")
+    push_id(mut out, cell.run)
+    out.push_bytes(",\"op\":")
+    if cell.op is .Some(op) { push_id(mut out, op) } else { out.push_bytes("null") }
+    out.push_bytes(",\"at\":")
+    push_id(mut out, cell.at)
+    out.push_bytes(",\"max_checks\":")
+    push_id(mut out, cell.max_checks)
+    out.push_bytes(",\"memory_bytes\":")
+    push_id(mut out, cell.memory_bytes)
+    push_member(mut out, "data", cell.data)
+    push_switch(mut out, "more", cell.more)
     out.push('}')
 }
 
@@ -199,7 +256,8 @@ pub fn read_call(text: [u8]) -> Call fails { core.json.Malformed } {
     }
 }
 
-/// Reads how a call ended: `{"output","is_error","notices"}`, `{"notices","busy"}` or `{"cancelled":true}`.
+/// Reads how a call ended: `{"output","is_error","notices"}`, `{"notices","busy"}`, `{"value":JSON text}` or
+/// `{"refused":TEXT}` for an operation on a cell, or `{"cancelled":true}`.
 pub fn read_ran(text: [u8]) -> Ran fails { core.json.Malformed } {
     let d = core.json.parse(text)?
     let top = top_object(d)?
@@ -211,5 +269,7 @@ pub fn read_ran(text: [u8]) -> Ran fails { core.json.Malformed } {
     }
     let busy = d.flag(top, "busy")?
     if d.flag(top, "cancelled")? { return .Cancelled }
+    if d.string(top, "value")? is .Some(json) { return .Cell(.Value(json.to_vec())) }
+    if d.string(top, "refused")? is .Some(reason) { return .Cell(.Refused(reason.to_vec())) }
     if output is .Some(said) { .Output { text: said.to_vec(), is_error, notices } } else { .Notices { notices, busy } }
 }

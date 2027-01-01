@@ -10,7 +10,8 @@ namespace core.websocket
 @derive(Copy, Eq, Show)
 pub enum Opcode { Continuation, Text, Binary, Close, Ping, Pong }
 
-fn Opcode.code(op: Opcode) -> u8 {
+/// The number of the opcode on the wire, and the opcode of a number.
+pub fn Opcode.code(op: Opcode) -> u8 {
     match op {
         .Continuation => 0,
         .Text => 1,
@@ -21,7 +22,7 @@ fn Opcode.code(op: Opcode) -> u8 {
     }
 }
 
-fn opcode_of(code: u8) -> Opcode fails { Error } {
+pub fn opcode_of(code: u8) -> Opcode fails { Error } {
     match code {
         0 => .Continuation,
         1 => .Text,
