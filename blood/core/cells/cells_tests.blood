@@ -7,6 +7,8 @@ namespace core.cells
 const CELLS: u32 = 2
 const CALLS: u16 = 4
 const NESTED: u8 = 2
+/// No event comes for now, so liveness sees a call that nothing is left to answer.
+const IDLE: Event = .Next { call: 99 }
 
 /// A planted bug, each after a mutation of specs/007-cells/tla/mutations.json.
 @derive(Copy, Eq, Show)
@@ -138,6 +140,7 @@ fn fits(w: World, limit: u8, event: Event) -> bool {
 }
 
 fn advance(m: Turn, w: World, event: Event) -> Option<World> {
+    if event == IDLE { return .Some(w) }
     if !fits(w, m.limit, event) { return .None }
     let n = w
     // The cell that the event is about, before the plan may free its slot.
@@ -249,6 +252,7 @@ impl verify.Model<World, Event> for Turn {
             }
         }
         for e in events { if fits(w, m.limit, e) { out.push(e) } }
+        out.push(IDLE)
     }
 
     fn step(m: Self, w: World, e: Event) -> Option<World> { advance(m, w, e) }
@@ -296,7 +300,7 @@ impl verify.Temporal<World, Event, Want, Fair> for Turn {
     }
     fn law(m: Self, e: Event) -> Option<Fair> {
         match e {
-            .Next(_) => .Some(.Offer),
+            .Next(_) => if e == IDLE { .None } else { .Some(.Offer) },
             .Report { slot, .. } => .Some(.Report(slot)),
             .Settled(slot) => .Some(.Settle(slot)),
             .Fired { slot, .. } => .Some(.Fire(slot)),
@@ -335,9 +339,9 @@ fn states_of(limit: u8) -> u64 needs { std.test.Asserts } {
     states
 }
 
-test "the cells of a turn keep their laws with one slot" { assert states_of(1) == 0 }
+test "the cells of a turn keep their laws with one slot" { assert states_of(1) == 1206 }
 
-test "the cells of a turn keep their laws with two slots" { assert states_of(2) == 0 }
+test "the cells of a turn keep their laws with two slots" { assert states_of(2) == 19278 }
 
 fn caught(bug: Bug, limit: u8, n: u8) -> verify.BreakVerdict {
     verify.breaks("${bug}", model(bug, limit).try_explore(.{ name: "cells" }).verdict, op: .Some("cells"), kind: .Some(verify.FailureKind.Custom("C${n}")))
