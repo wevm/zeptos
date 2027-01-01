@@ -26,7 +26,7 @@ await session.settle()
 await client.dispose()
 ```
 
-In [Zig](https://github.com/wevm/zeptos/blob/main/src/sdk/tree.zig), use `.{ .many = &.{ .parent, .{ .node = writer.id } } }`. In [Swift](https://github.com/wevm/zeptos/blob/main/bindings/swift/Sources/Zeptos/Tree.swift), use `[.parent, .node(writer.id)]`.
+In [Zig](https://github.com/wevm/zeptos/blob/main/bindings/zig/sdk/tree.zig), use `.{ .many = &.{ .parent, .{ .node = writer.id } } }`. In [Swift](https://github.com/wevm/zeptos/blob/main/bindings/swift/Sources/Zeptos/Tree.swift), use `[.parent, .node(writer.id)]`.
 
 ## Choose a destination
 
