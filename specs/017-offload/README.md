@@ -22,6 +22,9 @@ run of [`offload.sh`](../../src/core/offload.sh) in one of them, sent as an `sh.
 ([delegated commands](../012-delegate/README.md)). The **key** is a random 64-bit number that names
 one call.
 
+A workspace that is no repository but holds exactly one in a directory stands for that one, and the command
+runs there. `git clone` in an empty workspace leaves it so. With two, the call refuses.
+
 A **tree** is git's record of the files that it tracks or does not ignore. Ignored files never travel,
 so each machine keeps its own installed packages.
 
@@ -168,7 +171,7 @@ faults, which must succeed, and one to a workspace with an edit of its own, whic
 races. The machine sets the timing, so a seed repeats the choices and not the interleaving. A pull request runs 24 seeds and the main
 branch 1,200.
 
-Twelve [planted faults](dst/offload.mutations.json) in the script each fail the simulation. The scenarios
+Thirteen [planted faults](dst/offload.mutations.json) in the script each fail the simulation. The scenarios
 `hand-offload` and `hand-offload-cell` run whole calls on the native, TypeScript and Swift hosts.
 
 These gaps remain:

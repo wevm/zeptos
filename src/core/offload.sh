@@ -93,7 +93,18 @@ lock() {
 
 command -v git >/dev/null || fail 'git is not installed there.'
 cd -- "$root" 2>/dev/null || fail "The directory $root does not exist."
-top=$(g rev-parse --show-toplevel 2>&1) || fail "$root is not a git repository: $top"
+if ! top=$(g rev-parse --show-toplevel 2>&1); then
+  # A workspace that only holds a clone, as `git clone` in an empty workspace leaves it.
+  only=
+  for one in */; do
+    [ -e "$one.git" ] || continue
+    [ -z "$only" ] || fail "$root holds more than one git repository, so none can be chosen."
+    only=$root/${one%/}
+  done
+  [ -n "$only" ] || fail "$root is not a git repository: $top"
+  root=$only
+  cd -- "$root" && top=$(g rev-parse --show-toplevel 2>&1) || fail "$root is not a git repository: $top"
+fi
 dir=$(g rev-parse --absolute-git-dir)/zeptos
 cd -- "$top" && mkdir -p "$dir" || fail "$dir could not be created."
 call=$dir/$key
