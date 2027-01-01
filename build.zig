@@ -955,6 +955,8 @@ pub fn build(b: *std.Build) void {
     // measured 1,420,552 bytes here and 1,549,832 on a CI runner.
     var bench_query = target.query;
     bench_query.cpu_model = .baseline;
+    // A Linux release is static, on musl. The system's libc would add 1.6 MB to each process.
+    if (target.result.os.tag == .linux) bench_query.abi = .musl;
     const bench_target = b.resolveTargetQuery(bench_query);
     const bench_zeptos = zeptosFor(b, bench_target, .ReleaseSafe, all_families);
     const bench_mock = mockFor(b, "zeptos-mock", target, .ReleaseSafe, true);
@@ -1690,7 +1692,7 @@ const Modules = struct {
 
     /// The native host, with the imports that its tests add.
     fn hostModule(m: Modules, more: []const std.Build.Module.Import) *std.Build.Module {
-        const module = m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/host/host.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine }, .{ .name = "workspace", .module = m.workspace }, .{ .name = "tree", .module = m.tree }, .{ .name = "hand", .module = m.hand }, .{ .name = "mcp", .module = m.mcp } } });
+        const module = m.b.createModule(.{ .root_source_file = m.b.path("bindings/zig/host/host.zig"), .target = m.target, .optimize = m.optimize, .imports = &.{ .{ .name = "core", .module = m.core }, .{ .name = "engine", .module = m.engine }, .{ .name = "workspace", .module = m.workspace }, .{ .name = "tree", .module = m.tree }, .{ .name = "hand", .module = m.hand }, .{ .name = "mcp", .module = m.mcp }, .{ .name = "inbox", .module = m.inbox } } });
         for (more) |import| module.addImport(import.name, import.module);
         return module;
     }

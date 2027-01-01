@@ -4,6 +4,9 @@ const std = @import("std");
 
 const assert = std.debug.assert;
 
+/// The decisions of a host that keeps its inbox in files.
+pub const files = @import("inbox_files.zig");
+
 /// A message's place in the inbox: its row's position plus one.
 pub const Seq = u64;
 

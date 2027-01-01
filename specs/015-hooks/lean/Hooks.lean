@@ -2,7 +2,7 @@
 # How the answers of several hooks become one outcome
 
 An executable copy of `merge` in `src/core/hooks`, and proofs for every number of answers in
-every order. `tests/labs/hooks_model_lab.zig` compares the copy with the core.
+every order. `tests/labs/hooks/model.blood` compares the copy with the core.
 
 A text is a number here, since the merge never reads one. The empty text is 0.
 -/
@@ -358,7 +358,7 @@ theorem no_empty_context (e : Event) (as : List Answer) : 0 ∉ (merge e as).con
 
 /-! ## The differential test -/
 
-/-- An answer is eleven fields, as `tests/labs/hooks_model_lab.zig` writes them. -/
+/-- An answer is eleven fields, as `tests/labs/hooks/model.blood` writes them. -/
 def parseAnswer (token : String) : Option Answer := do
   let f := token.splitOn ","
   let text (i : Nat) : Option Nat := (f[i]?).bind String.toNat?

@@ -1,12 +1,12 @@
 {
-  "about": "Planted bugs in src/core/journal.zig, one per law of specs/006-journal/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/core/journal.zig",
+  "about": "Planted bugs in src/core/journal/journal.blood and the engine, one per law of specs/006-journal/README.md. Each in the core must be caught by the lab, and each by the integration check in its `check` unless `unreachable` says why no host reaches it. One build holds them all (tools/plant.zig).",
+  "file": "src/core/journal/journal.blood",
   "code": [
     {
       "id": "truncate_on_resume",
       "breaks": "J1",
-      "find": "        .stored = @intCast(log.len),\n",
-      "replace": "        .stored = @intCast(log.len -| 1),\n",
+      "find": "    s.stored = s.made\n    s.log",
+      "replace": "    s.stored = s.made.saturating_sub(1)\n    s.log",
       "check": [
         "scenarios",
         "-Dscenario=store-fails-resume"
@@ -15,22 +15,22 @@
     {
       "id": "accept_out_of_order",
       "breaks": "J2",
-      "find": "            if (first != batch + begun) return .corrupt;\n",
-      "replace": "",
-      "unreachable": "only a store edited outside the engine holds a log out of order, and no integration test edits a store, so the J2 unit test in src/core/journal.zig catches it"
+      "find": "            if first != s.step || !s.settled() { fail Refusal.Corrupt }\n",
+      "replace": "            if !s.settled() { fail Refusal.Corrupt }\n",
+      "unreachable": "only a store edited outside the engine holds a log out of order, and no integration test edits a store, so only the lab catches it, which folds the log without one of its steps"
     },
     {
       "id": "act_before_intent",
       "breaks": "J3",
-      "find": "    return state.stored >= slot.barrier;",
-      "replace": "    return state.stored + 1 >= slot.barrier;",
+      "find": "slot.phase == .Wait && stored >= slot.barrier",
+      "replace": "slot.phase == .Wait && stored + 1 >= slot.barrier",
       "unreachable": "both hosts store the records queued together in one append that succeeds or fails whole, and the core runs one step per acknowledgement, so a step that acts one acknowledgement early acts within the same append and no host sees the difference"
     },
     {
       "id": "rerun_external",
       "breaks": "J4",
-      "find": "        if (b.kind.call()) {\n            const slot = &state.slots[offset];",
-      "replace": "        if (b.kind != .safe) {\n            const slot = &state.slots[offset];",
+      "find": "        if !kind.is_call() {\n            // J4, J8, J9: a tool call",
+      "replace": "        if kind == .Safe {\n            // J4, J8, J9: a tool call",
       "check": [
         "scenarios",
         "-Dscenario=store-fails-log-resume"
@@ -39,8 +39,8 @@
     {
       "id": "rerun_completed",
       "breaks": "J5",
-      "find": "        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        state.step += 1;\n        return .{ .replay = o };",
-      "replace": "        if (b.kind == .model) {\n            state.slots[offset] = .{ .kind = b.kind, .input = b.input, .barrier = state.made, .phase = .wait };\n            state.step += 1;\n            if (!ready(state, state.slots[offset])) return .none;\n            state.slots[offset].phase = .act;\n            return .{ .run = k };\n        }\n        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        state.step += 1;\n        return .{ .replay = o };",
+      "find": "        s.add(Slot { kind, input, phase: .Done })\n        return .Replay { record: r, at }\n",
+      "replace": "        if kind == .Model {\n            let ready = s.stored >= s.made\n            s.add(Slot { kind, input, barrier: s.made, phase: if ready { .Act } else { .Wait } })\n            return if ready { .Run(k) } else { .None }\n        }\n        s.add(Slot { kind, input, phase: .Done })\n        return .Replay { record: r, at }\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-parallel"
@@ -49,22 +49,22 @@
     {
       "id": "replay_changed_input",
       "breaks": "J6",
-      "find": "        if (r.kind != b.kind or r.input != b.input or r.offset != offset) return refuse(state);",
-      "replace": "        if (r.kind != b.kind or r.offset != offset) return refuse(state);",
+      "find": "if r.kind != kind || r.input != input || r.offset != offset { return refuse(mut s) }",
+      "replace": "if r.kind != kind || r.offset != offset { return refuse(mut s) }",
       "unreachable": "a step's input is a digest of history and of the reply's call, which a resumed turn restores from the store, so only a store edited outside the engine changes it"
     },
     {
       "id": "finish_twice",
       "breaks": "J7",
-      "find": "    if (log.len > 0 and log[log.len - 1].type == .finished) state.phase = .finished;",
-      "replace": "    if (log.len > 0 and log[log.len - 1].type == .finished) state.phase = .running;",
-      "unreachable": "restoreTurns in src/engine.zig folds a finished turn only to check its log and keeps its own finished flag, so the phase fold returns for it is never read"
+      "find": "                s.phase = .Finished\n                break",
+      "replace": "                s.phase = .Running\n                break",
+      "unreachable": "restore_turns in src/engine/restore.blood folds a finished turn only to check its log and keeps its own finished flag, so the phase fold returns for it is never read"
     },
     {
       "id": "resume_stuck",
       "breaks": "J8",
-      "find": "        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        const out = record(state, k, .interrupted);\n        state.made += 1;\n        return .{ .interrupted = out };",
-      "replace": "        state.step -= 1;\n        return .none;",
+      "find": "            s.add(Slot { kind, input, phase: .Done })\n            return .Interrupted(s.record(k, .Interrupted))\n",
+      "replace": "            return .None\n",
       "check": [
         "scenarios",
         "-Dscenario=store-fails-log-resume"
@@ -73,8 +73,8 @@
     {
       "id": "safe_without_intent",
       "breaks": "J3",
-      "find": "    // J3, J4: the intent first, for every kind.",
-      "replace": "    if (b.kind == .safe) {\n        state.step += 1;\n        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .barrier = state.made, .phase = .act };\n        return .{ .run = k };\n    }\n    // J3, J4: the intent first, for every kind.",
+      "find": "    // J3, J4: the intent comes first, for every kind.",
+      "replace": "    if kind == .Safe {\n        s.add(Slot { kind, input, barrier: s.made, phase: .Act })\n        return .Run(k)\n    }\n    // J3, J4: the intent comes first, for every kind.",
       "check": [
         "scenarios",
         "-Dscenario=tool-ask-none"
@@ -83,15 +83,15 @@
     {
       "id": "next_batch_early",
       "breaks": "J9",
-      "find": "    return state.slots.len > 0 and settled(state.slots[0..begun]);",
-      "replace": "    return state.slots.len > 0;",
-      "unreachable": "the engine begins a step that starts a batch only after every call of the batch before has its result (pump and the phase checks in src/engine.zig), so mayBegin's settled check never decides"
+      "find": "    s.width > 0 && s.settled()\n",
+      "replace": "    s.width > 0\n",
+      "unreachable": "the engine begins a step that starts a batch only after every call of the batch before has its result (src/engine/turn.blood), so may_begin's settled check never decides"
     },
     {
       "id": "interrupt_once",
       "breaks": "J9",
-      "find": "        // J4, J8, J9: a tool call with an intent and no outcome",
-      "replace": "        if (offset > 0) {\n            state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n            return .none;\n        }\n        // J4, J8, J9: a tool call with an intent and no outcome",
+      "find": "            // J4, J8, J9: a tool call with an intent and no outcome",
+      "replace": "            if offset > 0 {\n                s.add(Slot { kind, input, phase: .Done })\n                return .None\n            }\n            // J4, J8, J9: a tool call with an intent and no outcome",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-parallel"
@@ -100,15 +100,15 @@
     {
       "id": "nested_without_intent",
       "breaks": "J3",
-      "find": "            state.nests[n.slot] = .{ .ordinal = state.nested, .step = n.step, .barrier = state.made + 1, .phase = .wait };",
-      "replace": "            state.nests[n.slot] = .{ .ordinal = state.nested, .step = n.step, .barrier = state.made, .phase = .wait };",
+      "find": "barrier: s.made + 1, phase: .Wait }",
+      "replace": "barrier: s.made, phase: .Wait }",
       "unreachable": "both hosts store the records queued together in one append that succeeds or fails whole, and the core runs a nested call only on an acknowledgement, so one that acts an acknowledgement early acts within the same append, as for act_before_intent"
     },
     {
       "id": "nested_no_interrupt",
       "breaks": "J4",
-      "find": "    state.cut = open(nests);",
-      "replace": "    state.cut = 0;",
+      "find": "    s.cut = s.open_nests()\n",
+      "replace": "    s.cut = 0\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-two-3"
@@ -117,8 +117,8 @@
     {
       "id": "rerun_cell",
       "breaks": "J10",
-      "find": "            n.phase = .done;\n            state.cut -= 1;",
-      "replace": "            n.phase = .wait;\n            state.cut -= 1;",
+      "find": "            s.nests[at].phase = .Done\n            s.cut -= 1\n",
+      "replace": "            s.nests[at].phase = .Wait\n            s.cut -= 1\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-resume-4"
@@ -127,15 +127,15 @@
     {
       "id": "nested_late",
       "breaks": "J10",
-      "find": "    if (state.phase != .running or state.stage != .steps or state.cut > 0) return false;",
-      "replace": "    if (state.phase != .running or state.stage != .steps) return false;",
-      "unreachable": "openJournal in src/engine.zig steps recover until it returns none before the turn begins any step or cell, so cut is 0 whenever mayBegin or mayNest runs"
+      "find": "if !s.runs() || s.cut > 0 { return false }",
+      "replace": "if !s.runs() { return false }",
+      "unreachable": "recover_cells in src/engine/thaw.blood steps Recover until it returns none before the turn begins any step or cell, so cut is 0 whenever may_begin or may_nest runs"
     },
     {
       "id": "yield_unsafe",
       "breaks": "J11",
-      "find": "            if (!y.quiet or !state.replied or state.cancelling) return .none;\n            if (state.stored != state.made or open(state.nests) > 0) return .none;\n            if (y.step != state.batch or state.step != state.batch + 1) return .none;",
-      "replace": "            if (!state.replied) return .none;",
+      "find": "            if !quiet || !s.replied || s.cancelling { return .None }\n            if s.stored != s.made || s.open_nests() > 0 { return .None }\n            if k != s.batch || s.slots.len() != 1 { return .None }\n",
+      "replace": "            if !s.replied { return .None }\n",
       "check": [
         "scenarios",
         "-Dscenario=yield-cell"
@@ -144,8 +144,8 @@
     {
       "id": "resume_after_cancel",
       "breaks": "J12",
-      "find": "    if (state.cancelling and (intent == null or b.kind.call())) {",
-      "replace": "    if (false) {",
+      "find": "if s.cancelling && (intent.is_none() || kind.is_call()) {",
+      "replace": "if false && s.cancelling && (intent.is_none() || kind.is_call()) {",
       "check": [
         "scenarios",
         "-Dscenario=cancel-store-fails"
@@ -154,8 +154,8 @@
     {
       "id": "yield_first",
       "breaks": "J13",
-      "find": "            if (!y.quiet or !state.replied or state.cancelling) return .none;",
-      "replace": "            if (!y.quiet or state.cancelling) return .none;",
+      "find": "if !quiet || !s.replied || s.cancelling { return .None }",
+      "replace": "if !quiet || s.cancelling { return .None }",
       "check": [
         "scenarios",
         "-Dscenario=yield-resume"
@@ -164,15 +164,15 @@
     {
       "id": "finish_open",
       "breaks": "J14",
-      "find": "    return mayBegin(state, false) and open(state.nests) == 0 and replayed(state);",
-      "replace": "    return state.phase == .running and state.stage == .steps and state.cut == 0 and open(state.nests) == 0;",
-      "unreachable": "the engine closes a turn only after every call of its last reply has an outcome: a tool batch is always followed by a model call, and a cancel abandons each open call before closeJournal, so mayFinish's settled check never decides. All 59 scenarios pass with it planted"
+      "find": "{ s.may_begin(false) && s.open_nests() == 0 && s.replayed() }",
+      "replace": "{ s.runs() && s.cut == 0 && s.open_nests() == 0 }",
+      "unreachable": "the engine closes a turn only after every call of its last reply has an outcome: a tool batch is always followed by a model call, and a cancel abandons each open call before close_journal, so may_finish's settled check never decides. All 59 scenarios pass with it planted"
     },
     {
       "id": "finish_unreplayed",
       "breaks": "J14",
-      "find": "return r.step < state.step;",
-      "replace": "return true;",
+      "find": "{ return r.step < s.step }",
+      "replace": "{ return true }",
       "check": [
         "test",
         "-Dsdk-filter=a turn that ends while a restart replays"
@@ -181,15 +181,15 @@
     {
       "id": "skip_outcomes",
       "breaks": "J5",
-      "find": "            state.slots[r.step - state.batch].phase = .done;\n            continue;",
-      "replace": "            continue;",
+      "find": "            s.slots[(r.step - s.batch).to_u64()].phase = .Done\n            continue\n",
+      "replace": "            continue\n",
       "unreachable": "a run fails in its last replayed batch only on a result past `result_bytes`, which the C ABI alone sets, or without memory, and no integration test does either"
     },
     {
       "id": "skip_none",
       "breaks": "J14",
-      "find": "            skip(state);\n            return .none;",
-      "replace": "            return .none;",
+      "find": "            skip(mut s)\n            .None\n",
+      "replace": "            .None\n",
       "unreachable": "a run fails in its last replayed batch only on a result past `result_bytes`, which the C ABI alone sets, or without memory, and no integration test does either"
     },
     {
@@ -371,8 +371,8 @@
     {
       "id": "rerun_summary",
       "breaks": "J21",
-      "find": "        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        state.step += 1;\n        return .{ .replay = o };",
-      "replace": "        if (b.kind == .compact) {\n            state.slots[offset] = .{ .kind = b.kind, .input = b.input, .barrier = state.made, .phase = .wait };\n            state.step += 1;\n            if (!ready(state, state.slots[offset])) return .none;\n            state.slots[offset].phase = .act;\n            return .{ .run = k };\n        }\n        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        state.step += 1;\n        return .{ .replay = o };",
+      "find": "        s.add(Slot { kind, input, phase: .Done })\n        return .Replay { record: r, at }\n",
+      "replace": "        if kind == .Compact {\n            let ready = s.stored >= s.made\n            s.add(Slot { kind, input, barrier: s.made, phase: if ready { .Act } else { .Wait } })\n            return if ready { .Run(k) } else { .None }\n        }\n        s.add(Slot { kind, input, phase: .Done })\n        return .Replay { record: r, at }\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-auto-4"
@@ -381,8 +381,8 @@
     {
       "id": "nested_hides_outcome",
       "breaks": "J5",
-      "find": "        if (r.type == .cancelling or r.kind == .nested) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k) continue;\n",
-      "replace": "        if (r.type == .cancelling) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k or r.kind == .nested) continue;\n",
+      "find": "        if r.tag == .Cancelling || r.kind == .Nested { continue }\n        // The log orders batches by their first step, so the scan stops at the first later one.\n        if r.step - r.offset.to_u32() > k { break }\n        if r.step != k { continue }\n",
+      "replace": "        if r.tag == .Cancelling { continue }\n        // The log orders batches by their first step, so the scan stops at the first later one.\n        if r.step - r.offset.to_u32() > k { break }\n        if r.step != k || r.kind == .Nested { continue }\n",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-cell-batch-late"
@@ -391,8 +391,8 @@
     {
       "id": "eager_tool",
       "breaks": "J3",
-      "find": "        .barrier = if (state.eager and b.kind.call()) 0 else state.made + 1,",
-      "replace": "        .barrier = if (state.eager) 0 else state.made + 1,",
+      "find": "barrier: if s.eager && kind.is_call() { 0 } else",
+      "replace": "barrier: if s.eager { 0 } else",
       "unreachable": "a tool step acts only on an acknowledgement, and both hosts store the reply before it and its intent in one append that succeeds or fails whole, as for act_before_intent"
     },
     {
@@ -464,8 +464,8 @@
     {
       "id": "late_call_reruns",
       "breaks": "J4",
-      "find": "        if (b.kind.call()) {\n            const slot = &state.slots[offset];",
-      "replace": "        if (b.kind.call() or (b.kind == .external and state.step > 4)) {\n            const slot = &state.slots[offset];",
+      "find": "        if !kind.is_call() {\n            // J4, J8, J9: a tool call",
+      "replace": "        if !kind.is_call() && !(kind == .External && s.step > 4) {\n            // J4, J8, J9: a tool call",
       "check": [
         "sweep",
         "-Dscenario=generic-tools",

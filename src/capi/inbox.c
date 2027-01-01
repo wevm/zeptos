@@ -63,6 +63,7 @@ uint32_t FN(send)(uint64_t reply, uint64_t log, const uint8_t *command, size_t l
 uint64_t FN(sent)(uint64_t log, uint32_t expected);
 uint64_t FN(unclaimed)(uint64_t log);
 uint32_t FN(look)(uint64_t reply, uint64_t log);
+uint32_t FN(step)(uint64_t reply, uint32_t limit, uint32_t active, uint32_t flags, uint32_t event, uint32_t a, uint32_t b, const uint64_t *seqs, size_t count);
 
 MEMORY(zi)
 TEXT(zi)
@@ -154,4 +155,35 @@ void zi_look(const zi_log *log, zi_state *out) {
 
 // The messages that wait.
 uint32_t zi_unclaimed(const zi_log *log) { NUMBER(log, FN(unclaimed)(log->box)); }
+
+// One process's side of an inbox that a native host keeps in files, without a log
+// (bindings/zig/host/inbox.zig).
+typedef struct {
+  // The most messages that wait unclaimed.
+  uint32_t limit;
+  // The messages that this owner claimed and has not answered.
+  uint32_t active;
+  // The role as in `zi_state`, then 4 when this owner served its own request, and 8 when it read its
+  // message as lost.
+  uint32_t flags;
+} zi_core;
+
+// Gives the core an event of `core.inbox` and returns the number of its plan. The events: 0 tried the
+// lease, `a` 1 when it holds it and `b` 1 when an owner claimed its message. 1 found the lease held with
+// `a` messages waiting. 2 polled, `a` 1 for an answer. 3 is stranded. 4 listed the `count` messages at
+// `seqs`. 5 handles a request, `a` 1 for its own and `b` 1 for one that the journal holds. 6 answered. 7
+// asks to release with `a` messages waiting. 8 lost the lease. The plans: none 0, own 1, withdraw 2, lost
+// 3, enqueue 4, inbox-full 5, try the lease 6, again 7, done 8, claim the message at `claim` 9, admit 10,
+// existing 11, release 12 and stop 13.
+uint32_t zi_step(zi_core *core, uint32_t event, uint32_t a, uint32_t b, const uint64_t *seqs, uint32_t count, uint64_t *claim) {
+  if (core == NULL || claim == NULL || (seqs == NULL && count != 0)) return 0;
+  struct zeptos_blood_result r = {0};
+  uint32_t known = FN(step)((uint64_t)(uintptr_t)&r, core->limit, core->active, core->flags, event, a, b, seqs, count);
+  CHECK();
+  if (known == 0) return 0;
+  core->active = r.value;
+  core->flags = r.error;
+  *claim = r.id;
+  return r.kind;
+}
 #endif

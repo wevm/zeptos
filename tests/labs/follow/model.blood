@@ -1,0 +1,168 @@
+// The follow core against the executable model in specs/009-follow/lean/Follow.lean, whose laws hold for every number of
+// inputs.
+//
+// The cases are every sequence of 3 events after one submit, and 8,000 seeded runs of up to 120 events under limits from
+// 1 to 64. Most events of a run follow from the state, so inputs are sent, lost, refused, admitted, shown and dropped,
+// and some runs fill the list.
+namespace follow_lab
+
+const EVENTS: [core.follow.Event; 23] = [
+    .Submit(2),
+    .Restore { id: 2, fresh: false },
+    .Lease(true),
+    .Lease(false),
+    .Next { unclaimed: 0, limit: 1, live: false, cut: false, current: true },
+    .Next { unclaimed: 1, limit: 1, live: false, cut: false, current: true },
+    .Next { unclaimed: 0, limit: 1, live: true, cut: false, current: true },
+    .Next { unclaimed: 0, limit: 1, live: false, cut: true, current: true },
+    .Next { unclaimed: 1, limit: 1, live: false, cut: false, current: false },
+    .Sent { id: 1, seq: 5 },
+    .Direct(1),
+    .Denied(1),
+    .Withdraw(1),
+    .Message { seq: 5, status: .Queued, ended: false },
+    .Message { seq: 5, status: .Claimed, ended: false },
+    .Message { seq: 5, status: .Claimed, ended: true },
+    .Message { seq: 5, status: .Admitted, ended: false },
+    .Message { seq: 5, status: .Refused, ended: false },
+    .Shown(1),
+    .Dropped(1),
+    .Rows { from: 0, count: 2 },
+    .Rows { from: 1, count: 2 },
+    .Copied(1),
+]
+
+/// A run of one device: the chances that it takes, and the last id and seq that it used.
+struct Run { rng: std.rand.Rng, id: u64 = 1, seq: u64 = 1 }
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for a in EVENTS {
+        for b in EVENTS {
+            for c in EVENTS {
+                let s = begin(mut lines, 2)
+                step(mut lines, mut s, .Submit(1))
+                for event in [a, b, c] { if possible(s, event) { step(mut lines, mut s, event) } }
+                lines.end_case()
+            }
+        }
+    }
+    let run = Run { rng: std.rand.seeded(20261225) }
+    for _ in 0..8000 {
+        let s = begin(mut lines, if run.chance(2) { run.below(4) + 1 } else { 64 })
+        run.id = 1
+        run.seq = 1
+        for _ in 0..run.below(120) + 1 {
+            let event = run.event(s)
+            step(mut lines, mut s, event)
+            assert s.entries.len() <= core.follow.MAX_PENDING
+        }
+        // Past the limit, and past the most that a device keeps.
+        if run.chance(40) {
+            for _ in 0..66 {
+                run.id += 1
+                step(mut lines, mut s, if run.chance(2) { .Submit(run.id) } else { .Restore { id: run.id, fresh: true } })
+            }
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+fn begin(mut lines: lean.Lines, limit: u32) -> core.follow.State {
+    lines.cases.push_bytes("$limit")
+    core.follow.State { limit }
+}
+
+/// Whether a host can report the event. A new id is past every earlier one, which the core asserts.
+fn possible(s: core.follow.State, event: core.follow.Event) -> bool {
+    match event {
+        .Submit(id) | .Restore { id, .. } => s.entries.all(|e| e.id < id),
+        _ => true,
+    }
+}
+
+fn Run.below(mut run: Run, n: u32) -> u32 { run.rng.below(n.to_u64()).to_u32() }
+
+/// True once in `n` times.
+fn Run.chance(mut run: Run, n: u32) -> bool { run.below(n) == 0 }
+
+fn Run.event(mut run: Run, s: core.follow.State) -> core.follow.Event {
+    if s.entries.is_empty() || run.chance(6) {
+        run.id += 1
+        return if run.chance(8) { .Restore { id: run.id, fresh: run.chance(2) } } else { .Submit(run.id) }
+    }
+    // Mostly the oldest input, whose message is on its way.
+    let e = s.entries[if run.chance(4) { run.rng.below(s.entries.len()) } else { 0 }]
+    if e.sending && run.chance(2) {
+        run.seq += 1
+        return .Sent { id: e.id, seq: run.seq }
+    }
+    if e.admitted && e.shown { return .Dropped(e.id) }
+    match run.below(8) {
+        0 => .Lease(run.chance(2)),
+        1 => if e.admitting && run.chance(2) { .Direct(e.id) } else if run.chance(2) { .Denied(e.id) } else { .Withdraw(e.id) },
+        2 => .Shown(e.id),
+        3 => .Rows { from: s.copied.saturating_sub(run.below(4)) + run.below(3), count: run.below(6) },
+        4 => .Copied(s.copied + run.below(4)),
+        5 => if e.sent is .Some(seq) {
+            let statuses: [core.follow.Status; 4] = [.Queued, .Claimed, .Admitted, .Refused]
+            .Message { seq, status: statuses[run.below(4).to_u64()], ended: run.chance(2) }
+        } else {
+            .Next { unclaimed: 0, limit: 1, live: false, cut: false, current: true }
+        },
+        _ => .Next { unclaimed: run.below(2), limit: 1, live: run.chance(2), cut: run.chance(2), current: run.chance(2) },
+    }
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut s: core.follow.State, event: core.follow.Event) {
+    let plan = core.follow.step(mut s, event)
+    push_event(mut lines.cases, event)
+    lines.answers.push_bytes(match plan {
+        .None => "none",
+        .Keep(id) => "keep$id",
+        .PendingFull => "pending_full",
+        .Send(id) => "send$id",
+        .Admit(id) => "admit$id",
+        .Wake => "wake",
+        .Drop(id) => "drop$id",
+        .Refuse(id) => "refuse$id",
+        .Copy(skip) => "copy$skip",
+        .Read(at) => "read$at",
+    })
+    lines.answers.push_bytes(",${bit(s.holding)},${s.copied}")
+    for e in s.entries {
+        lines.answers.push_bytes("[${e.id},${bit(e.fresh)}${bit(e.admitting)}${bit(e.sending)}${bit(e.admitted)}${bit(e.shown)},")
+        lines.answers.push_bytes(if e.sent is .Some(seq) { "$seq]" } else { "-]" })
+    }
+    lines.answers.push(' ')
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn push_event(mut out: Vec<u8>, event: core.follow.Event) {
+    out.push_bytes(match event {
+        .Submit(id) => " submit:$id",
+        .Restore { id, fresh } => " restore:$id:${bit(fresh)}",
+        .Lease(holding) => " lease:${bit(holding)}",
+        .Next { unclaimed, limit, live, cut, current } => " next:$unclaimed:$limit:${bit(live)}:${bit(cut)}:${bit(current)}",
+        .Sent { id, seq } => " sent:$id:$seq",
+        .Direct(id) => " direct:$id",
+        .Denied(id) => " denied:$id",
+        .Withdraw(id) => " withdraw:$id",
+        .Message { seq, status, ended } => {
+            let letter = match status {
+                .Queued => "q",
+                .Claimed => "c",
+                .Admitted => "a",
+                .Refused => "r",
+            }
+            " message:$seq:$letter:${bit(ended)}"
+        },
+        .Shown(id) => " shown:$id",
+        .Dropped(id) => " dropped:$id",
+        .Rows { from, count } => " rows:$from:$count",
+        .Copied(length) => " copied:$length",
+    })
+}

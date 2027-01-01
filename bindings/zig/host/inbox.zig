@@ -36,7 +36,7 @@
 const std = @import("std");
 const core = @import("core");
 const engine = @import("engine");
-const Core = core.inbox;
+const Core = @import("inbox").files;
 const Tree = @import("tree.zig").Tree;
 
 /// The fewest milliseconds between two listings of the inbox while the drive loop runs.

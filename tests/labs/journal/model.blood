@@ -1,0 +1,256 @@
+// The journal core against the executable model in specs/006-journal/lean/Journal.lean, whose laws hold for every turn
+// and every crash.
+//
+// A case is one turn: its events, and crashes that keep every stored record and maybe some that the store did not
+// acknowledge. The cases are every sequence of 5 moves on a short turn under the smallest limits, and 1,500 seeded turns
+// of up to 80 moves under other limits. Four copies of each seeded turn's log then go to `fold`, cut short and with a
+// record moved, repeated, dropped or changed. A move that the core's assertions refuse is left out.
+namespace journal_lab
+
+const MOST_SLOTS: u32 = 5
+const MOST_NESTS: u32 = 3
+const TAGS: [core.journal.Type; 5] = [core.journal.Type.Intent, core.journal.Type.Result, core.journal.Type.Interrupted, core.journal.Type.Finished, core.journal.Type.Cancelling]
+const ALL_KINDS: [core.journal.Kind; 5] = [core.journal.Kind.Model, core.journal.Kind.External, core.journal.Kind.Safe, core.journal.Kind.Compact, core.journal.Kind.Nested]
+
+@derive(Copy)
+enum Move {
+    Event { event: core.journal.Event }
+    /// The process dies. Its successor finds the first `kept` records.
+    Crash { kept: u32, eager: bool }
+}
+
+/// A turn, and its case so far in the model's form.
+struct Turn {
+    s: core.journal.State
+    width: u32
+    /// Every record of this process, the stored ones first.
+    made: Vec<core.journal.Record> = []
+    case: Vec<u8>
+    answer: Vec<u8> = []
+}
+
+fn Turn.new(width: u32, nests: u32, eager: bool) -> Turn {
+    let s = core.journal.State.new(width, nests.to_u16())
+    s.eager = eager
+    Turn { s, width, case: std.bytes.of_str("t $width $nests ${bit(eager)}") }
+}
+
+fn Turn.end(t: Turn, mut lines: lean.Lines) {
+    lines.cases.push_bytes(t.case)
+    lines.answers.push_bytes(t.answer)
+    lines.end_case()
+}
+
+/// Whether the core takes the move, as its assertions say.
+fn Turn.takes(t: Turn, move_: Move) -> bool {
+    let s = t.s
+    let event = match move_ {
+        .Crash { kept, .. } => { return kept >= s.stored && kept <= s.made },
+        .Event(event) => event,
+    }
+    let steps = s.phase == .Running && s.stage == .Steps
+    match event {
+        .Begin { joins, .. } => s.may_begin(joins),
+        .Result(k) => steps && t.acts(k),
+        .Finish => s.may_finish(),
+        .Skip => steps && s.cut == 0,
+        .Stored => s.stored < s.made,
+        .Pump => true,
+        .Ended => s.phase == .Running && s.stage == .Close && s.stored == s.made,
+        .Nest { slot, step: from } => s.may_nest(from).is_some() && t.nest(slot) is .Some(n) && n.phase == .Done,
+        .NestResult(slot) => steps && s.cut == 0 && t.nest(slot) is .Some(n) && n.phase == .Act && s.stored >= n.barrier,
+        .NestCancel(slot) => steps && s.cut == 0 && t.nest(slot) is .Some(n) && n.phase != .Done,
+        .Recover => steps,
+        .Cancel => s.phase == .Running && s.made > 0,
+        .Yield { step: k, .. } => steps && t.acts(k) && s.slots[(k - s.batch).to_u64()].kind.is_call(),
+    }
+}
+
+fn Turn.nest(t: Turn, slot: u16) -> Option<core.journal.Nest> {
+    if slot.to_u64() < t.s.nests.len() { .Some(t.s.nests[slot.to_u64()]) } else { .None }
+}
+
+/// Whether step `k` acts.
+fn Turn.acts(t: Turn, k: u32) -> bool {
+    if k < t.s.batch || k >= t.s.step { return false }
+    let slot = t.s.slots[(k - t.s.batch).to_u64()]
+    slot.phase == .Act && t.s.stored >= slot.barrier
+}
+
+/// Steps the core, and writes the move and the answer in the model's form.
+fn Turn.step(mut t: Turn, move_: Move) {
+    assert t.takes(move_)
+    match move_ {
+        .Event(event) => {
+            t.case.push_bytes(event_text(event))
+            let plan = core.journal.step(mut t.s, event)
+            if plan is .Append(r) | .Interrupted(r) { t.made.push(r) }
+            assert t.s.made.to_u64() == t.made.len()
+            push_plan(mut t.answer, plan)
+        },
+        .Crash { kept, eager } => {
+            t.case.push_bytes(" K$kept,${bit(eager)}")
+            t.made.truncate(kept.to_u64())
+            // The core reads each start of a log that it wrote.
+            match move try core.journal.fold(t.made, t.width, t.s.nests.len().to_u16()) {
+                .Ok(s) => { t.s = move s },
+                .Err(why) => t.answer.push_bytes("$why of "),
+            }
+            t.s.eager = eager
+            t.answer.push_bytes("crash")
+        },
+    }
+    push_state(mut t.answer, t.s)
+    t.answer.push(' ')
+}
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    every_case(mut lines, false)
+    every_case(mut lines, true)
+    let run = Run { rng: std.rand.seeded(20261225), steps: [] }
+    let seen = Seen {}
+    for _ in 0..1500 {
+        run.steps.clear()
+        for k in 0..64 { run.steps.push(run.scripted(k)) }
+        run.turn(mut lines, mut seen)
+    }
+    seen.require()
+    lines
+}
+
+/// Every sequence of 5 moves on a turn of a model call and of tool calls that share a batch. The model call replied
+/// first, so the moves meet the batch, its cell and a crash. An eager call acts at the pump, before the store has its
+/// intent.
+fn every_case(mut lines: lean.Lines, eager: bool) {
+    let first = Turn.new(2, 1, eager)
+    first.step(.Event(.Begin { kind: .Model, input: 1, joins: false }))
+    first.step(.Event(if eager { .Pump } else { .Stored }))
+    first.step(.Event(.Result(0)))
+    let turns: Vec<Turn> = [first]
+    for _ in 0..5 {
+        let longer: Vec<Turn> = []
+        for t in turns {
+            for choice in choices(t.s) {
+                if !t.takes(choice) { continue }
+                let next = t.clone()
+                next.step(choice)
+                longer.push(next)
+            }
+        }
+        turns = longer
+    }
+    for t in turns { t.end(mut lines) }
+}
+
+fn choices(s: core.journal.State) -> Vec<Move> {
+    [
+        .Event(.Begin { kind: if s.step == 0 { .Model } else { .Safe }, input: 1, joins: s.step > 1 }),
+        .Event(.Result(s.batch)),
+        .Event(.Result(s.batch + 1)),
+        .Event(.Finish),
+        .Event(.Stored),
+        .Event(.Nest { slot: 0, step: s.step.saturating_sub(1) }),
+        .Event(.NestResult(0)),
+        .Event(.NestCancel(0)),
+        .Event(.Recover),
+        .Event(.Cancel),
+        .Event(.Skip),
+        .Crash { kept: s.stored, eager: false },
+        .Crash { kept: s.made, eager: false },
+    ]
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn letter(kind: core.journal.Kind) -> str {
+    match kind {
+        .Model => "m",
+        .External => "e",
+        .Safe => "s",
+        .Compact => "c",
+        .Nested => "n",
+    }
+}
+
+fn push_record(mut out: Vec<u8>, r: core.journal.Record) {
+    let tag = match r.tag {
+        .Intent => "i",
+        .Result => "r",
+        .Interrupted => "x",
+        .Finished => "f",
+        .Cancelling => "c",
+    }
+    out.push_bytes("$tag${letter(r.kind)}${r.step},${r.input},${r.offset}")
+}
+
+fn event_text(event: core.journal.Event) -> str {
+    match event {
+        .Begin { kind, input, joins } => " ${if joins { "j" } else { "b" }}${letter(kind)}$input",
+        .Result(k) => " r$k",
+        .Finish => " f",
+        .Skip => " k",
+        .Stored => " s",
+        .Pump => " p",
+        .Ended => " e",
+        .Nest { slot, step: from } => " n$slot,$from",
+        .NestResult(slot) => " o$slot",
+        .NestCancel(slot) => " x$slot",
+        .Recover => " v",
+        .Cancel => " c",
+        .Yield { step: k, quiet } => " y$k,${bit(quiet)}",
+    }
+}
+
+fn push_plan(mut out: Vec<u8>, plan: core.journal.Plan) {
+    match plan {
+        .None => out.push_bytes("none"),
+        .Append(r) => {
+            out.push_bytes("append:")
+            push_record(mut out, r)
+        },
+        .Run(k) => out.push_bytes("run:$k"),
+        .Replay { record, .. } => {
+            out.push_bytes("replay:")
+            push_record(mut out, record)
+        },
+        .Interrupted(r) => {
+            out.push_bytes("interrupted:")
+            push_record(mut out, r)
+        },
+        .Refuse => out.push_bytes("refuse"),
+        .End => out.push_bytes("end"),
+        .RunNested(slot) => out.push_bytes("run_nested:$slot"),
+        .Cancel => out.push_bytes("cancel"),
+        .Yielded => out.push_bytes("yielded"),
+    }
+}
+
+fn step_letter(phase: core.journal.StepPhase) -> str {
+    match phase {
+        .Wait => "w",
+        .Act => "a",
+        .Done => "d",
+    }
+}
+
+fn push_state(mut out: Vec<u8>, s: core.journal.State) {
+    out.push('|')
+    out.push_bytes(phase_name(s.phase))
+    out.push_bytes("${bit(s.stage == .Close)}${bit(s.replied)}${bit(s.cancelling)}|")
+    out.push_bytes("${s.step},${s.batch},${s.made},${s.stored},${s.nested},${s.cut}|")
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i]
+        if i > 0 { out.push(';') }
+        out.push_bytes("${letter(slot.kind)}${step_letter(slot.phase)}${slot.barrier},${slot.input}")
+    }
+    out.push('|')
+    for i in 0..s.nests.len() {
+        let n = s.nests[i]
+        if i > 0 { out.push(';') }
+        out.push_bytes("${step_letter(n.phase)}${n.barrier},${n.ordinal},${n.step}")
+    }
+    out.push_bytes("|${bit(s.may_begin(false))}${bit(s.may_begin(true))}${bit(s.may_finish())}")
+    let free: Option<u16> = if s.step == 0 { .None } else { s.may_nest(s.step - 1) }
+    out.push_bytes(if free is .Some(slot) { "$slot" } else { "-" })
+}

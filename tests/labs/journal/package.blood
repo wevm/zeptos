@@ -1,0 +1,6 @@
+/// The labs of specs/006-journal: the journal core along TLC's graphs, and its cases for the Lean model.
+Package {
+    name: "journal_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "lean" }]
+}

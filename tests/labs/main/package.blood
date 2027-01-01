@@ -6,7 +6,11 @@ Package {
     deps: [
         Dep { name: "compaction_lab" },
         Dep { name: "delegate_lab" },
+        Dep { name: "follow_lab" },
         Dep { name: "graph" },
+        Dep { name: "hooks_lab" },
+        Dep { name: "inbox_lab" },
+        Dep { name: "journal_lab" },
         Dep { name: "lean" },
         Dep { name: "queue_lab" },
         Dep { name: "retry_lab" },

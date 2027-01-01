@@ -1,0 +1,143 @@
+// The inbox core against the executable model in specs/008-inbox/lean/Inbox.lean, whose laws hold for every limit and
+// every run.
+//
+// The cases are every sequence of 3 events under a limit of 1, and 8,000 seeded runs of up to 60 events under limits
+// from 1 to 64. Three in four events of a run are ones that the role accepts, so runs own, claim many messages and
+// release.
+namespace inbox_lab
+
+/// Every kind of event. The lists of messages are parts of `seqs`, which holds 4.
+fn every_event(seqs: [u64]) -> Vec<core.inbox.Event> from { seqs } {
+    [
+        .Lease { acquired: true, mine: .Queued },
+        .Lease { acquired: true, mine: .Claimed },
+        .Lease { acquired: false, mine: .Queued },
+        .Lease { acquired: false, mine: .Claimed },
+        .Held(0),
+        .Held(1),
+        .Poll(false),
+        .Poll(true),
+        .Listed(seqs[..0]),
+        .Listed(seqs[3..]),
+        .Listed(seqs[..3]),
+        .Handle { own: true, known: false },
+        .Handle { own: true, known: true },
+        .Handle { own: false, known: false },
+        .Handle { own: false, known: true },
+        .Answered,
+        .Stranded,
+        .Quiet(0),
+        .Quiet(1),
+        .Stopped,
+    ]
+}
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    let some: [u64; 4] = [9, 4, 6, 7]
+    let events = every_event(some)
+    for a in events {
+        for b in events {
+            for c in events {
+                let s = begin(mut lines, 1)
+                for event in [a, b, c] { step(mut lines, mut s, event) }
+                lines.end_case()
+            }
+        }
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..8000 {
+        let s = begin(mut lines, rng.below(64).to_u32() + 1)
+        for _ in 0..60 {
+            let seqs: Vec<u64> = []
+            for _ in 0..rng.below(9) { seqs.push(rng.below(1_000_001)) }
+            let event = if rng.below(4) == 0 { events[rng.below(events.len())] } else { likely(mut rng, s, seqs) }
+            step(mut lines, mut s, event)
+            // An ended process answers nothing more, and the short cases cover that.
+            if s.role == .Done { break }
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+fn begin(mut lines: lean.Lines, limit: u32) -> core.inbox.State {
+    lines.cases.push_bytes("$limit")
+    core.inbox.State { limit }
+}
+
+/// An event that the role accepts.
+fn likely(mut rng: std.rand.Rng, s: core.inbox.State, seqs: [u64]) -> core.inbox.Event from { seqs } {
+    match s.role {
+        .Idle => if rng.below(2) == 0 { .Held(rng.below(s.limit.to_u64() + 1).to_u32()) } else { .Lease { acquired: rng.below(2) == 0 } },
+        .Waiting => match rng.below(5) {
+            0 => .Poll(true),
+            1 => .Poll(false),
+            4 => .Stranded,
+            _ => .Lease { acquired: rng.below(2) == 0, mine: if rng.below(2) == 0 { .Queued } else { .Claimed } },
+        },
+        .Owning => match rng.below(8) {
+            0 | 1 | 2 => .Listed(seqs),
+            3 => .Handle { own: false, known: rng.below(2) == 0 },
+            4 => .Handle { own: true, known: rng.below(2) == 0 },
+            5 | 6 => .Answered,
+            _ => .Quiet(rng.below(2).to_u32()),
+        },
+        .Done => .Stopped,
+    }
+}
+
+/// Steps the core, and writes the event and the answer in the model's form.
+fn step(mut lines: lean.Lines, mut s: core.inbox.State, event: core.inbox.Event) {
+    let plan = core.inbox.step(mut s, event)
+    push_event(mut lines.cases, event)
+    if plan is .Claim(seq) { lines.answers.push_bytes("claim$seq") } else { lines.answers.push_bytes(plan_name(plan)) }
+    lines.answers.push(',')
+    lines.answers.push_bytes(role_name(s.role))
+    lines.answers.push_bytes(",${s.active},${bit(s.served)}${bit(s.lost)} ")
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn push_event(mut out: Vec<u8>, event: core.inbox.Event) {
+    match event {
+        .Lease { acquired, mine } => out.push_bytes(" lease:${bit(acquired)}:${if mine == .Claimed { "c" } else { "q" }}"),
+        .Held(unclaimed) => out.push_bytes(" held:$unclaimed"),
+        .Poll(answered) => out.push_bytes(" poll:${bit(answered)}"),
+        .Stranded => out.push_bytes(" stranded"),
+        .Listed(seqs) => {
+            out.push_bytes(" listed:")
+            push_seqs(mut out, seqs)
+        },
+        .Handle { own, known } => out.push_bytes(" handle:${bit(own)}:${bit(known)}"),
+        .Answered => out.push_bytes(" answered"),
+        .Quiet(unclaimed) => out.push_bytes(" quiet:$unclaimed"),
+        .Stopped => out.push_bytes(" stopped"),
+    }
+}
+
+fn push_seqs(mut out: Vec<u8>, seqs: [u64]) {
+    for i in 0..seqs.len() {
+        if i > 0 { out.push(',') }
+        core.json.push_uint(mut out, seqs[i])
+    }
+}
+
+fn plan_name(plan: core.inbox.Plan) -> [u8] {
+    match plan {
+        .None => b"none",
+        .Own => b"own",
+        .Withdraw => b"withdraw",
+        .Lost => b"lost",
+        .Enqueue => b"enqueue",
+        .InboxFull => b"inbox_full",
+        .TryLease => b"try_lease",
+        .Again => b"again",
+        .Done => b"done",
+        .Claim(_) => b"claim",
+        .Admit => b"admit",
+        .Existing => b"existing",
+        .Release => b"release",
+        .Stop => b"stop",
+    }
+}
