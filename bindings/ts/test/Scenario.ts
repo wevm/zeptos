@@ -174,6 +174,8 @@ type ListenerSpec = {
 
 /** A tool the scenario declares, which answers every call with `result`. */
 type ToolSpec = {
+  /** How long each call takes. */
+  delayMs?: number | undefined
   description: string
   effect?: 'external' | 'idempotent' | 'none' | undefined
   inputSchema: Record<string, unknown>
@@ -184,6 +186,7 @@ type ToolSpec = {
   results?: readonly string[] | undefined
   /** The MCP server that serves the tool. `result` is then its `CallToolResult` as JSON text. */
   server?: string | undefined
+  waits?: boolean | undefined
 }
 
 /** One step. Exactly one field is set, but for `crashes` beside `reopen`. */
@@ -455,11 +458,12 @@ export async function run(scenario: Scenario): Promise<unknown> {
       ...(specs.length > 0
         ? [
             tools({
-              call(call) {
+              async call(call) {
                 const spec = specs.find((entry) => entry.name === call.name)
                 if (!spec) throw new Error('UnknownTool')
                 const n = calls.get(spec.name) ?? 0
                 calls.set(spec.name, n + 1)
+                if (spec.delayMs) await new Promise((resolve) => setTimeout(resolve, spec.delayMs))
                 const result = spec.results
                   ? spec.results[Math.min(n, spec.results.length - 1)]!
                   : (spec.result ?? '')
@@ -472,6 +476,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
                 inputSchema: spec.inputSchema,
                 name: spec.name,
                 ...(spec.server === undefined ? {} : { server: spec.server }),
+                waits: spec.waits,
               })),
               ...(scenario.servers ? { servers: scenario.servers } : {}),
             }),

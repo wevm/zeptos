@@ -94,6 +94,12 @@ pub const Tool = struct {
     /// What running the tool does. The engine runs `none` calls beside each other, and asks the
     /// client's permit before the others in `ask` mode.
     effect: Effect = .external,
+    /// Whether a call lasts until its work ends, however long that takes, as a clone does. It then
+    /// runs on a task of its own, beside the session, which still reads its inbox and renews its
+    /// lease. A cancel cancels the task, so `run` must return `error.Canceled` from its waits. A
+    /// Code Mode script that awaits the call does not yield. Without it, a call holds the session
+    /// until it returns.
+    waits: bool = false,
     /// The MCP server in `Plugin.servers` that serves the tool, or empty. An MCP tool is named
     /// `mcp__<server>__<tool>`, and its call returns the server's `CallToolResult` as JSON in
     /// `Result.text`, which the harness frames as Claude Code or Codex CLI frames it.

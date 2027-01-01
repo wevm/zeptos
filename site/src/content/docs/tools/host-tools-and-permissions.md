@@ -22,6 +22,7 @@ const client = Client.create({
       name: 'weather',
       // A real host would look the city up.
       run: () => 'Sunny, 21 °C',
+      waits: true, // the call lasts until `run` ends, past any deadline
     }),
   ],
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
@@ -30,4 +31,4 @@ const client = Client.create({
 const session = await client.session.create()
 ```
 
-Each call receives a `signal`, which aborts when the host cancels the request. Examples: [`tools.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/tools.ts), [`tools.zig`](https://github.com/wevm/zeptos/blob/main/examples/tools.zig), and the [Swift example](https://github.com/wevm/zeptos/blob/main/bindings/swift/Examples/HostTools/main.swift).
+Each call receives a `signal`, which aborts when the host cancels the request. A tool with `waits: true` suits work of any length, such as a clone. No deadline ends its call, and a Code Mode script that awaits it does not yield. Examples: [`tools.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/tools.ts), [`tools.zig`](https://github.com/wevm/zeptos/blob/main/examples/tools.zig), and the [Swift example](https://github.com/wevm/zeptos/blob/main/bindings/swift/Examples/HostTools/main.swift).

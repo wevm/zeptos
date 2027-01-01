@@ -43,10 +43,10 @@ const MEMBERS: [(str, Kind); 60] = [
 
 /// The members of each list's objects: the list, the name, the kind, and whether each object needs it. None
 /// may be null. A tool's `input_schema` and the words that a member may hold are read later.
-const ENTRIES: [(str, str, Kind, bool); 11] = [
+const ENTRIES: [(str, str, Kind, bool); 12] = [
     ("agent_providers", "id", .Text, true), ("agent_providers", "models", .Texts, false),
     ("tools", "name", .Text, true), ("tools", "description", .Text, false),
-    ("tools", "effect", .Text, false), ("tools", "server", .Text, false),
+    ("tools", "effect", .Text, false), ("tools", "waits", .Flag, false), ("tools", "server", .Text, false),
     ("servers", "name", .Text, true), ("servers", "instructions", .Text, false),
     ("attachments", "media_type", .Text, true), ("attachments", "data", .Text, true),
     ("attachments", "name", .Text, false),

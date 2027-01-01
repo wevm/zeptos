@@ -69,6 +69,7 @@ fn Engine.configure_cells(mut e: Engine) {
     e.cells.live.harness_tools = e.set.harness_tools
     e.cells.live.host_names = e.host.tools.map({ t => t.name.clone() })
     e.cells.live.host_servers = e.host.tools.map({ t => t.server.clone() })
+    e.cells.live.host_waits = e.host.tools.map({ t => t.waits })
     e.cells.live.all_tools = if e.on(.Codex) { e.host.all_tools.clone() } else { [] }
     // J10: a journaled cell's waits carry snapshots, which a restart thaws. A hand's cells live outside the journal.
     e.cells.live.snapshots = e.set.journal && !e.hand.cells

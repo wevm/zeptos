@@ -9,7 +9,8 @@ let weather = Plugin.Tool(
   effect: "external",  // asks for a permit in ask mode, where 'none' never does
   inputSchema: try JSON.parse(
     #"{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"}"#),
-  name: "weather")
+  name: "weather",
+  waits: true)  // the call lasts until it ends, past any deadline
 
 // `Client.Lite` adds no default workspace, so the harness offers none of its own tools.
 let client = try await Client.Lite.create(

@@ -46,5 +46,17 @@
     "file": "src/cells/mcp_result.blood",
     "find": "        if kind == b\"text\" && is_blank(text_of(d, block) ?? \"\") { continue }\n",
     "replace": ""
+  },
+  {
+    "name": "waiting-call-yields",
+    "file": "src/cells/report.blood",
+    "find": "    if c.awaits(at) {",
+    "replace": "    if false && c.awaits(at) {"
+  },
+  {
+    "name": "waiting-call-short-timer",
+    "file": "src/cells/report.blood",
+    "find": "std.num.max(c.cells[at].yield_ms, WAIT_YIELD_MS)",
+    "replace": "c.cells[at].yield_ms"
   }
 ]

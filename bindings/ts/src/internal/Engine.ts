@@ -24,7 +24,7 @@
  * At most `maxRunning` tool calls run at once, as `max_running` in `bindings/zig/host/drive.zig`, and a
  * batch's later calls start as earlier ones end. A tool call past `deadlines.toolMs` is aborted
  * and answered as an error, and a permit past `deadlines.permitMs` is denied, so a hung tool or
- * permit cannot hold a turn open.
+ * permit cannot hold a turn open. A tool in `waits` has no deadline, and only a cancel aborts it.
  *
  * A `store` goes to the host's `store` with every other `store` queued at that moment, and each
  * is answered in order once it settles, as `bindings/zig/host/drive.zig` batches them for one sync.
@@ -142,6 +142,8 @@ export type Host = {
    * settles once they are durable. Absent, every `store` fails.
    */
   store?: ((records: readonly Uint8Array[]) => Promise<void>) | undefined
+  /** The tools whose calls last until their work ends, past `deadlines.toolMs`. */
+  waits?: ReadonlySet<string> | undefined
 }
 
 /** A tool call or permit, as the engine writes it. */
@@ -792,7 +794,11 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
     calls.set(op.id, calling)
     running++
     const toolMs = host.deadlines.toolMs
-    const answer = await bounded(toolMs, host.call({ ...call, signal: calling.signal }), calling)
+    const answer = await bounded(
+      host.waits?.has(call.name) ? undefined : toolMs,
+      host.call({ ...call, signal: calling.signal }),
+      calling,
+    )
     running--
     calls.delete(op.id)
     if (!(await afterStores(op)) || answer === aborted) return pump()
@@ -826,19 +832,20 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
 
   /**
    * Settles as `promise` does, with `timedOut` once `ms` milliseconds pass first, which aborts
-   * `controller`, or with `aborted` once something else aborts it.
+   * `controller`, or with `aborted` once something else aborts it. Without `ms` no time passes.
    */
   async function bounded<value>(
-    ms: number,
+    ms: number | undefined,
     promise: Promise<value>,
     controller: AbortController,
   ): Promise<value | typeof aborted | typeof timedOut> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const ended = new Promise<typeof aborted | typeof timedOut>((resolve) => {
-      timer = setTimeout(() => {
-        resolve(timedOut)
-        controller.abort()
-      }, ms)
+      if (ms !== undefined)
+        timer = setTimeout(() => {
+          resolve(timedOut)
+          controller.abort()
+        }, ms)
       controller.signal.addEventListener('abort', () => resolve(aborted), { once: true })
     })
     try {

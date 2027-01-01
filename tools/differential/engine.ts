@@ -158,6 +158,7 @@ function settings(r: Random.Random, harness: Harness) {
       ...(r.chance(3) ? {} : { description: r.pick(['Looks up a name.', 'Searches "docs".\nFast.', '']) }),
       input_schema: r.pick([schema, { type: 'object' }]),
       ...(r.chance(3) ? {} : { effect: r.pick(['external', 'idempotent', 'none']) }),
+      ...(r.chance(4) ? { waits: r.chance(2) } : {}),
       ...(r.chance(2) && cells ? { server: 'docs' } : {}),
     })),
   )
@@ -240,6 +241,7 @@ const refused = [
   '"harness":"x"', '"harness_tools":false,"max_depth":1', '"max_depth":1,"harness_tools":false,"sandbox_tools":"declare const x: 1;"',
   '"plan":true,"system":"s"', '"orchestration":"code-mode"', '"resource_id":""', '"hooks":["Nope"]', '"agent_labels":["a","a"]',
   '"agent_labels":[""]', '"agent_providers":[{"id":""},{"id":"p"}]', '"servers":[{"name":""}]', '"servers":[{"name":"s"},{"name":"s"}]',
+  '"tools":[{"name":"a","waits":1,"input_schema":{}}]', '"tools":[{"name":"a","waits":null,"input_schema":{}}]',
   '"tools":[{"name":"a"}]', '"tools":[{"name":"a","input_schema":[]}]', '"tools":[{"name":"a","input_schema":{},"input_schema":{}}]',
   '"tools":[{"name":"a","effect":"read","input_schema":{}}]', '"tools":[{"name":"","input_schema":{}}]', '"tools":[{"name":"Bash","input_schema":{}}]',
   '"tools":[{"name":"mcp__no__a","server":"no","input_schema":{}}]', '"orchestration":"code-mode","tools":[{"name":"a-b","input_schema":{}},{"name":"a_b","input_schema":{}}]',

@@ -77,7 +77,7 @@ const World = struct {
 const setup =
     \\set -e
     \\export GIT_AUTHOR_NAME=u GIT_AUTHOR_EMAIL=u@u GIT_COMMITTER_NAME=u GIT_COMMITTER_EMAIL=u@u
-    \\rm -rf origin here* there log.*
+    \\rm -rf origin here* there log.* in
     \\git init -q -b main origin
     \\cd origin
     \\echo base >a.txt; echo base >shared.txt; echo base >user.txt; echo base >gone.txt
@@ -96,6 +96,7 @@ const setup =
     \\  echo "$name" >"$name/a.txt"
     \\  echo staged >"$name/staged.txt"
     \\  git -C "$name" add staged.txt
+    \\  mkdir -p "in/$name/.tool/.git"; ln -s "$PWD/$name" "in/$name/clone"
     \\done
 ;
 
@@ -195,7 +196,9 @@ const Caller = struct {
         const input = try std.json.Stringify.valueAlloc(arena, .{ .command = line, .hand = "cloud" }, .{});
         const call: offload.Run = try .open(input, "here", random.int(u64));
         defer call.close();
-        var step = try call.start(arena, here, try w.path(arena, &.{"there"}));
+        // Half of the calls start from a folder that only holds its clone, also of those that must succeed.
+        const from = if (c.seed % 2 == 0) here else try arena.print("{s}/in/here{d}", .{ w.root, c.index });
+        var step = try call.start(arena, from, try w.path(arena, &.{"there"}));
         for (0..256) |n| {
             const next = switch (step) {
                 .done => |done| {

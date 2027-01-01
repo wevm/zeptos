@@ -6,6 +6,8 @@ namespace engine
 struct HostTool {
     name: Vec<u8>
     effect: core.harness.Effect
+    /// The tool's call lasts until its work ends, so a cell that awaits it does not yield.
+    waits: bool = false
     /// The MCP server that serves it, or empty.
     server: Vec<u8>
     /// An MCP tool's namespace and function name as the codex harness sends them, joined.
@@ -47,7 +49,7 @@ struct Field { schema: Vec<u8> = [], types: Vec<u8> = [] }
 fn Field.view(f: Field) -> core.harness.agents.Field from { f } { core.harness.agents.Field { schema: f.schema, types: f.types } }
 
 /// One tool as a command lists it.
-struct Offer { name: Vec<u8>, description: Vec<u8>, effect: core.harness.Effect, server: Vec<u8>, schema: Vec<u8> }
+struct Offer { name: Vec<u8>, description: Vec<u8>, effect: core.harness.Effect, waits: bool, server: Vec<u8>, schema: Vec<u8> }
 
 /// An `ALL_TOOLS` entry before it is written: a global name and an escaped description.
 struct Listed { name: Vec<u8>, escaped: Vec<u8> }
@@ -64,6 +66,7 @@ fn read_offers(c: Command, list: u32) -> Vec<Offer> fails { Error } {
             name: entry_text(c.doc, at, "name")?.to_vec(),
             description: (entry_option(c.doc, at, "description")? ?? "").to_vec(),
             effect,
+            waits: c.doc.get(at, "waits") is .Some(flag) && c.doc.kind(flag) == .True,
             server: (entry_option(c.doc, at, "server")? ?? "").to_vec(),
             schema: minified(c.doc.raw(schema)),
         })
@@ -193,7 +196,7 @@ fn HostTools.set_tools(mut h: HostTools, offers: Vec<Offer>) fails { Error } {
             if (try core.declaration.push_entry(mut entry, o.name, o.description, o.schema, !mcp)).is_err() { fail Error.InvalidCommand }
             if mcp { core.json.push_escaped(mut mcp_nested, entry) } else { core.json.push_escaped(mut next.nested, entry) }
         }
-        next.tools.push(HostTool { name: o.name.clone(), effect: o.effect, server: o.server.clone(), codex: move codex, namespace_len })
+        next.tools.push(HostTool { name: o.name.clone(), effect: o.effect, waits: o.waits, server: o.server.clone(), codex: move codex, namespace_len })
     }
     h.push_namespaces(mut next.functions, next.tools, mut mcp_functions)?
     next.nested_direct = next.nested.len()

@@ -38,6 +38,7 @@ const Input = struct {
     harness_tools: bool = true,
     host_names: []const []const u8 = &.{},
     host_servers: []const []const u8 = &.{},
+    host_waits: []const []const u8 = &.{},
     all_tools: []const u8 = "",
     snapshots: bool = false,
     lost_below: u32 = 0,
@@ -143,6 +144,8 @@ fn handle(arena: std.mem.Allocator, kind: Kind, in: Input) !?[]const u8 {
 
 fn run(arena: std.mem.Allocator, in: Input) ![]const u8 {
     var host: Host = .{ .arena = arena };
+    const waits = try arena.alloc(bool, in.host_waits.len);
+    for (waits, in.host_waits) |*w, text| w.* = text.len > 0;
     var loop: cells.Loop = .{
         .gpa = probe.gpa,
         .sink = .{ .ctx = &host, .send = &Host.send, .result = &Host.result, .started = &Host.started, .writes = &Host.writes, .ended = &Host.ended },
@@ -152,6 +155,7 @@ fn run(arena: std.mem.Allocator, in: Input) ![]const u8 {
         .harness_tools = in.harness_tools,
         .host_names = in.host_names,
         .host_servers = in.host_servers,
+        .host_waits = waits,
         .frame = &cells.mcp_result.frame,
         .all_tools = in.all_tools,
         .snapshots = in.snapshots,

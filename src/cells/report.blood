@@ -323,6 +323,12 @@ fn Cells.server_of(c: Cells, name: [u8]) -> Vec<u8> {
 fn Cells.on_fired(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, now: u64) {
     c.cells[at].timer = 0
     c.cells[at].now = std.num.max(c.cells[at].now, now)
+    // The core's timer still runs, so a steer or the script's end finds the observer as before. A yield time of
+    // 0 would fire at once again.
+    if c.awaits(at) {
+        c.cells[at].timer = send_timer(mut acts, mut next, std.num.max(c.cells[at].yield_ms, WAIT_YIELD_MS))
+        return
+    }
     let quiet_ms = c.cells[at].quiet_ms
     let quiet = quiet_ms > c.cells[at].yield_ms && !c.cells[at].seen.reported()
     let plan = core.cells.step(mut c.state, .Fired { slot: at.to_u8(), quiet })
@@ -332,6 +338,17 @@ fn Cells.on_fired(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64, now:
         return
     }
     c.carry(mut acts, mut next, at, plan)
+}
+
+/// Whether the cell at `at` runs a nested call of a host tool that waits.
+fn Cells.awaits(c: Cells, at: u64) -> bool {
+    for i in 0..c.cells[at].nested.len() {
+        if c.cells[at].nested[i].timer { continue }
+        for h in 0..c.host_waits.len() {
+            if c.host_waits[h] && c.host_names[h] == c.cells[at].nested[i].name { return true }
+        }
+    }
+    false
 }
 
 /// Carries out a plan for a cell that runs on: the next settled call goes to the cell, a held observer's

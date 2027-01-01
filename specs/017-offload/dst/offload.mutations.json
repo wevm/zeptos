@@ -3,6 +3,12 @@
   "file": "src/core/offload.sh",
   "code": [
     {
+      "id": "skip_nested",
+      "breaks": "O2, a workspace that only holds its clone in a directory gets no call",
+      "find": "    [ -e \"$one.git\" ] || continue\n",
+      "replace": "    continue\n"
+    },
+    {
       "id": "no_lock",
       "breaks": "O1, two calls hold the workspace at once",
       "find": "run)\n  lock\n",

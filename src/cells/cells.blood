@@ -112,6 +112,9 @@ pub struct Cells {
     /// The host's tools, and the MCP server of each, or empty for a tool no server serves.
     pub host_names: Vec<Vec<u8>> = []
     pub host_servers: Vec<Vec<u8>> = []
+    /// Whether each lasts until its work ends. An observer holds while its cell runs such a call, so the
+    /// model never polls for it.
+    pub host_waits: Vec<bool> = []
     /// The entries of `ALL_TOOLS`, a JSON array, or empty for none.
     pub all_tools: Vec<u8> = []
     pub state: core.cells.State = core.cells.State {}
@@ -132,6 +135,8 @@ pub struct Cells {
 
 /// The most UTF-16 units that a session's stored values take. Codex CLI sets no bound.
 const STORED_UNITS: u64 = 1 << 20
+/// How long a `wait` observes when it names no time.
+const WAIT_YIELD_MS: u64 = 10_000
 
 /// A yield of 10 s or more gets 1 s of grace.
 fn graced(ms: u64) -> u64 { if ms >= 10_000 { ms.saturating_add(1_000) } else { ms } }
@@ -350,7 +355,7 @@ fn Cells.wait(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16, input
         },
         _ => {
             assert plan.timer == .Yield
-            let yield_ms = graced(wait.yield_ms ?? 10_000)
+            let yield_ms = graced(wait.yield_ms ?? WAIT_YIELD_MS)
             c.cells[at].observed_at = now
             c.cells[at].now = std.num.max(c.cells[at].now, now)
             c.cells[at].yield_ms = yield_ms

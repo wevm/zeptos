@@ -440,6 +440,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
       harness_tools: !flag(4),
       host_names: offered.map((host) => host[0]),
       host_servers: offered.slice(0, flag(6) ? 1 : 9).map((host) => host[1]),
+      host_waits: offered.map(() => (flag(3) ? 'yes' : '')),
       all_tools: flag(2) ? '[{"name":"a\\"b"}]' : '',
       snapshots: flag(2),
       lost_below: random.pick([0, 0, 3, 9]),
@@ -503,6 +504,7 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
       harness_tools: true,
       host_names: ['clock', 'mcp__s__find'],
       host_servers: ['', 's'],
+      host_waits: [flag(3) ? 'yes' : '', ''],
       snapshots: flag(2),
       events: [
         { do: 'call', n: 0, name: 'exec', call_id: 'c', input, now: 0 },

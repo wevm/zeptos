@@ -138,12 +138,16 @@ set deadlines.
 
 | Host | Overlaps | A call ends by | A permit ends by |
 | --- | --- | --- | --- |
-| [TypeScript](../../bindings/ts/src/internal/Engine.ts), [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift) | Every call | `toolMs`, 900 s, then an error | `permitMs`, 1,800 s, then denied |
+| [TypeScript](../../bindings/ts/src/internal/Engine.ts), [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift) | Every call | `toolMs`, 900 s, then an error. A tool that waits has no deadline | `permitMs`, 1,800 s, then denied |
 | [Native loop](../../bindings/zig/host/drive.zig) | Bash commands and calls on a hand | The command's timeout, 120 s by default and 600 s at most. An MCP call ends by 900 s. | Denied at once, since nobody can answer |
-| Zig SDK | Bash commands and calls on a hand | As the native loop. A plugin's own tool has no deadline. | No deadline: `permit` is a Zig call |
+| Zig SDK | Bash commands, calls on a hand, and tools that wait | As the native loop. A plugin's own tool has no deadline. | No deadline: `permit` is a Zig call |
 
 A Zig program cannot stop its own function from outside, so an application on the Zig SDK must
 return from its tools and permits.
+
+A tool that **waits** (`Tool.waits`) declares that its call lasts until its work ends, as a clone does. A
+host runs the call beside the session, so a cancel, a new prompt and the lease's renewal go on. A cancel
+stops the call. The bounds below hold for a round without such a call.
 
 The other two rows bound a tool round. Let every call end within $D$ and every permit within $P$.
 One call at a time takes at most

@@ -419,7 +419,7 @@ Blood's own tests are an exception to **No unit tests**, by jxom's choice for th
 | Core with a packet in `specs/` | the packet as a `verify` `Model`, explored to `.Proved`, with `conform` on the shipped `step`, and the scenarios its mutations name |
 | Host | the replay cases, the scenarios and the simulations, unchanged |
 
-- **Zig at `1ae7751b` is the oracle, bug for bug.** `tools/reference.sh` builds it. A difference is a decision: state it in the code that makes it and in the commit body, with the oracle that shows Zig wrong. Report a bug of released zeptos to jxom, who decides what `main` releases.
+- **Zig at `1dfddad9` is the oracle, bug for bug.** `tools/reference.sh` builds it. A difference is a decision: state it in the code that makes it and in the commit body, with the oracle that shows Zig wrong. Report a bug of released zeptos to jxom, who decides what `main` releases.
 - **Never change a suite, golden, limit or budget to make Blood pass.**
 - **A differential call passes what a host can pass.** Where Zig accepts damage that no host sends, narrow the calls and say so in the suite.
 - **Plant a bug in each check** and watch it fail. In a Blood test, `verify.breaks(..).assert_caught()` requires it.

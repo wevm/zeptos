@@ -507,6 +507,7 @@ import Foundation
     }
 
     let mcpTools = Set(configured.definitions.filter { $0.server != nil }.map(\.name))
+    let waits = Set(configured.definitions.filter(\.waits).map(\.name))
     let permit =
       client.options.permit
       ?? { _ in "No permit handler is configured, so this call was denied." }
@@ -857,6 +858,7 @@ import Foundation
                   ("input_schema", tool.inputSchema),
                   ("effect", .string(tool.effect ?? "external")),
                   ("server", tool.server.map { .string($0) }),
+                  ("waits", tool.waits ? .bool(true) : nil),
                 ])
               })
         ),
@@ -1001,7 +1003,7 @@ import Foundation
           return cwd
         },
         session: sessionId,
-        store: { records in try await append(records, node, sessionId, current) })
+        store: { records in try await append(records, node, sessionId, current) }, waits: waits)
       let engine = try Engine(host: host)
       // The engine learns the events that have listeners now and whenever they change.
       engine.unwatch = client.hooks.watch(agent: !root) { [weak engine] names in

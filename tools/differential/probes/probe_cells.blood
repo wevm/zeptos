@@ -80,6 +80,7 @@ fn cells_of(d: core.json.Doc) -> cells.Cells {
         harness_tools: flag_in(d, 0, "harness_tools"),
         host_names: texts_in(d, 0, "host_names"),
         host_servers: texts_in(d, 0, "host_servers"),
+        host_waits: texts_in(d, 0, "host_waits").map({ text => !text.is_empty() }),
         all_tools: text_in(d, 0, "all_tools").to_vec(),
         snapshots: flag_in(d, 0, "snapshots"),
         lost_below: number_in(d, 0, "lost_below", 0).to_u32(),

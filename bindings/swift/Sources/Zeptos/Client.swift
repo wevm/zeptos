@@ -112,7 +112,7 @@
     public var permitMs: Double?
     /// @default 300_000
     public var stallMs: Double?
-    /// @default 900_000
+    /// A call of a tool that `waits` has no deadline. @default 900_000
     public var toolMs: Double?
 
     /// Creates the deadlines.

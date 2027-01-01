@@ -10,8 +10,9 @@
 //! client's `inbox` or `Options.mailbox`: a direct `cancel` frees the request that `next` still
 //! sends. Operations run one at a time, except
 //! that the workspace's Bash commands of one batch run together on `host.drive.Calls`, as `zeptos`
-//! runs them, while plugin tools run on the calling thread. A `cancel` stops the commands of its
-//! request, and `close` stops every command.
+//! runs them, while plugin tools run on the calling thread. A tool that `waits` runs on a task of its
+//! own instead (`HostCalls`), where TypeScript and Swift run every tool beside the loop. A `cancel`
+//! stops the commands and waiting tools of its request, and `close` stops every one.
 //!
 //! The workspace serves background Bash as `zeptos` does, through the same code in
 //! `bindings/zig/host/drive.zig`: notices of ended or stalled tasks go to the engine before each tool
@@ -99,6 +100,7 @@ pub const Session = struct {
     /// The workspace calls that run, those of a batch together.
     calls: host.drive.Calls = .{},
     remote: host.drive.Remote = .{},
+    host_calls: HostCalls = .{},
     /// The id of `hand` when it is a named one, borrowed from the client.
     selected: []const u8 = "",
     timers: host.drive.Timers = .{},
@@ -199,6 +201,132 @@ pub const Session = struct {
     const ChildEvent = struct { agent: u32, bytes: []u8 };
 
     const Prior = struct { id: []const u8 = "", model: []const u8 = "" };
+
+    /// The calls of tools that wait (`plugin.Tool.waits`). Each runs on a task of its own, so `next`
+    /// reads the inbox, renews the lease, and stops the call on a cancel meanwhile.
+    const HostCalls = struct {
+        /// In the order the engine asked for them. Past `host.drive.max_running`, one starts once
+        /// another ends.
+        jobs: std.ArrayList(*Job) = .empty,
+        /// Set as each call ends.
+        ended: std.Io.Event = .unset,
+
+        const Job = struct {
+            session: *Session,
+            arena: std.heap.ArenaAllocator,
+            id: u64,
+            route: Client.Route,
+            call: plugin.ToolCall,
+            done: std.atomic.Value(bool) = .init(false),
+            task: ?std.Io.Future(Ended) = null,
+
+            const Ended = error{ OutOfMemory, Canceled }!plugin.Result;
+
+            fn run(job: *Job) Ended {
+                defer {
+                    job.done.store(true, .release);
+                    job.session.host_calls.ended.set(job.session.io);
+                }
+                return job.session.runPluginTool(job.route, job.call);
+            }
+
+            fn free(job: *Job) void {
+                if (job.task) |*task| _ = task.cancel(job.session.io) catch {};
+                job.arena.deinit();
+                job.session.gpa.destroy(job);
+            }
+        };
+
+        fn busy(self: *const HostCalls) bool {
+            return self.jobs.items.len > 0;
+        }
+
+        /// Queues the call of operation `op`, which `payload` holds.
+        fn start(self: *HostCalls, session: *Session, route: Client.Route, op: Op) Error!void {
+            const job = try session.gpa.create(Job);
+            job.* = .{
+                .session = session,
+                .arena = .init(session.gpa),
+                .id = op.header.id,
+                .route = route,
+                .call = undefined,
+            };
+            errdefer job.free();
+            const arena = job.arena.allocator();
+            const request = try arena.dupe(u8, session.running orelse "");
+            const payload = try arena.dupe(u8, op.payload);
+            // `perform` read the same payload, so only memory can run out here.
+            job.call = parseCall(arena, payload, request, session.id) catch
+                return error.OutOfMemory;
+            try self.jobs.append(session.gpa, job);
+            self.launch();
+        }
+
+        fn launch(self: *HostCalls) void {
+            for (self.jobs.items, 0..) |job, i| {
+                if (i == host.drive.max_running) return;
+                if (job.task != null) continue;
+                const io = job.session.io;
+                // Without a free thread, `async` runs the call here, as a tool that does not wait.
+                job.task = io.concurrent(Job.run, .{job}) catch io.async(Job.run, .{job});
+            }
+        }
+
+        /// Answers each call that ended. Returns whether one did.
+        fn finishEnded(self: *HostCalls, session: *Session) Error!bool {
+            var any = false;
+            var i: u32 = 0;
+            while (i < self.jobs.items.len) {
+                const job = self.jobs.items[i];
+                if (!job.done.load(.acquire)) {
+                    i += 1;
+                    continue;
+                }
+                any = true;
+                defer self.stop(job.id);
+                // Nobody canceled the task, so a tool that returns `Canceled` failed by itself.
+                const result = job.task.?.await(session.io) catch |err| switch (err) {
+                    error.OutOfMemory => |e| return e,
+                    error.Canceled => plugin.Result{ .text = @errorName(err), .is_error = true },
+                };
+                job.task = null;
+                if (session.workspace) |*w| _ = try host.drive.pushNotices(session.engine, w);
+                try session.engine.complete(job.id, @intFromBool(result.is_error), result.text);
+            }
+            return any;
+        }
+
+        /// Waits until a call ends or `until` passes.
+        fn wait(self: *HostCalls, io: std.Io, until: ?std.Io.Clock.Timestamp) void {
+            std.debug.assert(self.busy());
+            self.ended.reset();
+            for (self.jobs.items) |job| if (job.done.load(.acquire)) return;
+            const timeout: std.Io.Timeout = if (until) |t| .{ .deadline = t } else .none;
+            self.ended.waitTimeout(io, timeout) catch |err| switch (err) {
+                error.Timeout => {},
+                error.Canceled => io.recancel(),
+            };
+        }
+
+        /// Stops the call of operation `id`, if one runs, and returns once its tool did.
+        fn stop(self: *HostCalls, id: u64) void {
+            for (self.jobs.items, 0..) |job, i| {
+                if (job.id != id) continue;
+                _ = self.jobs.orderedRemove(i);
+                if (!self.busy()) self.jobs.clearAndFree(job.session.gpa);
+                job.free();
+                return self.launch();
+            }
+        }
+
+        fn stopAll(self: *HostCalls) void {
+            // From the last, so no call that waits for room starts.
+            while (self.jobs.pop()) |job| {
+                if (!self.busy()) self.jobs.clearAndFree(job.session.gpa);
+                job.free();
+            }
+        }
+    };
 
     /// A store whose calls take one mutex, and the same store as the host tree's journals see it.
     const Locked = struct {
@@ -1686,6 +1814,7 @@ pub const Session = struct {
         self.model.ditch(self.gpa);
         self.drainStores();
         self.remote.stopAll();
+        self.host_calls.stopAll();
         if (self.workspace) |*w| self.calls.stopAll(w);
         // Every agent stops before the engine whose tool calls they answer goes.
         if (self.on_history != null and self.store != null) self.indexChildren() catch {};
@@ -2672,8 +2801,9 @@ pub const Session = struct {
                     continue;
                 }
                 if (try self.timers.fireDue(self.engine, self.io)) continue;
+                if (try self.host_calls.finishEnded(self)) continue;
                 if (comptime engine.serves(.codex)) if (self.remote.busy()) {
-                    const until = host.drive.callDeadline(self.io, &self.timers, self.owner != null);
+                    const until = self.callDeadline();
                     if (self.owner) |*owner| {
                         self.fence() catch |err| return self.ownerFailed(err);
                         self.remote.lease.store(@intCast(owner.dispatchUntil()), .release);
@@ -2688,7 +2818,7 @@ pub const Session = struct {
                         try self.engine.complete(id, 0, "");
                         continue;
                     }
-                    const until = host.drive.callDeadline(self.io, &self.timers, self.owner != null);
+                    const until = self.callDeadline();
                     _ = w.waitForNotice(if (until) |t| .{ .deadline = t } else .none);
                     continue;
                 }
@@ -2697,8 +2827,12 @@ pub const Session = struct {
                     try self.calls.finishFirst(
                         self.engine,
                         &self.workspace.?,
-                        host.drive.callDeadline(self.io, &self.timers, self.owner != null),
+                        self.callDeadline(),
                     );
+                    continue;
+                }
+                if (self.host_calls.busy()) {
+                    self.host_calls.wait(self.io, self.callDeadline());
                     continue;
                 }
                 if (self.timers.len > 0) {
@@ -2711,7 +2845,7 @@ pub const Session = struct {
                 // With an inbox, it serves the inbox and renews the lease every 100 ms meanwhile,
                 // so a prompt or a cancel sent there does not wait for the agents to end.
                 if (self.agents) |t| switch (t.awaitRootUntil(
-                    host.drive.callDeadline(self.io, &self.timers, self.owner != null),
+                    self.callDeadline(),
                 )) {
                     .woke, .timeout => continue,
                     .idle => {},
@@ -3165,6 +3299,10 @@ pub const Session = struct {
         json.endWriteRaw();
         try json.objectField("effect");
         try json.write(@tagName(tool.effect));
+        if (tool.waits) {
+            try json.objectField("waits");
+            try json.write(true);
+        }
         if (tool.server.len > 0) {
             try json.objectField("server");
             try json.write(tool.server);
@@ -3538,6 +3676,7 @@ pub const Session = struct {
                 // The end of a request, completed, failed, or cancelled,
                 // stops its background tasks without a notice, as `zeptos exec` does at its end.
                 if (self.workspace) |*w| w.reap();
+                self.host_calls.stopAll();
                 // Each turn ends on its hand with `CancelTurn`, so the hand counts the next turn.
                 if (self.hand) |h| {
                     self.remote.stopAll();
@@ -3677,6 +3816,7 @@ pub const Session = struct {
                 if (comptime engine.serves(.codex)) if (self.client.offloads(call.name))
                     return self.offload(op);
                 if (self.client.route(call.name)) |r| {
+                    if (r.tool.waits) return self.host_calls.start(self, r, op);
                     // A tool that a cancelation cut has no result yet, so its call stays open.
                     const result = self.runPluginTool(r, call) catch |err| switch (err) {
                         error.Canceled => return self.io.recancel(),
@@ -3732,6 +3872,7 @@ pub const Session = struct {
                 if (self.held == op.header.stream) self.held = null;
                 self.timers.cancel(op.header.stream);
                 self.remote.stop(op.header.stream);
+                self.host_calls.stop(op.header.stream);
                 if (self.workspace) |*w| self.calls.stop(w, op.header.stream);
                 if (comptime engine.serves(
                     .codex,
@@ -4053,10 +4194,18 @@ pub const Session = struct {
         if (self.client.options.eager_calls) self.model.depart(&self.net, &self.ops, self.op_head);
     }
 
+    /// When a wait for a running call ends at the latest, so the inbox is read, and a waiting tool
+    /// that ended meanwhile is answered.
+    fn callDeadline(self: *const Session) ?std.Io.Clock.Timestamp {
+        const listens = self.owner != null or self.host_calls.busy();
+        return host.drive.callDeadline(self.io, &self.timers, listens);
+    }
+
     /// While a call runs that the lease fences, no store call outlasts the lease's margin (X1).
     fn boundStore(self: *Session) void {
         const owner = if (self.owner) |*o| o else return;
         const works = self.calls.len > 0 or self.agents != null or self.remote.busy() or
+            self.host_calls.busy() or
             (if (self.workspace) |*w| w.busy() else false);
         const until = if (works and !owner.lost) owner.dispatchUntil() else Locked.unbounded;
         self.locked.until.store(until, .release);
