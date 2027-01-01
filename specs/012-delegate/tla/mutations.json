@@ -5,9 +5,9 @@
     {
       "id": "resend_thawed",
       "breaks": "G1",
-      "file": "src/engine.zig",
-      "find": "        if (kind == .tool and self.journaling()) if (self.storedNest(",
-      "replace": "        if (kind == .tool and self.journaling() and false) if (self.storedNest(",
+      "file": "src/engine/nest.blood",
+      "find": "    if e.journaling() {\n        match try e.stored_nest",
+      "replace": "    if e.journaling() && false {\n        match try e.stored_nest",
       "check": [
         "sim",
         "-Dsim=delegate"
@@ -23,9 +23,9 @@
     {
       "id": "unknown_as_success",
       "breaks": "G2",
-      "file": "src/engine.zig",
-      "find": "        const status: u32 = if (outcome) |p| p[0] else 1;",
-      "replace": "        const status: u32 = if (outcome) |p| p[0] else 0;",
+      "file": "src/engine/thaw.blood",
+      "find": "let _ = e.answer_nested(r.op, 1, CRASH)",
+      "replace": "let _ = e.answer_nested(r.op, 0, CRASH)",
       "check": [
         "sim",
         "-Dsim=delegate"
@@ -80,9 +80,9 @@
     {
       "id": "compare_base",
       "breaks": "G5",
-      "file": "src/engine.zig",
-      "find": "                if (!std.mem.eql(u8, withoutBase(original), withoutBase(actual.input.bytes))) {",
-      "replace": "                if (!std.mem.eql(u8, original, actual.input.bytes)) {",
+      "file": "src/engine/thaw.blood",
+      "find": "if without_base(original) != without_base(now.input()) ||",
+      "replace": "if original != now.input() ||",
       "check": [
         "sim",
         "-Dsim=delegate"

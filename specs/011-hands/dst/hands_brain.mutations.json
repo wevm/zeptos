@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in bindings/zig/host/hand.zig, the brain's connection to a hand, that bindings/zig/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires bindings/zig/sim/hands_check.sh to fail.",
+  "about": "Planted bugs in bindings/zig/host/hand.zig, the brain's connection to a hand, that bindings/zig/sim/hands.zig must catch. `zig build mutate -Dpackets=sim-hands` requires the simulation to catch each.",
   "file": "bindings/zig/host/hand.zig",
   "code": [
     {
