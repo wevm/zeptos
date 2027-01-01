@@ -50,6 +50,7 @@ fn push(mut out: Vec<u8>, text: core.harness.Text) { core.harness.push_text(mut 
 /// The workspace's tool that serves the harness's tool `name`, or none for another name. Their parameters
 /// are the same.
 pub fn workspace_tool(name: [u8]) -> Option<str> {
+    assert core.families.GROK
     if name == b"run_terminal_command" { return .Some("Bash") }
     if name == b"read_file" { return .Some("Read") }
     if name == b"search_replace" { .Some("Edit") } else { .None }
@@ -57,6 +58,7 @@ pub fn workspace_tool(name: [u8]) -> Option<str> {
 
 /// The effect of the workspace's tool `name` that the harness offers, or none for another name.
 pub fn effect(name: [u8]) -> Option<core.harness.Effect> {
+    assert core.families.GROK
     if name == b"Read" { return .Some(.None) }
     if name == b"Bash" || name == b"Edit" || core.harness.agents.offers(name) { .Some(.External) } else { .None }
 }
@@ -76,6 +78,7 @@ pub struct Around {
 
 /// Appends the items of one user prompt, comma-joined, as one segment of the history.
 pub fn push_prompt(mut out: Vec<u8>, o: Options, around: Around, text: [u8], files: [core.attachments.Attachment]) {
+    assert core.families.GROK
     if around.interrupted {
         push_user(mut out, core.harness.hooks.INTERRUPTED, [])
         out.push(',')
@@ -94,6 +97,7 @@ pub fn push_prompt(mut out: Vec<u8>, o: Options, around: Around, text: [u8], fil
 
 /// Appends one user message, such as a prompt that joins a running turn.
 pub fn push_user(mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
+    assert core.families.GROK
     out.push_bytes("{\"type\":\"message\",\"role\":\"user\",\"content\":[")
     core.attachments.push_responses(mut out, files)
     out.push_bytes("{\"type\":\"input_text\",\"text\":")
@@ -123,6 +127,7 @@ fn push_line(mut out: Vec<u8>, label: [u8], value: [u8]) {
 
 /// Appends the last item of a summary call.
 pub fn push_summary_request(mut out: Vec<u8>) {
+    assert core.families.GROK
     out.push_bytes(TEXT_OPEN)
     push(mut out, COMPACT)
     out.push_bytes(TEXT_CLOSE)
@@ -131,6 +136,7 @@ pub fn push_summary_request(mut out: Vec<u8>) {
 /// Whether `item` is a prompt that a summary keeps: a user message that is neither the environment, a
 /// hook's text, nor an earlier summary.
 pub fn is_kept(item: [u8]) -> bool {
+    assert core.families.GROK
     if !item.starts_with(TEXT_OPEN) { return false }
     let text = item[TEXT_OPEN.len()..]
     !text.starts_with(ENVIRONMENT_TAG) && !text.starts_with("<system-reminder>") && !text.starts_with(SUMMARY_LEAD)
@@ -139,6 +145,7 @@ pub fn is_kept(item: [u8]) -> bool {
 /// Appends the items that replace `before`, the history that a summary covers: the newest prompts within
 /// the budget, with the environment before the last of them, then the summary `text`.
 pub fn push_summary(mut out: Vec<u8>, o: Options, before: [Vec<u8>], text: [u8]) {
+    assert core.families.GROK
     let kept = core.harness.kept_items(before, 20_000) { item => is_kept(item) }
     for i in 0..kept.len() {
         if i + 1 == kept.len() && o.tools { push_environment(mut out, o.env) }
@@ -154,6 +161,7 @@ pub fn push_summary(mut out: Vec<u8>, o: Options, before: [Vec<u8>], text: [u8])
 
 /// Appends the request line and the headers, up to the blank line.
 pub fn push_head(mut out: Vec<u8>) {
+    assert core.families.GROK
     out.push_bytes("POST /responses\ncontent-type: application/json\naccept: text/event-stream\n\n")
 }
 
@@ -164,6 +172,7 @@ const FIXED_BYTES: u64 = 32 * 1024
 /// such as the request for a summary, or empty. The history is copied once, into room that is reserved for
 /// the whole body.
 pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    assert core.families.GROK
     let texts = o.system.len() + o.instructions.len() + o.skills.len()
     let tools = o.host_tools.len() + o.output_schema.len()
     out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + tools + FIXED_BYTES)

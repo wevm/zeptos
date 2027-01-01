@@ -1,0 +1,23 @@
+// The protocol families that this build links. `tools/wasm/build.sh` changes these constants for an engine
+// that serves one family.
+//
+// Each entry point of a family's package asserts its constant. The full build drops the assertion, and a
+// build without the family drops what lies behind it, with its texts.
+namespace core.families
+
+/// Messages, with the `claude` and `plain` harnesses.
+pub const ANTHROPIC: bool = true
+/// Responses, with the `codex` harness.
+pub const OPENAI: bool = true
+/// Chat Completions, with the `generic` harness.
+pub const CHAT: bool = true
+/// Interactions, with the `gemini` harness.
+pub const GEMINI: bool = true
+
+/// The `grok` harness speaks Responses, and its tools are the workspace's Bash, Read and Edit, which only a
+/// build of the anthropic family links.
+pub const GROK: bool = OPENAI && ANTHROPIC
+
+/// The harnesses that run Code Mode cells, call MCP tools and hold a reply to a schema: Claude Code's and
+/// Codex CLI's.
+pub const CELLS: bool = ANTHROPIC || OPENAI

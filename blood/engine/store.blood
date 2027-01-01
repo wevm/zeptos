@@ -309,7 +309,7 @@ fn Engine.open_journal(mut e: Engine, resumed: bool) {
         // `restore` folded it before.
         .Err(_) => assert false,
     }
-    if SERVES_CELLS { e.recover_cells() }
+    if core.families.CELLS { e.recover_cells() }
     if e.run.crashed_out && !e.stopped { e.store_cancel() }
 }
 
@@ -576,7 +576,7 @@ fn Engine.on_stored(mut e: Engine, status: u32, bytes: [u8]) {
     // cancelling record may still have been on its way.
     if e.broken.is_some() { return }
     let plan = core.journal.step(mut e.log.state, .Stored)
-    if SERVES_CELLS && e.phase != .Closing && done.what is .Nested { op, ok, text } {
+    if core.families.CELLS && e.phase != .Closing && done.what is .Nested { op, ok, text } {
         e.answer_nested(op, if ok { 0 } else { 1 }, text)
     }
     if e.phase != .Closing {
@@ -625,7 +625,7 @@ fn Engine.report_ending(mut e: Engine, finished: bool) {
 fn Engine.carry_journal(mut e: Engine, plan: core.journal.Plan) {
     // J10: cells that a crash cut off thaw at the first step past the stored ones, so a stored result that took a cell's end
     // is read first.
-    if SERVES_CELLS && !e.cells.thaws.is_empty() && !(plan is .None) && !(plan is .Replay { .. }) {
+    if core.families.CELLS && !e.cells.thaws.is_empty() && !(plan is .None) && !(plan is .Replay { .. }) {
         e.thaw_cells()
         if e.stopped { return }
     }

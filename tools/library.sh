@@ -8,9 +8,10 @@
 #
 # Run it from anywhere, on Linux or a Mac. It needs the pinned `blood` (tools/toolchain.sh), `zig`, whose C
 # headers stand in for Apple's SDK, and LLVM 22's tools in ZEPTOS_LLVM_BIN (/usr/lib/llvm-22/bin).
-# ZEPTOS_SYMBOLS=1 keeps the line tables of a Linux library.
+# ZEPTOS_SYMBOLS=1 keeps the line tables of a Linux library. ZEPTOS_ALLOCATOR=PREFIX makes the library call
+# PREFIX_malloc and the like, whose weak defaults a test replaces, in place of malloc.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,14s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=${tools%/tools}
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
@@ -99,8 +100,23 @@ if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|zeptos
   exit 1
 fi
 comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zeptoscore.&/' >"$work/names"
+if [ -n "${ZEPTOS_ALLOCATOR:-}" ]; then
+  lead=
+  [ $format = elf ] || lead=_
+  for name in malloc calloc realloc posix_memalign; do echo "$lead$name $lead${ZEPTOS_ALLOCATOR}_$name"; done >>"$work/names"
+  {
+    echo '#include <stdlib.h>'
+    echo '#define WEAK __attribute__((weak))'
+    echo "WEAK void *${ZEPTOS_ALLOCATOR}_malloc(size_t size) { return malloc(size); }"
+    echo "WEAK void *${ZEPTOS_ALLOCATOR}_calloc(size_t count, size_t size) { return calloc(count, size); }"
+    echo "WEAK void *${ZEPTOS_ALLOCATOR}_realloc(void *at, size_t size) { return realloc(at, size); }"
+    echo "WEAK int ${ZEPTOS_ALLOCATOR}_posix_memalign(void **at, size_t alignment, size_t size) { return posix_memalign(at, alignment, size); }"
+  } >"$work/allocator.c"
+  compile -std=gnu23 -O2 -c "$work/allocator.c" -o "$work/allocator.o"
+fi
 strip=--strip-debug
 [ -z "${ZEPTOS_SYMBOLS:-}" ] || strip=--enable-deterministic-archives
 for object in "$work"/objects/*; do "$bin/llvm-objcopy" $strip --redefine-syms="$work/names" "$object"; done
+[ ! -f "$work/allocator.o" ] || mv "$work/allocator.o" "$work/objects"
 rm -f "$out"
 "$ZEPTOS_AR" rcsD "$out" "$work"/objects/*

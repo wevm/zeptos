@@ -34,6 +34,7 @@ pub struct InvalidResult {}
 
 /// The envelope `bytes` of `server`'s tool as the result of a direct call.
 pub fn frame_mcp_result(claude: bool, server: [u8], bytes: [u8]) -> Framed fails { InvalidResult } {
+    assert core.families.CELLS
     frame(if claude { .Claude } else { .Codex }, server, bytes)?
 }
 

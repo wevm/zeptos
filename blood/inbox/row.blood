@@ -26,24 +26,26 @@ priv enum Row {
     Unknown
 }
 
+const MEMBERS: [str; 12] = ["lease", "until", "host", "pid", "crashes", "cut", "open", "msg", "claim", "withdraw", "answer", "text"]
+
 /// Reads a row. A known field of the wrong kind refuses the whole row, also one that it does not use.
 priv fn read_row(bytes: [u8]) -> Row fails { core.json.Malformed } {
     let d = core.json.parse(bytes)?
-    let root = core.json.ROOT
-    if d.kind(root) != .Object { fail core.json.Malformed {} }
+    let at: [Option<u32>; 12] = [.None; 12]
+    d.members(core.json.ROOT, MEMBERS, mut at)?
     let most = std.u32.MAX.to_u64()
-    let owner = d.string(root, "lease")?
-    let until = d.uint(root, "until", std.u64.MAX)?
-    let host = d.string(root, "host")?
-    let pid = d.uint(root, "pid", most)?
-    let crashes = d.uint(root, "crashes", most)?
-    let cut = d.present(root, "cut")? is .Some(_) && d.flag(root, "cut")?
-    let open = read_open(d)?
-    let message = d.member(root, "msg")?
-    let claim = d.uint(root, "claim", std.u64.MAX)?
-    let withdraw = d.uint(root, "withdraw", std.u64.MAX)?
-    let answer = d.uint(root, "answer", std.u64.MAX)?
-    let text = d.string(root, "text")?
+    let owner = read_text(d, at[0])?
+    let until = read_number(d, at[1], std.u64.MAX)?
+    let host = read_text(d, at[2])?
+    let pid = read_number(d, at[3], most)?
+    let crashes = read_number(d, at[4], most)?
+    let cut = read_flag(d, at[5])?
+    let open = read_open(d, at[6])?
+    let message = at[7]
+    let claim = read_number(d, at[8], std.u64.MAX)?
+    let withdraw = read_number(d, at[9], std.u64.MAX)?
+    let answer = read_number(d, at[10], std.u64.MAX)?
+    let text = read_text(d, at[11])?
     if owner is .Some(name) {
         let lease = Lease {
             owner: name.to_vec(),
@@ -71,14 +73,39 @@ priv fn read_command(bytes: [u8]) -> Vec<u8> {
     d.raw(at).to_vec()
 }
 
-priv fn read_open(d: core.json.Doc) -> Option<Vec<u64>> fails { core.json.Malformed } {
-    let .Some(open) = d.present(core.json.ROOT, "open")? else { return .None }
+/// A member that is absent or `null` is none.
+fn is_absent(d: core.json.Doc, at: Option<u32>) -> bool { if at is .Some(n) { d.kind(n) == .Null } else { true } }
+
+fn read_text(d: core.json.Doc, at: Option<u32>) -> Option<[u8]> from { d } fails { core.json.Malformed } {
+    if is_absent(d, at) { return .None }
+    let n = at ?? 0
+    if d.kind(n) != .String { fail core.json.Malformed {} }
+    .Some(d.text(n))
+}
+
+fn read_number(d: core.json.Doc, at: Option<u32>, most: u64) -> Option<u64> fails { core.json.Malformed } {
+    if is_absent(d, at) { return .None }
+    .Some(d.uint_at(at ?? 0, most)?)
+}
+
+fn read_flag(d: core.json.Doc, at: Option<u32>) -> bool fails { core.json.Malformed } {
+    if is_absent(d, at) { return false }
+    match d.kind(at ?? 0) {
+        .True => true,
+        .False => false,
+        _ => fail core.json.Malformed {},
+    }
+}
+
+fn read_open(d: core.json.Doc, at: Option<u32>) -> Option<Vec<u64>> fails { core.json.Malformed } {
+    if is_absent(d, at) { return .None }
+    let open = at ?? 0
     if d.kind(open) != .Array { fail core.json.Malformed {} }
     let seqs: Vec<u64> = []
     let item = d.first(open)
-    while item is .Some(at) {
-        seqs.push(d.uint_at(at, std.u64.MAX)?)
-        item = d.next(open, at)
+    while item is .Some(n) {
+        seqs.push(d.uint_at(n, std.u64.MAX)?)
+        item = d.next(open, n)
     }
     .Some(move seqs)
 }

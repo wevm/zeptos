@@ -7,6 +7,7 @@ const EMPTY_ERROR: str = "This tool call ended with an error and no message. Che
 
 /// Appends the reply as an assistant message of content blocks.
 pub fn Reply.push_message(r: Reply, mut out: Vec<u8>) {
+    assert core.families.ANTHROPIC
     out.push_bytes("{\"role\":\"assistant\",\"content\":[")
     out.push_bytes(r.content)
     out.push_bytes("]}")
@@ -15,6 +16,7 @@ pub fn Reply.push_message(r: Reply, mut out: Vec<u8>) {
 /// Appends a user message with one `tool_result` block for each call. `is_error` is there on an error and
 /// on every Bash result.
 pub fn Reply.push_results(r: Reply, mut out: Vec<u8>) {
+    assert core.families.ANTHROPIC
     out.push_bytes("{\"role\":\"user\",\"content\":[")
     for i in 0..r.calls.len() {
         let call = r.calls[i]
@@ -47,6 +49,7 @@ pub fn Reply.has_chat_message(r: Reply) -> bool { !r.texts.is_empty() || !r.call
 /// Keeps what the provider of a Chat Completions reply wants back beside its text and its calls, after the
 /// content of the closed reply. `tag` names the provider and the model.
 pub fn Reply.set_echo(mut r: Reply, reducer: core.protocol.chat.Reducer, tag: [u8; 16]) fails { Error } {
+    assert core.families.CHAT
     assert r.block == .None
     let start = r.content.len()
     reducer.push_echo(mut r.content, tag)
@@ -60,6 +63,7 @@ pub fn Reply.set_echo(mut r: Reply, reducer: core.protocol.chat.Reducer, tag: [u
 /// each call's `arguments` is its input as a string. Reasoning and signatures go back to the provider and
 /// the model that wrote them, in the fields they came in.
 pub fn Reply.push_chat_message(r: Reply, mut out: Vec<u8>) {
+    assert core.families.CHAT
     assert r.has_chat_message()
     let echo = core.protocol.chat.read_echo(r.content)
     if echo.is_some() { out.push(core.protocol.chat.ECHO_MARK) }
@@ -151,6 +155,7 @@ fn Reply.push_thinking(r: Reply, mut out: Vec<u8>, tag: [u8], head: str, tail: s
 
 /// Appends one `tool` message of Chat Completions for each call, joined with commas.
 pub fn Reply.push_tool_messages(r: Reply, mut out: Vec<u8>) {
+    assert core.families.CHAT
     for i in 0..r.calls.len() {
         let call = r.calls[i]
         out.push_bytes(if i > 0 { ",{\"role\":\"tool\",\"content\":\"" } else { "{\"role\":\"tool\",\"content\":\"" })

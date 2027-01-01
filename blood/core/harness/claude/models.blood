@@ -51,18 +51,21 @@ fn row_of(model: [u8]) -> Option<u64> {
 }
 
 pub fn known_model(model: [u8]) -> bool {
+    assert core.families.ANTHROPIC
     let .Some(i) = row_of(model) else { return false }
     MODELS[i].known
 }
 
 /// The context window that zeptos assumes, in tokens.
 pub fn default_window(model: [u8]) -> u64 {
+    assert core.families.ANTHROPIC
     let .Some(i) = row_of(model) else { return 200_000 }
     if MODELS[i].large { 1_000_000 } else { 200_000 }
 }
 
 /// The output limit that zeptos assumes, or none for the caller's.
 pub fn default_max_tokens(model: [u8]) -> Option<u32> {
+    assert core.families.ANTHROPIC
     let i = row_of(model)?
     .Some(MODELS[i].output.to_u32() * 1000)
 }
@@ -70,6 +73,7 @@ pub fn default_max_tokens(model: [u8]) -> Option<u32> {
 /// The effort of a known model's own thinking, or none for the caller's. Haiku 4.5 thinks without one,
 /// a shape that zeptos does not send.
 pub fn default_effort(model: [u8]) -> Option<str> {
+    assert core.families.ANTHROPIC
     if !known_model(model) || model.starts_with(b"claude-haiku-4-5") { return .None }
     .Some(if model == b"claude-opus-5-5" || model == b"claude-haiku-5-5" { "medium" } else { "high" })
 }

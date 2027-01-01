@@ -716,6 +716,7 @@ fn Engine.check_output(mut e: Engine, index: u64) -> Vec<u8> {
 
 /// Claude Code's error text for a structured output that does not follow the schema, or empty for one that does.
 fn Engine.output_errors(e: Engine, input: [u8]) -> Vec<u8> {
+    assert core.families.CELLS
     let errors: Vec<u8> = std.bytes.of_str(core.harness.claude.OUTPUT_MISMATCH)
     let before = errors.len()
     match try schema.validate(e.set.output_schema, input, mut errors) {

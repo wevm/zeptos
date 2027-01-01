@@ -47,7 +47,7 @@ fn Engine.settings(mut e: Engine, c: Command) fails { Error } {
     if c.uint("auto_compact_token_limit") is .Some(n) { e.set.compact_limit = .Some(above_zero(n)?) }
     if c.text("price") is .Some(text) { e.set.price = read_price(text)? }
     if c.member("servers") is .Some(list) {
-        if !SERVES_CELLS && c.doc.count(list) > 0 { fail Error.InvalidCommand }
+        if !core.families.CELLS && c.doc.count(list) > 0 { fail Error.InvalidCommand }
         e.host.set_servers(c, list)?
     }
     if c.member("tools") is .Some(list) {
@@ -118,7 +118,7 @@ fn read_price(text: [u8]) -> Option<core.price.Price> fails { Error } {
 fn read_schema(doc: core.json.Doc, at: u32) -> Vec<u8> fails { Error } {
     if doc.kind(at) == .Null { return [] }
     // A build without the claude and codex harnesses links no schema checker.
-    if !SERVES_CELLS || (try schema.check(doc, at)).is_err() { fail Error.InvalidCommand }
+    if !core.families.CELLS || (try schema.check(doc, at)).is_err() { fail Error.InvalidCommand }
     minified(doc.raw(at))
 }
 
@@ -296,6 +296,7 @@ fn Engine.environment(e: Engine) -> core.harness.codex.shared.Environment from {
 }
 
 fn Engine.claude_options(e: Engine, effort: [u8]) -> core.harness.claude.Options from { e, effort } {
+    assert core.families.ANTHROPIC
     core.harness.claude.Options {
         model: e.set.model,
         max_tokens: e.set.max_tokens ?? core.harness.claude.default_max_tokens(e.set.model) ?? 32_768,
@@ -328,6 +329,7 @@ fn Engine.claude_options(e: Engine, effort: [u8]) -> core.harness.claude.Options
 }
 
 fn Engine.codex_options(e: Engine, effort: [u8]) -> core.harness.codex.Options from { e, effort } {
+    assert core.families.OPENAI
     // A known model without the lite shape reads no namespace tool.
     let flat = match core.harness.codex.known(e.set.model) {
         .Some(k) => !k.lite,
@@ -357,6 +359,7 @@ fn Engine.codex_options(e: Engine, effort: [u8]) -> core.harness.codex.Options f
 }
 
 fn Engine.grok_options(e: Engine, effort: [u8]) -> core.harness.grok.Options from { e, effort } {
+    assert core.families.GROK
     core.harness.grok.Options {
         model: e.set.model,
         effort,
@@ -376,6 +379,7 @@ fn Engine.grok_options(e: Engine, effort: [u8]) -> core.harness.grok.Options fro
 }
 
 fn Engine.gemini_options(e: Engine, effort: [u8], reader: [u8]) -> core.harness.gemini.Options from { e, effort, reader } {
+    assert core.families.GEMINI
     core.harness.gemini.Options {
         model: e.set.model,
         reader,
@@ -394,6 +398,7 @@ fn Engine.gemini_options(e: Engine, effort: [u8], reader: [u8]) -> core.harness.
 }
 
 fn Engine.generic_options(e: Engine, effort: [u8], reader: [u8]) -> core.harness.generic.Options from { e, effort, reader } {
+    assert core.families.CHAT
     core.harness.generic.Options {
         model: e.set.model,
         reader,

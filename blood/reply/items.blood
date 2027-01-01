@@ -4,6 +4,7 @@ namespace reply
 
 /// Takes one output of a Responses reply, which `reducer` made last.
 pub fn Reply.accept_responses(mut r: Reply, output: core.protocol.responses.Output, reducer: core.protocol.responses.Reducer) fails { Error } {
+    assert core.families.OPENAI
     r.added = core.text.Range {}
     let texts = reducer.texts[..]
     match output {
@@ -124,6 +125,7 @@ pub fn Reply.push_input(r: Reply, mut out: Vec<u8>, index: u64) fails { Error } 
 /// Appends the output item of each call, joined with commas. Each has an id of the session and the
 /// segment, except without a `session_id`, as in the grok harness.
 pub fn Reply.push_outputs(r: Reply, mut out: Vec<u8>, session_id: [u8], segment: u64) {
+    assert core.families.OPENAI
     for i in 0..r.calls.len() {
         let call = r.calls[i]
         if i > 0 { out.push(',') }
@@ -147,4 +149,7 @@ pub fn Reply.push_outputs(r: Reply, mut out: Vec<u8>, session_id: [u8], segment:
 }
 
 /// Appends the reply's items for history, joined with commas.
-pub fn Reply.push_items(r: Reply, mut out: Vec<u8>) { out.push_bytes(r.content) }
+pub fn Reply.push_items(r: Reply, mut out: Vec<u8>) {
+    assert core.families.OPENAI
+    out.push_bytes(r.content)
+}

@@ -156,7 +156,7 @@ fn HostTools.set_tools(mut h: HostTools, offers: Vec<Offer>) fails { Error } {
         let mcp = !o.server.is_empty()
         if mcp {
             // An MCP tool is named as Claude Code names it, after a server that `servers` declares.
-            if !SERVES_CELLS || !h.servers.any(|m| m.name == o.server) { fail Error.InvalidCommand }
+            if !core.families.CELLS || !h.servers.any(|m| m.name == o.server) { fail Error.InvalidCommand }
             let .Some(own) = mcp_tool_name(o.name, o.server) else { fail Error.InvalidCommand }
             if own.is_empty() { fail Error.InvalidCommand }
         }
@@ -191,7 +191,7 @@ fn HostTools.set_tools(mut h: HostTools, offers: Vec<Offer>) fails { Error } {
             // `FunctionT` of `@google/genai` 3.12.0.
             push_tool(mut next.interactions, FUNCTION, o.name, o.description, ",\"parameters\":", o.schema)
         }
-        if SERVES_CELLS {
+        if core.families.CELLS {
             let entry: Vec<u8> = b"\n\n"
             if (try core.declaration.push_entry(mut entry, o.name, o.description, o.schema, !mcp)).is_err() { fail Error.InvalidCommand }
             if mcp { core.json.push_escaped(mut mcp_nested, entry) } else { core.json.push_escaped(mut next.nested, entry) }
@@ -326,14 +326,14 @@ const LISTED_MODELS: u32 = 32
 /// The `provider` field of `spawn_agent`, whose text is zeptos's own. The first provider is the one this
 /// session runs on. A list of one leaves the field out, since there is no other to name.
 fn provider_field(c: Command, list: u32) -> Field fails { Error } {
-    if c.doc.count(list) < 2 { return Field {} }
+    let offered = c.doc.count(list) >= 2
     let ids: Vec<Vec<u8>> = []
     let text: Vec<u8> = b"The provider that runs the child and bills its use. Defaults to "
     let next = c.doc.first(list)
     while next is .Some(at) {
         next = c.doc.next(list, at)
         let id = entry_text(c.doc, at, "id")?
-        if id.is_empty() { fail Error.InvalidCommand }
+        if offered && id.is_empty() { fail Error.InvalidCommand }
         if ids.is_empty() {
             text.push_bytes(id)
             text.push_bytes(". Another one needs a model of its own. Models by provider:")
@@ -354,6 +354,7 @@ fn provider_field(c: Command, list: u32) -> Field fails { Error } {
         }
         if models == 0 || models > LISTED_MODELS { text.push_bytes(": any model it serves") }
     }
+    if !offered { return Field {} }
     text.push('.')
     agent_field("provider", ids, text)
 }
@@ -427,7 +428,7 @@ fn Engine.join_nested(mut e: Engine) {
 /// another host tool has is refused. Codex CLI keeps the first tool of a name and drops the rest with a
 /// warning. Zeptos refuses, since the host owns its tool names.
 fn Engine.check_nested(e: Engine) fails { Error } {
-    if !SERVES_CELLS { return }
+    if !core.families.CELLS { return }
     for i in 0..e.host.tools.len() {
         let global: Vec<u8> = []
         core.declaration.push_global_name(mut global, e.host.tools[i].name)

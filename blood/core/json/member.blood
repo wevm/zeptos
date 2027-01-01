@@ -18,7 +18,20 @@ pub fn Doc.member(d: Doc, holder: u32, key: [u8]) -> Option<u32> fails { Malform
     found
 }
 
-/// The same, with none for a member that is `null`.
+/// Puts the places of the members `keys` of the object `holder` into `found`, in the order of `keys`. It
+/// reads the object once, where `member` reads it for each key.
+pub fn Doc.members(d: Doc, holder: u32, keys: [str], mut found: [Option<u32>]) fails { Malformed } {
+    if d.kind(holder) != .Object { fail Malformed {} }
+    let m = d.first(holder)
+    while m is .Some(at) {
+        m = d.next(holder, at)
+        let .Some(i) = index_of(keys, d.key(at)) else { continue }
+        if found[i] is .Some(_) { fail Malformed {} }
+        found[i] = .Some(at)
+    }
+}
+
+/// The same as `member`, with none for a member that is `null`.
 pub fn Doc.present(d: Doc, holder: u32, key: [u8]) -> Option<u32> fails { Malformed } {
     match d.member(holder, key)? {
         .Some(at) if d.kind(at) != .Null => .Some(at),

@@ -2,31 +2,33 @@
 // call takes it out and puts it back. A handle that names no log reads as 0.
 namespace capi
 
-const LOG: std.hot.BoxKey<inbox.Log> = std.hot.box_key<inbox.Log>()
+// The box holds a list of one log, since a call that moves the log itself copies every field twice. That
+// takes a Wasm module 50 ns more.
+const LOG: std.hot.BoxKey<Vec<inbox.Log>> = std.hot.box_key<Vec<inbox.Log>>()
 
 /// What `f` answers about the log behind `raw`.
 @inline(never)
 fn with_log(raw: u64, f: (mut inbox.Log) -> u64) -> u64 {
-    let .Claimed((lease, l)) = move std.hot.try_box_lease<inbox.Log>(raw, LOG) else { return 0 }
-    let answer = f(mut l)
-    std.hot.box_restore(move lease, move l)
+    let .Claimed((lease, logs)) = move std.hot.try_box_lease<Vec<inbox.Log>>(raw, LOG) else { return 0 }
+    let answer = f(mut logs[0])
+    std.hot.box_restore(move lease, move logs)
     answer
 }
 
 /// Fills the result behind `reply` with what `f` answers about the log behind `raw`.
 @inline(never)
 fn reply_log(reply: u64, raw: u64, f: (mut inbox.Log) -> Reply) -> u32 needs { Shim } {
-    let .Claimed((lease, l)) = move std.hot.try_box_lease<inbox.Log>(raw, LOG) else { return 0 }
-    let answer = f(mut l)
-    std.hot.box_restore(move lease, move l)
+    let .Claimed((lease, logs)) = move std.hot.try_box_lease<Vec<inbox.Log>>(raw, LOG) else { return 0 }
+    let answer = f(mut logs[0])
+    std.hot.box_restore(move lease, move logs)
     answer.fill(reply)
 }
 
 @export("zeptos_blood_inbox_open")
-pub fn inbox_open(me: [u8], limit: u32) -> u64 { std.hot.try_box_new_shared_with_key<inbox.Log>(inbox.Log.new(me, limit), LOG).ok() ?? 0 }
+pub fn inbox_open(me: [u8], limit: u32) -> u64 { std.hot.try_box_new_shared_with_key<Vec<inbox.Log>>([inbox.Log.new(me, limit)], LOG).ok() ?? 0 }
 
 @export("zeptos_blood_inbox_close")
-pub fn inbox_close(log: u64) { if move std.hot.try_box_lease<inbox.Log>(log, LOG) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
+pub fn inbox_close(log: u64) { if move std.hot.try_box_lease<Vec<inbox.Log>>(log, LOG) is .Claimed((lease, _)) { std.hot.box_retire(move lease) } }
 
 @export("zeptos_blood_inbox_identify")
 pub fn inbox_identify(log: u64, host: [u8], pid: u32) -> u64 {

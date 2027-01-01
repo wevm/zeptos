@@ -4,6 +4,7 @@ namespace core.harness.claude
 /// Appends the request line and the headers, up to the blank line. `arch` is the machine's, which a
 /// subscription request names.
 pub fn push_head(mut out: Vec<u8>, o: Options, arch: [u8]) {
+    assert core.families.ANTHROPIC
     if o.plan {
         push_plan_head(mut out, o.env.platform, arch, o.session_id)
     } else {
@@ -16,6 +17,7 @@ pub fn push_head(mut out: Vec<u8>, o: Options, arch: [u8]) {
 
 /// Appends the betas that the body needs, in the order that Claude Code sends them.
 pub fn push_betas(mut out: Vec<u8>, o: Options) {
+    assert core.families.ANTHROPIC
     let compacted = o.head == .Compacted
     if o.plan {
         out.push_bytes("claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,effort-2025-11-24,fallback-credit-2026-06-01,")
@@ -34,6 +36,7 @@ const FIXED_BYTES: u64 = 56 * 1024
 /// segment, such as the request for a summary, or empty. The history is copied once, into room that is
 /// reserved for the whole body.
 pub fn push_body(mut out: Vec<u8>, o: Options, history: [Vec<u8>], last: [u8]) {
+    assert core.families.ANTHROPIC
     let texts = o.system.len() + o.instructions.len() + o.skills.len()
     let tools = o.host_tools.len() + o.host_nested.len() + o.output_schema.len()
     out.reserve_u8(core.harness.history_len(history) + last.len() + texts + texts / 8 + tools + FIXED_BYTES)

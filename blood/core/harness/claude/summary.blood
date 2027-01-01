@@ -17,6 +17,7 @@ const SPACES: [u8; 6] = b" \t\r\n\x0b\x0c"
 
 /// Appends Claude Code's summary prompt, the last message of a summary call that asks the model.
 pub fn push_summary_request(mut out: Vec<u8>) {
+    assert core.families.ANTHROPIC
     out.push_bytes("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"")
     push(mut out, COMPACT)
     out.push_bytes(TEXT_END)
@@ -34,6 +35,7 @@ pub struct Then {
 /// Appends the message that a model's summary becomes: the tools that `before`, the history it covers,
 /// used, then the text of `reply`.
 pub fn push_summary(mut out: Vec<u8>, reply: [u8], before: [Vec<u8>], then: Then) {
+    assert core.families.ANTHROPIC
     out.push_bytes(SUMMARY_HEAD)
     let names = tools_used(before)
     for i in 0..names.len() {
@@ -57,6 +59,7 @@ pub fn push_summary(mut out: Vec<u8>, reply: [u8], before: [Vec<u8>], then: Then
 /// Appends the message that a server summary becomes: its `compaction` block, then the same texts as
 /// blocks of their own.
 pub fn push_compaction(mut out: Vec<u8>, content: [u8], signature: [u8], then: Then) {
+    assert core.families.ANTHROPIC
     out.push_bytes("{\"role\":\"user\",\"content\":[{\"type\":\"compaction\",\"content\":")
     core.json.push_string(mut out, content)
     out.push_bytes(",\"signature\":")

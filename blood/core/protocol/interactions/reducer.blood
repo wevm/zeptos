@@ -50,6 +50,7 @@ pub fn Reducer.reset(mut r: Reducer) {
 
 /// Reduces the data of one event. An error closes the stream.
 pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    assert core.families.GEMINI
     if r.closed { fail .StreamClosed }
     r.outputs.clear()
     r.texts.clear()

@@ -142,6 +142,7 @@ const CODEX_TOOLS: [str; 6] = ["apply_patch", "exec_command", "hands", "runners"
 /// Whether a cell may call the harness's tool `name`: those that the description of `exec` declares, with
 /// `agents` the agent tools, and `sh.command`, a command of the cell's shell that runs in the workspace.
 pub fn nested_tool(claude: bool, agents: bool, name: [u8]) -> bool {
+    assert core.families.CELLS
     if name == b"sh.command" || agents && core.harness.agents.offers(name) { return true }
     if claude { core.harness.has(CLAUDE_TOOLS, name) } else { core.harness.has(CODEX_TOOLS, name) }
 }
@@ -152,6 +153,7 @@ fn is_call(name: [u8]) -> bool { name == b"exec" || name == b"wait" }
 /// and a `wait` takes, terminates or observes the cell it names. Any other name is a nested tool, which is
 /// refused. The input of a codex `exec` is its source as a JSON string.
 pub fn Cells.call(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16, name: [u8], call_id: [u8], input: [u8], now: u64) {
+    assert core.families.CELLS
     c.ready()
     if !is_call(name) {
         acts.push(.Result { call: index, ok: false, out: not_top_level(name) })
@@ -398,6 +400,7 @@ fn Cells.push_ended(c: Cells, mut acts: Vec<Act>, at: u64, i: u64, status: EndSt
 /// input arrives (core/src/session/input_queue.rs at openai/codex `c376cf73`). The next model call reads the
 /// steer.
 pub fn Cells.preempt(mut c: Cells, mut acts: Vec<Act>, mut next: u64) {
+    assert core.families.CELLS
     c.ready()
     for at in 0..c.cells.len() { if c.observed(at) { c.yield_now(mut acts, mut next, at) } }
     c.pump(mut acts, mut next)
@@ -419,6 +422,7 @@ fn Cells.yield_now(mut c: Cells, mut acts: Vec<Act>, mut next: u64, at: u64) {
 /// The cell that call `index` observes yields to it now, so another call can observe the cell. A waiting
 /// `exec` call leaves the line and never starts its cell. A call that observes no cell changes nothing.
 pub fn Cells.release(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16) {
+    assert core.families.CELLS
     c.ready()
     let waited = c.waiting.len()
     c.waiting.retain({ w => w.call != index })
@@ -434,6 +438,7 @@ pub fn Cells.release(mut c: Cells, mut acts: Vec<Act>, mut next: u64, index: u16
 /// C7: the turn's end drops every cell and every call that waits. The cancel of a cell's last operation
 /// drops it on the host, also while it waits on nested calls.
 pub fn Cells.end(mut c: Cells, mut acts: Vec<Act>, mut next: u64) {
+    assert core.families.CELLS
     c.waiting.clear()
     let plan = core.cells.step(mut c.state, .End)
     for at in 0..c.cells.len() {
@@ -448,6 +453,7 @@ pub fn Cells.end(mut c: Cells, mut acts: Vec<Act>, mut next: u64) {
 /// Stores a value of `hand`, unless the values would pass the cap. Live cells and a journal's recovery store
 /// in the same order.
 pub fn Cells.merge(mut c: Cells, hand: [u8], key: [u8], value: [u8]) {
+    assert core.families.CELLS
     let name = units(hand) + units(key)
     let old: u64 = 0
     for s in c.stored { if s.hand == hand && s.key == key { old = name + units(s.value) } }
@@ -458,6 +464,7 @@ pub fn Cells.merge(mut c: Cells, hand: [u8], key: [u8], value: [u8]) {
 }
 
 pub fn Cells.clear_stored(mut c: Cells) {
+    assert core.families.CELLS
     c.stored.clear()
     c.stored_units = 0
 }

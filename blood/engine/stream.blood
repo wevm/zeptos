@@ -30,10 +30,10 @@ fn Stream.new(limits: Limits) -> Stream {
 
 fn Stream.reset(mut s: Stream) {
     s.framer.reset()
-    s.messages.reset()
-    s.responses.reset()
-    s.chat.reset()
-    s.interactions.reset()
+    if core.families.ANTHROPIC { s.messages.reset() }
+    if core.families.OPENAI { s.responses.reset() }
+    if core.families.CHAT { s.chat.reset() }
+    if core.families.GEMINI { s.interactions.reset() }
 }
 
 fn Engine.read(mut e: Engine) {

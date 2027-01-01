@@ -73,3 +73,30 @@ test "a string reads back as it was written" (seed: u64) {
         }
     }
 }
+
+/// Parts of a document, after the ones that `src/core/json.zig` fuzzes its reader with.
+const PIECES: [str; 34] = [
+    "{", "}", "[", "]", ":", ",", " ", "\n", "\"type\"", "\"text\"", "\"items\"", "\"\\u0074ype\"", "null", "true",
+    "false", "0", "4294967296", "1e3", "-1", "01", "1.0", "\"a\\nb\"", "\"\\ud83d\\ude00\"", "\"\\ud800\"",
+    "\"\u{1}\"", "{\"type\":\"a\"", "{\"name\":", "\"items\":[", "\"other\":{\"type\":[1]},", "[1,", "{\"a\":[]}", "}]", "\"", "\\",
+]
+
+/// Whether the reader of one pass takes the whole of `s`.
+fn skips(s: [u8]) -> bool {
+    let r = Reader.at(s, 0)
+    if (try r.skip()).is_err() { return false }
+    (try r.end()).is_ok()
+}
+
+test "fuzz: both readers take the same documents, and a value goes back as it was read" (seed: u64) {
+    verify.property(seed: seed, trials: 4000) { mut t =>
+        let s: Vec<u8> = []
+        for _ in 0..1 + t.pick(8) { s.push_bytes(PIECES[t.pick(PIECES.len())]) }
+        if t.pick(8) == 0 { s[t.pick(s.len())] = t.draw<u8>() }
+        let .Ok(d) = try parse(s) else { return !skips(s) }
+        let out: Vec<u8> = []
+        push_value(mut out, d, ROOT)
+        let .Ok(again) = try parse(out) else { return false }
+        skips(s) && again.nodes.len() == d.nodes.len() && again.text(ROOT) == d.text(ROOT)
+    }
+}

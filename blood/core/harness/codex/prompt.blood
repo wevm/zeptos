@@ -57,6 +57,7 @@ fn push_user(mut out: Vec<u8>, session_id: [u8], mut ids: Ids, text: [u8], files
 /// Appends the items of one user prompt, comma-joined, with ids for the history segment `segment`. The
 /// context goes before the session's first prompt and before the first one on another hand.
 pub fn push_prompt(mut out: Vec<u8>, o: Options, segment: u64, text: [u8], files: [core.attachments.Attachment], first: bool) {
+    assert core.families.OPENAI
     let ids = Ids { segment }
     if o.interrupted {
         push_message(mut out, o.session_id, mut ids, .Developer, INTERRUPTED)
@@ -85,6 +86,7 @@ pub fn push_prompt(mut out: Vec<u8>, o: Options, segment: u64, text: [u8], files
 
 /// Appends a prompt that joins a running turn.
 pub fn push_steer(mut out: Vec<u8>, session_id: [u8], segment: u64, text: [u8], files: [core.attachments.Attachment]) {
+    assert core.families.OPENAI
     let ids = Ids { segment }
     push_user(mut out, session_id, mut ids, text, files)
 }
@@ -167,6 +169,7 @@ pub struct Sent {
 
 /// Finds what `history` last sent of the skills, the rules and the environment.
 pub fn sent_rules(history: [Vec<u8>]) -> Sent {
+    assert core.families.OPENAI
     let sent = Sent {}
     let start: str = "\"content\":[{\"type\":\"input_text\",\"text\":\""
     for entry in history {

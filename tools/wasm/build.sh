@@ -60,7 +60,7 @@ workspace-counted) change "$tree/blood/capi/workspace.blood" 'const COUNTED_TASK
 engine-anthropic | engine-openai | engine-chat | engine-gemini)
   kept=$(echo "$variant" | tr '[:lower:]' '[:upper:]')
   for family in ANTHROPIC OPENAI CHAT GEMINI; do
-    [ "$family" = "$kept" ] || change "$tree/blood/engine/families.blood" "const $family: bool = true" "const $family: bool = false"
+    [ "$family" = "$kept" ] || change "$tree/blood/core/families/families.blood" "pub const $family: bool = true" "pub const $family: bool = false"
   done ;;
 *) echo "build: $module has no $variant" >&2; exit 1 ;;
 esac

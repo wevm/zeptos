@@ -44,6 +44,7 @@ const SLUGS: [(str, u8); 9] = [
 
 /// The model of `slug`, or none for one that gets the request of an unknown model.
 pub fn known(slug: [u8]) -> Option<Known> {
+    assert core.families.OPENAI
     for model in MODELS { if core.harness.same(model.name, slug) { return .Some(model.clone()) } }
     for (name, at) in SLUGS { if core.harness.same(name, slug) { return .Some(MODELS[at.to_u64()].clone()) } }
     .None
@@ -51,6 +52,7 @@ pub fn known(slug: [u8]) -> Option<Known> {
 
 /// The effort that the harness sends when the host sets none.
 pub fn default_effort(slug: [u8]) -> str {
+    assert core.families.OPENAI
     match known(slug) {
         .Some(k) => k.effort,
         .None => "low",
@@ -66,6 +68,7 @@ const HASHED: [str; 14] = [
 /// The compaction hash that Codex declares for a model (`comp_hash` in codex-rs/models-manager/models.json
 /// at rust-v0.178.0), or none. A model reads only the blocks written under its own hash.
 pub fn comp_hash(slug: [u8]) -> Option<str> {
+    assert core.families.OPENAI
     let name = match known(slug) {
         .Some(k) => k.name,
         .None => "",
@@ -90,6 +93,7 @@ pub struct Cut {
 /// tokens and another one 10,000 bytes, times its 20% allowance (`record_item_with_metadata` in
 /// codex-rs/core/src/context_manager/history.rs at rust-v0.174.0).
 pub fn history_cut(slug: [u8], text: [u8]) -> Option<Cut> {
+    assert core.families.OPENAI
     let tokens = known(slug).is_some() || comp_hash(slug).is_some()
     let most: u64 = if tokens { 48_000 } else { 12_000 }
     if text.len() <= most || text.len() > std.u32.MAX.to_u64() { return .None }

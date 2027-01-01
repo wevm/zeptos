@@ -37,6 +37,7 @@ const MODEL_END: str = r".\n\n"
 /// prompt of a session gets the attribution before it and the environment after it, and the first
 /// one after a switch gets the environment again. Earlier turns stay as they were.
 pub fn push_prompt(mut out: Vec<u8>, o: Options, text: [u8], files: [core.attachments.Attachment], at: Prompt) {
+    assert core.families.ANTHROPIC
     out.push_bytes("{\"role\":\"user\",\"content\":[")
     if o.interrupted { out.push_bytes(INTERRUPTED) }
     // The attribution is about the workspace. Code Mode sends the environment in the system.
@@ -138,6 +139,7 @@ fn push_mcp_instructions(mut out: Vec<u8>, servers: [core.harness.McpServer]) {
 /// working directory than `workdir`. A session may open again on another model or in another directory,
 /// and no record says so. A quote in a prompt is escaped, so only a message's own text matches.
 pub fn environment_moved(history: [Vec<u8>], model: [u8], workdir: [u8]) -> bool {
+    assert core.families.ANTHROPIC
     let i = history.len()
     while i > 0 {
         i -= 1

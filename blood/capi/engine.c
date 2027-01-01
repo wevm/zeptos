@@ -41,6 +41,7 @@ _Static_assert(sizeof(zeptos_op_header) == 40, "src/abi.golden");
 _Static_assert(offsetof(zeptos_op_header, limit) == 36, "src/abi.golden");
 _Static_assert(sizeof(zeptos_limits) == 36, "src/abi.golden");
 
+#define OUT_OF_MEMORY (-1)
 #define INVALID_ARGUMENT (-6)
 
 // An engine, its host, and the buffer that `zeptos_allocate` lends.
@@ -138,11 +139,17 @@ uint8_t *EXPORT(zeptos_allocate)(void *engine, size_t len) {
   return h->input;
 }
 
+// Whether the engine went when memory ran out, in the last call or before it.
+static uint32_t gone(struct handle *h) {
+  if (LOST()) h->box = 0;
+  return h->box == 0;
+}
+
 int32_t EXPORT(zeptos_command)(void *engine, const uint8_t *bytes, size_t len) {
   struct handle *h = engine;
   if (h == NULL || (bytes == NULL && len != 0)) return INVALID_ARGUMENT;
   int32_t status = zeptos_blood_engine_command(h->box, (uint64_t)(uintptr_t)h, bytes, len);
-  CHECK();
+  if (gone(h)) return OUT_OF_MEMORY;
   return status;
 }
 
@@ -150,7 +157,7 @@ int32_t EXPORT(zeptos_complete)(void *engine, uint64_t id, uint32_t status, cons
   struct handle *h = engine;
   if (h == NULL || (bytes == NULL && len != 0)) return INVALID_ARGUMENT;
   int32_t answer = zeptos_blood_engine_complete(h->box, (uint64_t)(uintptr_t)h, id, status, bytes, len);
-  CHECK();
+  if (gone(h)) return OUT_OF_MEMORY;
   return answer;
 }
 
@@ -159,8 +166,7 @@ uint32_t EXPORT(zeptos_poll)(void *engine) {
   struct handle *h = engine;
   if (h == NULL) return 0;
   uint32_t open = zeptos_blood_engine_poll(h->box, (uint64_t)(uintptr_t)h);
-  CHECK();
-  return open;
+  return gone(h) ? 0 : open;
 }
 
 #if !defined(__wasm__)
@@ -187,7 +193,7 @@ int32_t zeptos_standing(void *engine, const uint8_t *id, size_t len) {
   struct handle *h = engine;
   if (h == NULL || (id == NULL && len != 0)) return -1;
   int32_t standing = zeptos_blood_engine_standing(h->box, id, len);
-  CHECK();
+  if (LOST()) return -1;
   return standing;
 }
 #endif

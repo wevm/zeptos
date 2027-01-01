@@ -121,6 +121,7 @@ pub fn Reducer.is_finished(r: Reducer) -> bool { r.phase == .Finished }
 
 /// Reduces the data of one event. An error closes the stream.
 pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    assert core.families.CHAT
     if r.phase == .Closed { fail .StreamClosed }
     let phase = r.phase
     // An error leaves the stream closed, and a chunk that reduces opens it again.

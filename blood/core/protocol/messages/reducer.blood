@@ -53,6 +53,7 @@ fn Reducer.clear(mut r: Reducer) {
 
 /// Reduces the data of one event. Its JSON `type` decides, and the event's name only repeats it.
 pub fn Reducer.accept(mut r: Reducer, data: [u8]) fails { Error } {
+    assert core.families.ANTHROPIC
     if r.phase == .Closed { fail .StreamClosed }
     r.clear()
     if r.phase == .Streaming && plain_text_delta(data) is .Some((index, text)) {

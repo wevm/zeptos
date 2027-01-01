@@ -91,6 +91,7 @@ const EXTERNAL_TOOLS: [str; 4] = ["Bash", "Edit", "TaskStop", "Write"]
 /// The effect of the harness's tool `name`, or none for another name. A cell may call any tool and
 /// `wait` may stop one, so both entry points of Code Mode are external.
 pub fn effect(name: [u8], code_mode: bool) -> Option<core.harness.Effect> {
+    assert core.families.ANTHROPIC
     if code_mode { return if name == b"exec" || name == b"wait" { .Some(.External) } else { .None } }
     if name == b"Read" { return .Some(.None) }
     if core.harness.agents.offers(name) || core.harness.has(EXTERNAL_TOOLS, name) { .Some(.External) } else { .None }

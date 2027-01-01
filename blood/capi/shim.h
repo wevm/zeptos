@@ -16,6 +16,7 @@ extern void blood_free(void *at, size_t size);
 #define memcpy __builtin_memcpy
 // A trap in a Wasm module ends the call by itself.
 #define CHECK() do {} while (0)
+#define LOST() 0
 #else
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,8 +24,12 @@ extern void blood_free(void *at, size_t size);
 #define EXPORT(name) name
 extern int32_t zeptos_last_trap_code(void);
 extern const char *zeptos_last_trap_msg(void);
-// A trap means that the core broke an invariant, so the process ends, as a failed assertion does.
+// A call of Blood that traps returns 0. Out of memory, the object that the call worked on is gone, its handle stays empty, and the
+// host gets NULL, 0 or an error. Any other trap means that the core broke an invariant, so the process ends, as a failed
+// assertion does.
 #define CHECK() do { if (zeptos_last_trap_code() != 0) zeptos_blood_stop(); } while (0)
+// Whether memory ran out in the last call, for a function whose 0 is an answer.
+#define LOST() (zeptos_last_trap_code() != 0 && zeptos_blood_stop())
 #define EXTRA(prefix) \
   const uint8_t *EXPORT(prefix##_result_extra_ptr)(const prefix##_result *r) { return r == NULL ? NULL : ((const struct zeptos_blood_result *)r)->extra; } \
   uint32_t EXPORT(prefix##_result_extra_len)(const prefix##_result *r) { return r == NULL ? 0 : ((const struct zeptos_blood_result *)r)->extra_len; }
@@ -33,7 +38,7 @@ extern const char *zeptos_last_trap_msg(void);
 
 void *zeptos_blood_take(size_t size);
 void zeptos_blood_drop(void *at, size_t size);
-void zeptos_blood_stop(void);
+uint32_t zeptos_blood_stop(void);
 
 struct zeptos_blood_result {
   uint8_t *text;

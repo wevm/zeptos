@@ -127,7 +127,7 @@ pub fn Reply.delta(r: Reply) -> [u8] { r.added.of(r.content) }
 /// `texts`.
 pub fn Reply.accept(mut r: Reply, output: core.protocol.Output, texts: [u8]) fails { Error } {
     r.added = core.text.Range {}
-    if r.steps { return r.accept_step(output, texts)? }
+    if core.families.GEMINI && r.steps { return r.accept_step(output, texts)? }
     match output {
         .Text(t) => {
             if t.is_empty() { return }

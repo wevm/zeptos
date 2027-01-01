@@ -74,7 +74,7 @@ fn Engine.replay_tool(mut e: Engine, index: u64, at: u64) {
         e.take_nest_parts(stored_parts(text))
         text = text[..std.bytes.find_byte(text, 0, text.len(), 0)]
     }
-    if SERVES_CELLS { e.drop_taken_thaw(index, text) }
+    if core.families.CELLS { e.drop_taken_thaw(index, text) }
     // A valid structured output stored its acceptance, and its input is the output.
     if stored[0] == 0 && e.is_output_tool(e.reply.tool_name(index)) { e.took_output(index) }
     // An `exec` or `wait` call stored its output as the JSON value it sends.

@@ -29,6 +29,7 @@ pub struct Replay {
 /// snapshot that thaws. No call observes the cell, and its first report lists every call it waits on. Returns
 /// its slot, or none when the turn's cells are at their limit and the cell stays lost (C8).
 pub fn Cells.thaw(mut c: Cells, mut acts: Vec<Act>, mut next: u64, move cut: Cut) -> Option<u8> {
+    assert core.families.CELLS
     assert !cut.snapshot.is_empty() || !cut.start.is_empty()
     c.ready()
     let plan = core.cells.step(mut c.state, .Thaw(cut.id))
@@ -72,6 +73,7 @@ fn Cells.print_again(mut c: Cells, at: u64, output: [u8]) {
 
 /// What the cell in `slot` printed since its last observer, in the form of a report's `output`, or empty.
 pub fn Cells.pending_output(c: Cells, slot: u8) -> Vec<u8> {
+    assert core.families.CELLS
     let out: Vec<u8> = []
     for item in c.cells[slot.to_u64()].seen.items {
         out.push(if out.is_empty() { '[' } else { ',' })
@@ -88,10 +90,14 @@ pub fn Cells.pending_output(c: Cells, slot: u8) -> Vec<u8> {
 }
 
 /// Takes the snapshot of the latest wait of the cell in `slot`, or empty when there is none.
-pub fn Cells.take_snapshot(mut c: Cells, slot: u8) -> Vec<u8> { std.mem.replace(mut c.cells[slot.to_u64()].snapshot, []) }
+pub fn Cells.take_snapshot(mut c: Cells, slot: u8) -> Vec<u8> {
+    assert core.families.CELLS
+    std.mem.replace(mut c.cells[slot.to_u64()].snapshot, [])
+}
 
 /// Takes what the next nested intent of the cell in `slot` carries.
 pub fn Cells.take_replay(mut c: Cells, slot: u8) -> Replay {
+    assert core.families.CELLS
     let at = slot.to_u64()
     let answers: Vec<u8> = []
     if !c.cells[at].answers.is_empty() {
