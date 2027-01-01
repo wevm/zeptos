@@ -130,13 +130,13 @@ fn Outbox.open_event(mut o: Outbox, id: [u8], type: str, live: bool) -> u64 {
 }
 
 /// `assistant.delta`, whose text is escaped already.
-fn Engine.emit_delta(mut e: Engine, escaped: [u8]) {
+fn Engine.emit_delta(mut e: Engine) {
     let live = e.set.live_deltas
     let from = e.out.open_event(e.run.id, "assistant.delta", live)
     e.out.bytes.push_bytes("\"model_call_index\":")
     core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
     e.out.bytes.push_bytes(",\"text\":\"")
-    e.out.bytes.push_bytes(escaped)
+    e.out.bytes.push_bytes(e.reply.delta())
     e.out.bytes.push_bytes("\"}}")
     e.out.close_event(from, live)
 }
@@ -168,7 +168,7 @@ fn Engine.emit_input(mut e: Engine, text: [u8]) {
     let live = e.set.live_deltas
     let from = e.out.bytes.len()
     core.events.push(mut e.out.bytes, e.run.id, if live { 0 } else { e.out.seq }, .ToolInputDelta {
-        model_call_index: e.run.call_index,
+        call_index: e.run.call_index,
         call_id: e.delta.call_id,
         tool: e.delta.tool,
         text,
@@ -215,7 +215,7 @@ fn Engine.open_nested_event(mut e: Engine, type: str, id: [u8], name: [u8]) -> u
     e.out.bytes.push_bytes("\"call_id\":")
     core.json.push_string(mut e.out.bytes, id)
     e.out.bytes.push_bytes(",\"parent_call_id\":")
-    core.json.push_string(mut e.out.bytes, id[..std.bytes.rfind(id, b"/code-") ?? id.len])
+    core.json.push_string(mut e.out.bytes, id[..std.bytes.rfind(id, b"/code-") ?? id.len()])
     e.out.bytes.push_bytes(",\"tool\":")
     core.json.push_string(mut e.out.bytes, name)
     from
@@ -226,9 +226,9 @@ fn Engine.emit_nested_call(mut e: Engine, id: [u8], name: [u8], input: [u8]) {
     let from = e.open_nested_event("tool.call", id, name)
     e.out.bytes.push_bytes(",\"arguments\":")
     // A delegated command's input ends in the sandbox's files, which its cell did not write.
-    let own = if name == DELEGATED.as_bytes() { without_base(input) } else { input }
+    let own = if core.harness.same(name, DELEGATED) { without_base(input) } else { input }
     e.out.bytes.push_bytes(own)
-    if own.len < input.len { e.out.bytes.push('}') }
+    if own.len() < input.len() { e.out.bytes.push('}') }
     e.out.bytes.push_bytes(",\"model_call_index\":")
     core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
     e.out.bytes.push_bytes("}}")

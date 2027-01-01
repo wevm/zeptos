@@ -32,7 +32,7 @@ fn Engine.replay_model(mut e: Engine, at: u64) {
     }
     match try read_reply(mut e.reply, stored) {
         .Ok(r) => e.took_reply(r.reason, r.raw, r.usage),
-        .Err(_) => e.fail(UNREADABLE_REPLY.as_bytes()),
+        .Err(_) => e.fail(UNREADABLE_REPLY),
     }
 }
 
@@ -44,11 +44,11 @@ fn Engine.replay_summary(mut e: Engine, at: u64) {
     }
     let s = e.comp.summary()
     let .Ok(stored) = try read_summary(bytes) else {
-        e.fail(UNREADABLE_SUMMARY.as_bytes())
+        e.fail(UNREADABLE_SUMMARY)
         return
     }
     if stored.cut != s.cut {
-        e.fail(UNREADABLE_SUMMARY.as_bytes())
+        e.fail(UNREADABLE_SUMMARY)
         return
     }
     s.usage = stored.usage
@@ -61,7 +61,7 @@ fn Engine.replay_summary(mut e: Engine, at: u64) {
 /// a cancel (J12).
 fn Engine.end_unreplied(mut e: Engine) {
     assert e.log.state.phase == .Running
-    if e.log.state.cancelling { e.cancel() } else { e.fail(UNREPLIED.as_bytes()) }
+    if e.log.state.cancelling { e.cancel() } else { e.fail(UNREPLIED) }
 }
 
 /// Takes the stored result of call `index`. Its PostToolUse hooks run again, as its PreToolUse hooks and permits did.
@@ -94,7 +94,7 @@ fn Engine.replay_cut(mut e: Engine, index: u64) {
         return
     }
     // J10: a cell call's text names the nested calls its lost cell made.
-    let text = if e.is_cell_call(index) { e.lost_cell_text(index) } else { CRASH.as_bytes().to_vec() }
+    let text = if e.is_cell_call(index) { e.lost_cell_text(index) } else { std.bytes.of_str(CRASH) }
     if (try e.reply.set_result(index, text)).is_err() && !e.drop_result(index) { return }
     e.emit_tool_result(index, "failed", text)
     let plan = core.tools.step(mut e.batch, .Ran { index: index.to_u16(), ok: false })
@@ -281,12 +281,13 @@ fn StoredEnd.take_failure(mut end: StoredEnd, failure: u64, model_calls: u32) {
 /// Reports the end of request `id`, which the turn ran on `model`.
 fn StoredEnd.report(end: StoredEnd, mut out: Outbox, id: [u8], model: [u8], priced: bool) {
     if end.cancelled {
-        out.event(id, .RunFailed(core.events.Failed { status: .Cancelled, model, message: b"cancelled" }))
+        out.event(id, .RunFailed { status: .Cancelled, model, message: b"cancelled", code: .None })
         return
     }
     let message: [u8] = match end.left {
         .Completed => {
             out.event(id, .RunCompleted {
+                status: .Completed,
                 model,
                 input_tokens: end.input_tokens,
                 output_tokens: end.output_tokens,
@@ -296,14 +297,14 @@ fn StoredEnd.report(end: StoredEnd, mut out: Outbox, id: [u8], model: [u8], pric
             return
         },
         .Stopped | .Capped => end.message,
-        .Tools | .Unreplied => UNREPLIED.as_bytes(),
-        .Crashed => CRASHED.as_bytes(),
-        .Failed => LOST.as_bytes(),
+        .Tools | .Unreplied => UNREPLIED,
+        .Crashed => CRASHED,
+        .Failed => LOST,
     }
-    let code: Option<str> = match end.left {
+    let code: Option<[u8]> = match end.left {
         .Capped => .Some("model_calls"),
         .Crashed => .Some("crashes"),
         _ => .None,
     }
-    out.event(id, .RunFailed(core.events.Failed { status: .Failed, model, message, code }))
+    out.event(id, .RunFailed { status: .Failed, model, message, code })
 }

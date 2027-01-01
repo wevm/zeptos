@@ -165,7 +165,7 @@ fn Engine.take_resume(mut e: Engine, slot: u8, output: Option<[u8]>) -> Option<R
 fn Engine.begin_nests(mut e: Engine) {
     while !e.cells.held.is_empty() {
         let .Some(slot) = e.log.state.may_nest(e.cells.held[0].step) else { return }
-        let held = e.cells.held.remove(0)
+        let .Ok(held) = try e.cells.held.remove(0) else { return }
         let id: Vec<u8> = []
         core.json.push_uint(mut id, held.cell.to_u64())
         let frame = new_record()
@@ -231,7 +231,7 @@ fn Engine.answer_nested(mut e: Engine, id: u64, status: u32, bytes: [u8]) -> boo
 
 /// Ends nested call `index` with `text` as its result, which the cell reads.
 fn Engine.end_nest(mut e: Engine, index: u64, status: u32, text: [u8]) {
-    let n = e.hooks.nests.swap_remove(index)
+    let .Ok(n) = try e.hooks.nests.swap_remove(index) else { return }
     if n.logged { e.cells.logged = n.op }
     let _ = e.answer_cell(n.op, status, text)
     e.cells.logged = 0
@@ -243,12 +243,13 @@ fn Engine.on_nest_hook(mut e: Engine, id: u64, status: u32, bytes: [u8]) -> bool
     e.hooks.nests[index].hook = 0
     let stage = e.hooks.nests[index].stage
     if stage == .Permit {
-        if status == 0 { e.run_hooked(index, .None) } else { e.end_nest(index, 1, if bytes.is_empty() { DENIED.as_bytes() } else { bytes }) }
+        if status == 0 { e.run_hooked(index, .None) } else { e.end_nest(index, 1, if bytes.is_empty() { DENIED } else { bytes }) }
         return true
     }
     let event: core.hooks.Event = if stage == .Pre { .PreToolUse } else { .PostToolUse }
     let outcome = outcome_of(event, status, bytes)
-    let .Some(nested) = read_nested(e.hooks.nests[index].payload) else {
+    let payload = e.hooks.nests[index].payload.clone()
+    let .Some(nested) = read_nested(payload) else {
         e.fail_nested()
         return true
     }
@@ -298,7 +299,7 @@ fn Engine.on_nest_pre(mut e: Engine, index: u64, name: [u8], outcome: core.hooks
             e.hooks.nests[index].stage = .Permit
             e.hooks.nests[index].hook = e.out.op(Op { kind: .Permit, flags: NESTED_FLAG }, e.hooks.nests[index].payload)
         } else {
-            e.end_nest(index, 1, if outcome.reason.is_empty() { DENIED.as_bytes() } else { outcome.reason })
+            e.end_nest(index, 1, if outcome.reason.is_empty() { DENIED } else { outcome.reason[..] })
         },
         .Allow | .Proceed => e.run_hooked(index, .None),
     }
@@ -308,7 +309,7 @@ fn Engine.on_nest_pre(mut e: Engine, index: u64, name: [u8], outcome: core.hooks
 /// operation instead. Returns whether the cancel ends here.
 fn Engine.cancel_nest_hook(mut e: Engine, op: u64) -> bool {
     let .Some(index) = e.hooks.nests.find_index({ n => n.op == op }) else { return false }
-    let n = e.hooks.nests.swap_remove(index)
+    let .Ok(n) = try e.hooks.nests.swap_remove(index) else { return false }
     if n.stage == .Running { return false }
     e.out.cancel(n.hook)
     true
@@ -324,11 +325,11 @@ fn Engine.cancel_nest(mut e: Engine, op: u64) -> bool {
         }
     }
     if e.cells.replays.find_index({ r => r.op == op }) is .Some(at) {
-        e.cells.replays.remove(at)
+        let _ = try e.cells.replays.remove(at)
         return true
     }
     if e.cells.held.find_index({ h => h.op == op }) is .Some(at) {
-        e.cells.held.remove(at)
+        let _ = try e.cells.held.remove(at)
         return true
     }
     let .Some(slot) = e.cells.nested.find_index({ n => n.op == op }) else { return false }
@@ -350,9 +351,9 @@ fn Engine.on_nest_ended(mut e: Engine, op: u64, call_id: [u8], n: u32, name: [u8
     id.push_bytes("/code-")
     core.json.push_uint(mut id, n.to_u64())
     match status {
-        .Cancelled => e.emit_nested_result(id, name, "cancelled", INTERRUPTED.as_bytes()),
+        .Cancelled => e.emit_nested_result(id, name, "cancelled", INTERRUPTED),
         .Failed => e.emit_nested_result(id, name, "failed", result),
-        .Completed => if name == DELEGATED.as_bytes() && landed(result) is .Some(text) {
+        .Completed => if core.harness.same(name, DELEGATED) && landed(result) is .Some(text) {
             e.emit_nested_result(id, name, "completed", text)
         } else {
             e.emit_nested_result(id, name, "completed", result)
@@ -373,7 +374,7 @@ fn landed(result: [u8]) -> Option<Vec<u8>> {
         out.push_bytes(",\"")
         out.push_bytes(name)
         out.push_bytes("\":")
-        match doc.get(core.json.ROOT, name.as_bytes()) {
+        match doc.get(core.json.ROOT, name) {
             .Some(at) => {
                 if doc.kind(at) != .String { return .None }
                 core.json.push_string(mut out, doc.text(at))

@@ -1,6 +1,28 @@
 // Bytes that hold text of the outside, such as header names and lines.
 namespace core.text
 
+/// Where a text lies in a buffer that another value holds. It stays valid while the buffer grows, where a
+/// view would block each write.
+@derive(Copy, Eq)
+pub struct Range {
+    pub start: u32 = 0
+    pub end: u32 = 0
+}
+
+@inline
+pub fn Range.of(r: Range, bytes: [u8]) -> [u8] from { bytes } { bytes[r.start.to_u64()..r.end.to_u64()] }
+
+@inline
+pub fn Range.is_empty(r: Range) -> bool { r.start == r.end }
+
+/// Appends `text` to `out`, and returns where it lies there.
+pub fn put(mut out: Vec<u8>, text: [u8]) -> Range {
+    let start = out.len()
+    out.push_bytes(text)
+    assert out.len() <= std.u32.MAX.to_u64()
+    Range { start: start.to_u32(), end: out.len().to_u32() }
+}
+
 @inline
 fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c | 0x20 } else { c } }
 
@@ -21,3 +43,45 @@ pub fn trim(text: [u8], drop: [u8]) -> [u8] from { text } {
 }
 
 pub fn holds(text: [u8], c: u8) -> bool { std.bytes.find_byte(text, 0, text.len(), c) != text.len() }
+
+/// The part of `text` before its first `mark`, and the part after it when it holds one.
+pub fn cut(text: [u8], mark: u8) -> ([u8], Option<[u8]>) from { text } {
+    let at = std.bytes.find_byte(text, 0, text.len(), mark)
+    if at == text.len() { (text, .None) } else { (text[..at], .Some(text[at + 1..])) }
+}
+
+/// The white space of ASCII.
+pub const SPACES: [u8; 6] = b" \t\n\r\x0b\x0c"
+
+/// Whether `text` holds `part` in any case of its ASCII letters.
+pub fn holds_ignore_case(text: [u8], part: [u8]) -> bool {
+    assert !part.is_empty()
+    if text.len() < part.len() { return false }
+    for at in 0..text.len() - part.len() + 1 {
+        if lower(text[at]) == lower(part[0]) && eq_ignore_case(text[at..at + part.len()], part) { return true }
+    }
+    false
+}
+
+/// `text` in single quotes for a shell, with each quote in it as `'\\''`.
+pub fn shell_quoted(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 2)
+    out.push('\'')
+    let from: u64 = 0
+    while true {
+        let at = std.bytes.find_byte(text, from, text.len(), '\'')
+        out.push_bytes(text[from..at])
+        if at == text.len() { break }
+        out.push_bytes("'\\''")
+        from = at + 1
+    }
+    out.push('\'')
+    out
+}
+
+/// `text` without the bytes `drop` at its start.
+pub fn trim_left(text: [u8], drop: u8) -> [u8] from { text } {
+    let at: u64 = 0
+    while at < text.len() && text[at] == drop { at += 1 }
+    text[at..]
+}

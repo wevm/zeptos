@@ -2,5 +2,5 @@
 Package {
     name: "engine"
     caps: []
-    deps: [Dep { name: "core" }, Dep { name: "harness" }, Dep { name: "reply" }, Dep { name: "schema" }, Dep { name: "cells" }]
+    deps: [Dep { name: "core" }, Dep { name: "reply" }, Dep { name: "schema" }, Dep { name: "cells" }]
 }

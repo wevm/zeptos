@@ -121,7 +121,7 @@ fn Engine.on_turn_hook(mut e: Engine, status: u32, bytes: [u8]) {
             if outcome.decision == .Deny {
                 // Claude Code 2.1.337 sends no model call for a blocked prompt, and its result reads this text before the reason.
                 let text: Vec<u8> = b"UserPromptSubmit operation blocked by hook:\n"
-                text.push_bytes(core.text.cut(outcome.reason, 256 - text.len()))
+                text.push_bytes(core.text.floor_prefix(outcome.reason, 256 - text.len()))
                 e.fail(text)
                 return
             }
@@ -144,11 +144,11 @@ fn Engine.on_turn_hook(mut e: Engine, status: u32, bytes: [u8]) {
             // L10: the blocked stop's reason goes to the model in the next call.
             let segment: Vec<u8> = []
             if e.on(.Claude) {
-                harness.claude.push_stop_feedback(mut segment, outcome.reason)
+                core.harness.claude.push_stop_feedback(mut segment, outcome.reason)
             } else {
                 let part: Vec<u8> = []
-                if e.on(.Codex) { harness.codex.push_hook_text(mut part, .Stop, outcome.reason) } else { harness.generic.push_hook_text(mut part, .Stop, outcome.reason) }
-                e.push_hook_messages(mut segment, .Stop, part, 0)
+                if e.on(.Codex) { core.harness.codex.push_stop(mut part, outcome.reason) } else { core.harness.hooks.push_stop(mut part, outcome.reason) }
+                e.push_hook_messages(mut segment, true, part, 0)
             }
             e.append_message(move segment)
             e.take_steers(.Call)
@@ -166,20 +166,25 @@ fn Engine.join_part(e: Engine, mut list: Vec<u8>, part: [u8]) {
 
 /// What stands between two texts of a list. Claude Code joins them in one message. Elsewhere each is a message of its own, and
 /// no escaped text holds a line feed.
-fn Engine.hook_separator(e: Engine) -> str { if e.on(.Claude) { harness.claude.HOOK_SEPARATOR } else { "\n" } }
+fn Engine.hook_separator(e: Engine) -> str { if e.on(.Claude) { core.harness.claude.HOOK_SEPARATOR } else { "\n" } }
 
 /// Appends each added context as one hook text.
-fn Engine.push_contexts(e: Engine, mut list: Vec<u8>, event: str, tool: [u8], contexts: Vec<Vec<u8>>) {
+fn Engine.push_contexts(e: Engine, mut list: Vec<u8>, event: [u8], tool: [u8], contexts: Vec<Vec<u8>>) {
     for context in contexts { e.push_hook_part(mut list, false, event, tool, context) }
 }
 
 /// Appends one hook text, escaped: a context, or the reason of a block. Only Claude Code labels a text with its event. The
 /// others add a block's reason as they add a context.
-fn Engine.push_hook_part(e: Engine, mut list: Vec<u8>, blocking: bool, event: str, tool: [u8], value: [u8]) {
+fn Engine.push_hook_part(e: Engine, mut list: Vec<u8>, blocking: bool, event: [u8], tool: [u8], value: [u8]) {
     if !list.is_empty() { list.push_bytes(e.hook_separator()) }
-    if e.on(.Claude) { harness.claude.push_hook_text(mut list, blocking, event, tool, value) }
-    else if e.on(.Codex) { harness.codex.push_hook_text(mut list, .Context, value) }
-    else { harness.generic.push_hook_text(mut list, .Context, value) }
+    if e.on(.Claude) {
+        core.harness.claude.push_hook_text(mut list, if blocking { .Blocking } else { .Context }, event, tool, value)
+    } else if e.on(.Codex) {
+        // Codex's developer message holds the text as it is.
+        core.json.push_escaped(mut list, value)
+    } else {
+        core.harness.hooks.push_context(mut list, value)
+    }
 }
 
 /// Keeps the SessionStart texts for the next prompt, without those that history holds (K10). A session that opened again runs its
@@ -198,117 +203,121 @@ fn Engine.add_session_contexts(mut e: Engine, contexts: Vec<Vec<u8>>) {
 /// Whether history holds the SessionStart text `part`, escaped, as a message. A quote inside a text is escaped, so `":"` begins a
 /// message's own text.
 fn Engine.holds_session_text(e: Engine, part: [u8]) -> bool {
-    if e.on(.Claude) { return harness.claude.holds_session_text(e.history, part) }
-    let message: Vec<u8> = b"\":\""
-    message.push_bytes(part)
-    message.push_bytes("\"}")
-    for segment in e.history { if holds(segment, message) { return true } }
-    false
+    if e.on(.Claude) { core.harness.claude.holds_session_text(e.history, part) } else { core.harness.hooks.holds_text(e.history, part) }
 }
 
 /// Whether `segment` is the message that a Stop hook's block added.
 fn Engine.is_stop_feedback(e: Engine, segment: [u8]) -> bool {
-    if e.on(.Claude) { return harness.claude.is_stop_feedback(segment) }
-    let marker = if e.on(.Codex) { harness.codex.STOP_MARKER } else { harness.generic.STOP_MARKER }
-    let at = std.bytes.find(segment, 0, segment.len, marker.as_bytes())
-    // The message is the segment's only one, so its text is the first.
-    at < segment.len && segment[..at].ends_with(b"\":\"")
+    if e.on(.Claude) { return core.harness.claude.is_stop_feedback(segment) }
+    core.harness.hooks.is_marked(segment, if e.on(.Codex) { core.harness.codex.STOP_MARKER } else { core.harness.hooks.STOP_MARKER })
 }
 
-/// The hook texts of `parts`, escaped, as one message each, comma-joined. The first is item `first` of its segment, which the codex
-/// harness writes into its id.
-fn Engine.push_hook_messages(e: Engine, mut out: Vec<u8>, text: harness.HookText, parts: [u8], first: u32) {
-    let n = first
-    let from: u64 = 0
-    while from <= parts.len {
-        let end = std.bytes.find_byte(parts, from, parts.len, '\n')
-        let part = parts[from..end]
-        from = end + 1
-        if n > first { out.push(',') }
-        match e.set.harness {
-            // It may take several items.
-            .Codex => {
-                n = harness.codex.push_hook_message(mut out, e.codex_options(), e.segments_made(), n, text, part)
-                continue
-            },
-            .Grok => push_around(mut out, harness.grok.USER_HEAD, part, "\"}]}"),
-            .Generic => push_around(mut out, "{\"role\":\"user\",\"content\":\"", part, "\"}"),
-            .Gemini => push_around(mut out, "${core.protocol.interactions.USER_HEAD}{\"type\":\"text\",\"text\":\"", part, "\"}]}"),
-            .Claude | .Plain => push_around(mut out, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"", part, "\"}]}"),
-        }
-        n += 1
+/// The hook texts of `parts`, escaped, as one message each, comma-joined. `stop` tells the reason of a Stop hook from a context.
+/// The first is item `first` of its segment, which the codex harness writes into its id.
+fn Engine.push_hook_messages(e: Engine, mut out: Vec<u8>, stop: bool, parts: [u8], first: u64) {
+    let (open, close) = match e.set.harness {
+        .Codex => {
+            core.harness.codex.push_hook_messages(mut out, e.set.session_id, e.segments_made(), first, stop, parts)
+            return
+        },
+        .Grok => (core.harness.grok.TEXT_OPEN, core.harness.grok.TEXT_CLOSE),
+        .Generic => (core.harness.generic.TEXT_OPEN, core.harness.generic.TEXT_CLOSE),
+        .Gemini => (core.harness.gemini.TEXT_OPEN, core.harness.gemini.TEXT_CLOSE),
+        .Claude | .Plain => (USER_OPEN, USER_CLOSE),
     }
+    core.harness.hooks.push_messages(mut out, parts, open, close)
 }
 
-fn push_around(mut out: Vec<u8>, head: str, text: [u8], tail: str) {
-    out.push_bytes(head)
-    out.push_bytes(text)
-    out.push_bytes(tail)
+/// A user message of the Messages API with one text, escaped between the two.
+const USER_OPEN: str = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\""
+const USER_CLOSE: str = "\"}]}"
+
+/// The files of a prompt. Each blob was written by the engine or checked when a journal gave it.
+fn files_of(blob: [u8]) -> Vec<core.attachments.Attachment> from { blob } {
+    match try core.attachments.read_blob(blob) {
+        .Ok(files) => files,
+        .Err(_) => [],
+    }
 }
 
 /// Writes the running request's prompt as a history segment. The note of a cancelled turn and the hooks' texts share it, so a
 /// replay, a summary's cut and a checkpoint take all or none.
 fn Engine.push_prompt(e: Engine, mut out: Vec<u8>) {
     let r = e.requests[e.queue.running.to_u64()]
-    // Claude Code and Codex CLI place the note and the hooks' texts themselves.
-    if e.on(.Claude) {
-        let moved = e.model_switched || e.hand.switched
-            // The first prompt of a session that opened again, maybe on another model or in another directory.
-            || (!e.rules_sent && harness.claude.environment_moved(e.history, e.set.model, e.set.workdir))
-        harness.claude.push_prompt(mut out, e.claude_options(), r.text, r.files, if e.prompts == 0 { .First } else if moved { .Switched } else { .Later })
-        return
+    let files = files_of(r.files)
+    let first = e.prompts == 0
+    let effort = e.effort(e.set.model)
+    match e.set.harness {
+        .Claude => {
+            let moved = e.model_switched || e.hand.switched
+                // The first prompt of a session that opened again, maybe on another model or in another directory.
+                || (!e.rules_sent && core.harness.claude.environment_moved(e.history, e.set.model, e.set.workdir))
+            core.harness.claude.push_prompt(mut out, e.claude_options(effort), r.text, files, if first { .First } else if moved { .Switched } else { .Later })
+        },
+        .Codex => {
+            let options = e.codex_options(effort)
+            if !e.rules_sent { options.sent = .Some(core.harness.codex.sent_rules(e.history)) }
+            core.harness.codex.push_prompt(mut out, options, e.segments_made(), r.text, files, first)
+        },
+        .Grok => core.harness.grok.push_prompt(mut out, e.grok_options(effort), core.harness.grok.Around {
+            moved: first || e.hand.switched,
+            interrupted: e.interrupted,
+            session_context: e.hooks.session_context,
+            prompt_context: e.hooks.prompt_context,
+        }, r.text, files),
+        .Generic => core.harness.generic.push_prompt(mut out, e.around(), r.text, files),
+        .Gemini => core.harness.gemini.push_prompt(mut out, e.around(), r.text, files),
+        .Plain => {
+            if !e.hooks.session_context.is_empty() {
+                e.push_hook_messages(mut out, false, e.hooks.session_context, 0)
+                out.push(',')
+            }
+            e.push_user(mut out, r.text, files)
+            if !e.hooks.prompt_context.is_empty() {
+                out.push(',')
+                e.push_hook_messages(mut out, false, e.hooks.prompt_context, 0)
+            }
+        },
     }
-    if e.on(.Codex) {
-        let options = e.codex_options()
-        if !e.rules_sent { options.sent = harness.codex.sent_rules(e.history) }
-        harness.codex.push_prompt(mut out, options, e.segments_made(), r.text, r.files, e.prompts == 0)
-        return
-    }
-    if e.interrupted && !e.on(.Plain) {
-        e.push_user(mut out, harness.generic.INTERRUPTED.as_bytes(), b"")
-        out.push(',')
-    }
-    if !e.hooks.session_context.is_empty() {
-        e.push_hook_messages(mut out, .Context, e.hooks.session_context, 0)
-        out.push(',')
-    }
-    if e.on(.Grok) { harness.grok.push_prompt(mut out, e.grok_options(), r.text, r.files, e.prompts == 0 || e.hand.switched) } else { e.push_user(mut out, r.text, r.files) }
-    if !e.hooks.prompt_context.is_empty() {
-        out.push(',')
-        e.push_hook_messages(mut out, .Context, e.hooks.prompt_context, 0)
-    }
+}
+
+/// What the running prompt holds beside its text on the harnesses without a place of their own for it.
+fn Engine.around(e: Engine) -> core.harness.generic.Around from { e } {
+    core.harness.generic.Around { interrupted: e.interrupted, session_context: e.hooks.session_context, prompt_context: e.hooks.prompt_context }
 }
 
 /// A session's first prompt of `text`, with the context it carries in the current harness's shape.
 fn Engine.push_first_prompt(e: Engine, mut out: Vec<u8>, text: [u8]) {
+    let effort = e.effort(e.set.model)
     match e.set.harness {
-        .Claude => harness.claude.push_prompt(mut out, e.claude_options(), text, b"", .First),
-        .Codex => harness.codex.push_prompt(mut out, e.codex_options(), e.segments_made(), text, b"", true),
-        .Grok => harness.grok.push_prompt(mut out, e.grok_options(), text, b"", true),
-        .Plain | .Generic | .Gemini => e.push_user(mut out, text, b""),
+        .Claude => core.harness.claude.push_prompt(mut out, e.claude_options(effort), text, [], .First),
+        .Codex => core.harness.codex.push_prompt(mut out, e.codex_options(effort), e.segments_made(), text, [], true),
+        .Grok => core.harness.grok.push_prompt(mut out, e.grok_options(effort), core.harness.grok.Around { moved: true }, text, []),
+        .Plain | .Generic | .Gemini => e.push_user(mut out, text, []),
     }
 }
 
 /// A user message in the protocol's own shape.
-fn Engine.push_user(e: Engine, mut out: Vec<u8>, text: [u8], files: [u8]) {
+fn Engine.push_user(e: Engine, mut out: Vec<u8>, text: [u8], files: [core.attachments.Attachment]) {
     match e.set.harness {
-        .Grok => harness.grok.push_user(mut out, text, files),
-        .Generic => core.protocol.chat.push_user_message(mut out, text, files),
-        .Gemini => core.protocol.interactions.push_user_input(mut out, text, files),
-        .Claude | .Plain | .Codex => core.protocol.messages.push_user_message(mut out, text, files),
+        .Grok => core.harness.grok.push_user(mut out, text, files),
+        .Generic => core.harness.wire.push_chat_user(mut out, text, files),
+        .Gemini => core.harness.wire.push_input_step(mut out, text, files),
+        .Claude | .Plain | .Codex => core.protocol.messages.push_user(mut out, text, files),
     }
 }
 
 /// A steer as its own user message, with what its hooks added.
 fn Engine.push_steer(e: Engine, mut out: Vec<u8>, r: Request) {
-    if e.on(.Codex) { harness.codex.push_steer(mut out, e.codex_options(), e.segments_made(), r.text, r.files) } else { e.push_user(mut out, r.text, r.files) }
+    let files = files_of(r.files)
+    if e.on(.Codex) { core.harness.codex.push_steer(mut out, e.set.session_id, e.segments_made(), r.text, files) } else { e.push_user(mut out, r.text, files) }
     if r.context.is_empty() { return }
     if e.on(.Claude) {
-        harness.claude.push_steer_context(mut out, r.context)
+        core.harness.claude.push_steer_context(mut out, r.context)
     } else {
         // The steer's own message is the segment's item 0.
         out.push(',')
-        e.push_hook_messages(mut out, .Context, r.context, 1)
+        e.push_hook_messages(mut out, false, r.context, 1)
     }
 }
 
@@ -366,7 +375,7 @@ fn Engine.on_pre_outcome(mut e: Engine, index: u64, outcome: core.hooks.Outcome)
             e.deny_call(index, text)
         },
         .Allow => e.permit(index, true),
-        .Ask => if e.set.ask { e.dispatch(index, .Permit) } else { e.deny_call(index, if outcome.reason.is_empty() { DENIED.as_bytes() } else { outcome.reason }) },
+        .Ask => if e.set.ask { e.dispatch(index, .Permit) } else { e.deny_call(index, if outcome.reason.is_empty() { DENIED } else { outcome.reason[..] }) },
         .Proceed => if e.hooks.calls[index].permit { e.dispatch(index, .Permit) } else { e.permit(index, true) },
     }
 }
@@ -384,8 +393,12 @@ fn Engine.on_post_outcome(mut e: Engine, index: u64, outcome: core.hooks.Outcome
 /// The result of a call to `tool` that a PreToolUse hook denied, as text.
 fn Engine.denied_text(e: Engine, tool: [u8], reason: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
-    if e.on(.Claude) { harness.claude.push_denied(mut out, tool, reason) }
-    else if e.on(.Codex) { harness.codex.push_denied(mut out, tool, reason) }
-    else { harness.generic.push_denied(mut out, tool, reason) }
+    if e.on(.Claude) {
+        core.harness.claude.push_denied(mut out, tool, reason)
+    } else if e.on(.Codex) {
+        core.harness.codex.push_denied(mut out, tool, reason)
+    } else {
+        core.harness.hooks.push_denied(mut out, tool, reason)
+    }
     out
 }

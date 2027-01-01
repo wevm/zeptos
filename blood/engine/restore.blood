@@ -215,7 +215,7 @@ fn Engine.restore_values(mut e: Engine, bytes: [u8]) fails { Error } {
         let hand = r.blob(bytes)?
         let key = r.blob(bytes)?
         let value = r.blob(bytes)?
-        if !std.text.is_utf8(hand) || !std.text.is_utf8(key) || !core.json.valid(value) { fail Error.Corrupt }
+        if !std.bytes.is_valid_utf8(hand) || !std.bytes.is_valid_utf8(key) || !core.json.valid(value) { fail Error.Corrupt }
         e.cells.live.merge(hand, key, value)
     }
 }
@@ -441,7 +441,7 @@ fn Engine.restore_row(mut e: Engine, record: core.journal.Record, bytes: [u8]) f
         }
         while !r.at_end(bytes) {
             let segment = r.blob(bytes)?
-            e.comp.state.estimate = e.comp.state.estimate.saturating_add(estimate_tokens(segment))
+            e.comp.state.estimate = e.comp.state.estimate.saturating_add(core.harness.estimate_tokens(segment))
             e.push_segment(segment.to_vec())
         }
         return
@@ -463,7 +463,7 @@ fn Engine.restore_row(mut e: Engine, record: core.journal.Record, bytes: [u8]) f
     e.comp.block_model = stored.writer.to_vec()
     e.comp.state.summary = true
     e.comp.state.estimate = 0
-    for segment in e.history { e.comp.state.estimate = e.comp.state.estimate.saturating_add(estimate_tokens(segment)) }
+    for segment in e.history { e.comp.state.estimate = e.comp.state.estimate.saturating_add(core.harness.estimate_tokens(segment)) }
 }
 
 /// Takes the requests that wait or ended without a turn. A restored turn's request keeps the state its turn gives it. A later
@@ -556,6 +556,6 @@ fn Engine.forget(mut e: Engine) {
     e.prompts = 0
     e.interrupted = false
     e.comp = Compacting { refused: e.comp.refused }
-    e.reply.reset(e.set.harness.protocol(), 0)
+    e.reply.reset(e.set.harness.protocol(), e.chat_tag())
     e.phase = .Idle
 }

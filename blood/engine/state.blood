@@ -167,7 +167,7 @@ const HARNESSES: [(str, Harness); 6] = [
 ]
 
 fn harness_named(name: [u8]) -> Harness fails { Error } {
-    for h in HARNESSES { if h.0.as_bytes() == name { return h.1 } }
+    for h in HARNESSES { if core.harness.same(h.0, name) { return h.1 } }
     fail Error.InvalidCommand
 }
 
@@ -312,7 +312,7 @@ struct Summarizing {
     /// The round the events name: 0 before the turn's first call.
     after: u32
     /// Every attempt's usage, so the summary counts as any model call does.
-    usage: core.compaction.Usage = core.compaction.Usage {}
+    usage: core.price.Usage = core.price.Usage {}
 }
 
 /// What compaction holds between its steps.
@@ -380,12 +380,12 @@ struct Run {
     turn: core.turn.State = core.turn.State {}
     call_index: u32 = 0
     /// The attempts of the current model call. The turn sees the call fail only when they end.
-    attempt: core.retry.State
+    attempt: core.retry.State = core.retry.State {}
     stream: u64 = 0
     /// The model, hold, wait or hook operation whose answer the run waits for, or 0.
     waiting: u64 = 0
     http_status: u16 = 0
-    usage: core.protocol.messages.Usage = core.protocol.messages.Usage {}
+    usage: core.protocol.Usage = core.protocol.Usage {}
     /// The turn's model calls so far at the model's price, in pico-dollars.
     cost: u64 = 0
     /// A failed response's body, and its retry headers as the fetch reported them.
@@ -477,7 +477,7 @@ pub fn Engine.open(limits: Limits) -> Engine fails { Error } {
         queue: core.queue.State { limit: limits.queue.to_u8() },
         run: Run.new([], limits.model_calls),
         stream: Stream.new(limits),
-        reply: reply.Reply.new(limits.reply_bytes, limits.result_bytes, std.math.min(limits.tool_calls, 65_535)),
+        reply: reply.Reply.new(limits.reply_bytes, limits.result_bytes, std.num.min(limits.tool_calls, 65_535)),
         batch: core.tools.Reply { calls: [] },
         log: Journal { state: core.journal.State.new(limits.batch_width(), MAX_NESTS) },
     }

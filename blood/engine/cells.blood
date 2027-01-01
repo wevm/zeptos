@@ -28,7 +28,7 @@ struct Cells {
 fn Cells.any_busy(c: Cells) -> bool { c.live.state.slots.any({ slot => slot.id != 0 && slot.busy }) }
 
 /// New cells get ids above `top`.
-fn Cells.number_after(mut c: Cells, top: u32) { c.live.state.next_id = std.math.max(c.live.state.next_id, top + 1) }
+fn Cells.number_after(mut c: Cells, top: u32) { c.live.state.next_id = std.num.max(c.live.state.next_id, top + 1) }
 
 /// Whether the engine's cells or the hand's run call `index`. On the claude harness a top-level call to a nested tool, the
 /// host's included, gets its refusal there too. The codex harness runs one as a direct call.
@@ -37,7 +37,7 @@ fn Engine.is_cell_call(e: Engine, index: u64) -> bool {
     let name = e.reply.tool_name(index)
     if name == b"exec" || name == b"wait" { return true }
     if !e.on(.Claude) { return false }
-    (e.set.harness_tools && harness.nested_tool(true, e.set.agents, name)) || e.host.tools.any({ t => t.name == name })
+    (e.set.harness_tools && cells.nested_tool(true, e.set.agents, name)) || e.host.tools.any({ t => t.name == name })
 }
 
 /// Whether call `index` runs on the session's hand. Its calls to the host's tools come back to the host as callbacks while it

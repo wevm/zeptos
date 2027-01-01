@@ -19,16 +19,19 @@ fn prompt_digest(text: [u8], files: [u8]) -> u64 {
 fn read_files(c: Command) -> Vec<u8> fails { Error } {
     let .Some(list) = c.member("attachments") else { return [] }
     if c.doc.count(list) > core.attachments.MAX_COUNT { fail Error.InvalidCommand }
-    let out: Vec<u8> = []
+    let files: Vec<core.attachments.Attachment> = []
     let next = c.doc.first(list)
     while next is .Some(at) {
         next = c.doc.next(list, at)
-        let .Some(kind) = core.attachments.kind_of(entry_text(c.doc, at, "media_type", .None)?) else { fail Error.InvalidCommand }
-        let data = entry_text(c.doc, at, "data", .None)?
-        let name = entry_text(c.doc, at, "name", .Some(b""))?
-        if !core.attachments.valid_base64(data) || !std.text.is_utf8(name) { fail Error.InvalidCommand }
-        core.attachments.push(mut out, kind, data, name)
+        let .Some(kind) = core.attachments.kind_of(entry_text(c.doc, at, "media_type")?) else { fail Error.InvalidCommand }
+        let data = entry_text(c.doc, at, "data")?
+        let name = (entry_option(c.doc, at, "name")? ?? "")
+        if !core.attachments.valid_base64(data) || !std.bytes.is_valid_utf8(name) { fail Error.InvalidCommand }
+        files.push(core.attachments.Attachment { kind, data, name, sha256: core.attachments.digest(data) })
     }
+    if files.is_empty() { return [] }
+    let out: Vec<u8> = []
+    core.attachments.push_blob(mut out, files)
     out
 }
 
@@ -36,7 +39,7 @@ fn read_files(c: Command) -> Vec<u8> fails { Error } {
 fn read_meta(c: Command) -> [u8] from { c } fails { Error } {
     let .Some(at) = c.member("meta") else { return b"" }
     let meta = c.doc.raw(at)
-    if c.doc.kind(at) != .Object || meta.len > MAX_META || meta.any(|b| b < 0x20) { fail Error.InvalidCommand }
+    if c.doc.kind(at) != .Object || meta.len() > MAX_META || meta.any(|b| b < 0x20) { fail Error.InvalidCommand }
     meta
 }
 
@@ -247,7 +250,7 @@ fn Engine.report_stored(mut e: Engine, known: u32, model: [u8]) fails { Error } 
     if r.failure.is_empty() {
         e.report_end(known)
     } else {
-        e.out.event(r.id, .RunFailed(core.events.Failed { status: .Failed, model, message: r.failure }))
+        e.out.event(r.id, .RunFailed { status: .Failed, model, message: r.failure, code: .None })
     }
 }
 
@@ -310,7 +313,7 @@ fn Engine.ask_steer(mut e: Engine) {
 fn Engine.on_steer_hook(mut e: Engine, outcome: core.hooks.Outcome) {
     let at = e.asked.steers[e.asked.at].to_u64()
     if outcome.decision == .Deny {
-        e.out.event(e.run.id, .InputBlocked { steer: .Some(e.requests[at].id), reason: outcome.reason })
+        e.out.event(e.run.id, .InputBlocked { steer: e.requests[at].id, reason: outcome.reason })
         let _ = e.asked.steers.try_remove(e.asked.at)
     } else {
         e.asked.at += 1

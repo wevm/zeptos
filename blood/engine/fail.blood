@@ -7,11 +7,11 @@ const MAX_ERROR: u64 = 4_338
 /// The value of a retry header that the fetch reported, one `name: value` on a line.
 fn header_value(head: [u8], name: [u8]) -> Option<[u8]> from { head } {
     let from: u64 = 0
-    while from < head.len {
-        let end = std.bytes.find_byte(head, from, head.len, '\n')
+    while from < head.len() {
+        let end = std.bytes.find_byte(head, from, head.len(), '\n')
         let line = head[from..end]
-        let colon = std.bytes.find(line, 0, line.len, b": ")
-        if colon < line.len && core.text.eq_ignore_case(line[..colon], name) { return .Some(line[colon + 2..]) }
+        let colon = std.bytes.find(line, 0, line.len(), b": ")
+        if colon < line.len() && core.text.eq_ignore_case(line[..colon], name) { return .Some(line[colon + 2..]) }
         from = end + 1
     }
     .None
@@ -30,7 +30,7 @@ const OVERFLOWS: [str; 9] = [
 fn is_overflow(status: u16, body: [u8]) -> bool {
     if status == 413 { return true }
     if status != 400 { return false }
-    for phrase in OVERFLOWS { if core.text.holds_ignore_case(body, phrase.as_bytes()) { return true } }
+    for phrase in OVERFLOWS { if core.text.holds_ignore_case(body, phrase) { return true } }
     false
 }
 
@@ -89,7 +89,7 @@ fn Engine.refused(mut e: Engine) {
     e.attempt_failed(cause, label, body)
 }
 
-fn holds(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len, part) < text.len }
+fn holds(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }
 
 /// The request never got an answer, or the stream broke.
 fn Engine.transport_failed(mut e: Engine, cause: core.retry.Cause, detail: [u8]) {
@@ -103,7 +103,7 @@ fn Engine.transport_failed(mut e: Engine, cause: core.retry.Cause, detail: [u8])
 }
 
 /// The `error_class` of the retrying event.
-fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> str {
+fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> [u8] from { cause } {
     match cause {
         // Codex CLI's `HttpRequest` and `UnexpectedEnd` classes.
         .Transport { timeout, .. } => if e.on_responses() {
@@ -113,7 +113,7 @@ fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> str {
         .Http(http) => match http.status {
             429 => "http_rate_limit",
             529 => "http_overloaded",
-            500..=599 => "http_server",
+            n if n >= 500 && n <= 599 => "http_server",
             _ => "http",
         },
         .StreamError { kind, .. } => if kind == b"overloaded_error" { "stream_overloaded" }
@@ -126,7 +126,7 @@ fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> str {
         // Codex CLI's Responses retry classes.
         .ResponsesHttp(http) => match http.status {
             429 => "https_rate_limit",
-            500..=599 => "https_server",
+            n if n >= 500 && n <= 599 => "https_server",
             _ => "https_rejected",
         },
         .ResponsesEvent { event } => core.retry.responses_event_class(event) ?? "api_failed",
@@ -140,13 +140,13 @@ fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> str {
 /// again or the call fails with `head` and `detail`. Zig cuts a long text at a byte and this at a character, so an
 /// event stays UTF-8.
 fn Engine.attempt_failed(mut e: Engine, cause: core.retry.Cause, head: str, detail: [u8]) {
-    let text: Vec<u8> = head.as_bytes().to_vec()
-    text.push_bytes(core.text.cut(detail, MAX_ERROR - text.len()))
+    let text = std.bytes.of_str(head)
+    text.push_bytes(core.text.floor_prefix(detail, MAX_ERROR - text.len()))
     match core.retry.step(mut e.run.attempt, .Failed(core.retry.classify(cause))) {
         .Wait(wait) => {
             // R6: the host sees the retrying event before the wait starts.
-            e.out.event(e.run.id, .ModelAttemptRetrying {
-                model_call_index: e.run.call_index,
+            e.out.event(e.run.id, .AttemptRetrying {
+                call_index: e.run.call_index,
                 error_class: e.error_class(cause),
                 attempt: wait.attempt,
                 next_attempt: wait.next_attempt,
@@ -196,9 +196,9 @@ fn Engine.overflow(mut e: Engine, head: str, detail: [u8]) {
 fn Engine.replay_overflow(mut e: Engine, head: str, detail: [u8]) {
     e.close_stream()
     match e.compact_step(.Overflow) {
-        .Compact(start) => {
+        .Compact { cut, mode, asking, .. } => {
             e.comp.held.clear()
-            e.start_summary(start)
+            e.start_summary(Start { cut, mode, asking })
         },
         _ => e.fail_with(head, detail),
     }
@@ -207,8 +207,8 @@ fn Engine.replay_overflow(mut e: Engine, head: str, detail: [u8]) {
 /// Fails the run with `head` and `detail`. Zig sends its format in place of a text past 256 bytes, and this sends the
 /// text.
 fn Engine.fail_with(mut e: Engine, head: str, detail: [u8]) {
-    let text: Vec<u8> = head.as_bytes().to_vec()
-    text.push_bytes(core.text.cut(detail, MAX_ERROR))
+    let text = std.bytes.of_str(head)
+    text.push_bytes(core.text.floor_prefix(detail, MAX_ERROR))
     e.fail(text)
 }
 
@@ -235,13 +235,13 @@ fn Engine.end_capped(mut e: Engine) {
     e.end_run(.Failed { message: capped_text(e.limits.model_calls), code: .Some("model_calls") })
 }
 
-fn capped_text(calls: u32) -> Vec<u8> { "the turn reached its model call limit (${calls})".as_bytes().to_vec() }
+fn capped_text(calls: u32) -> Vec<u8> { std.bytes.of_str("the turn reached its model call limit (${calls})") }
 
 const CRASHED: str = "the turn stopped its process 6 times in a row, so it does not run again"
 
 /// Ends the run that stopped its process `MAX_CRASHES` times in a row.
 fn Engine.end_crashed(mut e: Engine) {
-    e.end_run(.Failed { message: CRASHED.as_bytes().to_vec(), code: .Some("crashes") })
+    e.end_run(.Failed { message: std.bytes.of_str(CRASHED), code: .Some("crashes") })
 }
 
 /// Cancels the running turn.
@@ -373,6 +373,7 @@ fn Engine.report(mut e: Engine, end: End) {
     match end {
         .Compacted => {},
         .Completed => e.out.event(e.run.id, .RunCompleted {
+            status: .Completed,
             model: e.set.model,
             input_tokens: e.run.usage.input_tokens,
             output_tokens: e.run.usage.output_tokens,
@@ -380,10 +381,14 @@ fn Engine.report(mut e: Engine, end: End) {
             output: e.run.output,
         }),
         .Cancelled => if !e.comp.manual {
-            e.out.event(e.run.id, .RunFailed(core.events.Failed { status: .Cancelled, model: e.set.model, message: b"cancelled" }))
+            e.out.event(e.run.id, .RunFailed { status: .Cancelled, model: e.set.model, message: b"cancelled", code: .None })
         },
         .Failed { message, code } => if !e.comp.manual {
-            e.out.event(e.run.id, .RunFailed(core.events.Failed { status: .Failed, model: e.set.model, message, code }))
+            let code: Option<[u8]> = match code {
+                .Some(name) => .Some(name),
+                .None => .None,
+            }
+            e.out.event(e.run.id, .RunFailed { status: .Failed, model: e.set.model, message, code })
         },
     }
 }
@@ -399,7 +404,7 @@ fn Engine.release(mut e: Engine, outcome: core.queue.Outcome, finished: bool) {
     e.run.crashed_out = false
     e.phase = .Idle
     // The run sends nothing more, and the next call writes its request again. The hint keeps the longest request.
-    e.request_hint = std.math.max(e.request_hint, e.request.len())
+    e.request_hint = std.num.max(e.request_hint, e.request.len())
     e.out.kept.push(std.mem.take(mut e.request))
     let manual = std.mem.replace(mut e.comp.manual, false)
     if !manual {
@@ -430,10 +435,10 @@ fn Engine.retire(mut e: Engine) -> bool {
         e.requests[i].context = []
     }
     let oldest = e.requests.len().to_u32()
-    for id in e.queue.queue { oldest = std.math.min(oldest, id) }
-    for id in e.queue.steers { oldest = std.math.min(oldest, id) }
-    if e.queue.turn != .Idle { oldest = std.math.min(oldest, e.queue.running) }
-    for s in e.log.stores { if s.what is .Request { ends: .Some(known) } { oldest = std.math.min(oldest, known) } }
+    for id in e.queue.queue { oldest = std.num.min(oldest, id) }
+    for id in e.queue.steers { oldest = std.num.min(oldest, id) }
+    if e.queue.turn != .Idle { oldest = std.num.min(oldest, e.queue.running) }
+    for s in e.log.stores { if s.what is .Request { ends: .Some(known) } { oldest = std.num.min(oldest, known) } }
     if oldest < 2 * REQUEST_WINDOW { return false }
     let k = oldest - REQUEST_WINDOW
     e.requests.drop_front(k.to_u64())

@@ -42,17 +42,10 @@ fn Engine.run_tools(mut e: Engine) {
     let calls: Vec<core.tools.Call> = []
     e.hooks.calls.clear()
     for i in 0..count {
-        let info = e.tool_info(e.reply.tool_name(i))
+        let info = e.effect(e.reply.tool_name(i))
         // An unknown tool is unsafe and, when asking, gated: the host decides what it does.
-        let effect = match info {
-            .Some(known) => known.effect,
-            .None => .External,
-        }
-        let gated = match info {
-            .Some(known) => known.gated,
-            .None => false,
-        }
-        let permit = gated || (e.set.ask && effect != .None)
+        let effect = info ?? .External
+        let permit = e.set.ask && effect != .None
         e.hooks.calls.push(CallHook { permit })
         // T2: calls that only read share a batch without `parallel_tools`. PreToolUse hooks answer in the permit's place,
         // before it.
@@ -84,7 +77,7 @@ fn Engine.keep_batches(mut e: Engine) {
 /// Names the workspace tool each call of the grok harness's catalog runs. History keeps the name the model called.
 fn Engine.resolve_catalog(mut e: Engine) {
     for i in 0..e.reply.calls.len() {
-        if harness.grok.workspace_tool(e.reply.text(e.reply.calls[i].name)) is .Some(tool) { e.reply.set_key(i, tool.as_bytes()) }
+        if core.harness.grok.workspace_tool(e.reply.text(e.reply.calls[i].name)) is .Some(tool) { e.reply.set_key(i, tool) }
     }
 }
 
@@ -93,12 +86,12 @@ fn Engine.resolve_catalog(mut e: Engine) {
 /// (tests/oracle/codex/mcp.json).
 fn Engine.resolve_namespaces(mut e: Engine) {
     for i in 0..e.reply.calls.len() {
-        let namespace = e.reply.namespace(i)
-        if namespace.is_empty() { continue }
-        let key: Vec<u8> = namespace.to_vec()
+        let scope = e.reply.namespace(i)
+        if scope.is_empty() { continue }
+        let key: Vec<u8> = scope.to_vec()
         key.push_bytes(e.reply.tool_name(i))
         for t in e.host.tools {
-            if t.namespace_len != namespace.len || t.codex != key { continue }
+            if t.namespace_len != scope.len() || t.codex != key { continue }
             key = t.name.clone()
             break
         }
@@ -181,7 +174,7 @@ fn Engine.intent_of(e: Engine, index: u64) -> Option<u32> {
         let r = e.log.records[i]
         if r.tag != .Intent || r.kind == .Nested || r.kind.is_call() || r.step < e.log.state.step { continue }
         let stored = e.log.payloads[i]
-        let mine = if stored.is_empty() { r.input == digest } else { stored.starts_with(call[..head]) }
+        let mine = if stored.is_empty() { r.input == digest } else { stored[..].starts_with(call[..head]) }
         if mine { return .Some(i.to_u32()) }
     }
     .None
@@ -201,7 +194,7 @@ fn Engine.call_json(e: Engine, index: u64) -> Vec<u8> {
 
 /// How many bytes of `call_json` come before the input.
 fn Engine.call_head(e: Engine, index: u64) -> u64 {
-    "{\"id\":\"\",\"name\":\"\",\"input\":".len + e.reply.text(e.reply.calls[index].id).len + e.reply.tool_name(index).len
+    "{\"id\":\"\",\"name\":\"\",\"input\":".len() + e.reply.text(e.reply.calls[index].id).len() + e.reply.tool_name(index).len()
 }
 
 /// The input the call runs with: a PreToolUse hook's replacement, or the model's.
@@ -271,7 +264,7 @@ fn Engine.take_verdict(mut e: Engine, index: u64) {
         },
         .Denied { at } => {
             // A journal from before records held denials has none here.
-            let text: Vec<u8> = DENIED.as_bytes().to_vec()
+            let text: Vec<u8> = std.bytes.of_str(DENIED)
             if at is .Some(n) && stored_denial(e.log.payloads[n.to_u64()], index) is .Some(denial) {
                 text = denial.text.to_vec()
                 e.hooks.calls[index].parts.push_bytes(denial.parts)
@@ -285,9 +278,9 @@ fn Engine.take_verdict(mut e: Engine, index: u64) {
 /// The hook texts a call's stored intent holds, escaped. JSON holds no NUL, so one ends the call, and neither do they, so
 /// another ends them.
 fn stored_parts(stored: [u8]) -> [u8] from { stored } {
-    let call = std.bytes.find_byte(stored, 0, stored.len, 0)
-    if call == stored.len { return b"" }
-    stored[call + 1..std.bytes.find_byte(stored, call + 1, stored.len, 0)]
+    let call = std.bytes.find_byte(stored, 0, stored.len(), 0)
+    if call == stored.len() { return b"" }
+    stored[call + 1..std.bytes.find_byte(stored, call + 1, stored.len(), 0)]
 }
 
 /// A denied call that the intent of a later one or the cancelling record holds: its place in the reply, its result, and
@@ -302,8 +295,8 @@ fn read_denial(mut r: Reader, bytes: [u8]) -> Denial from { bytes } fails { Erro
 
 /// The denials that follow the hook texts in a stored intent. In a cancelling record they follow no call and no texts.
 fn denials_in(stored: [u8]) -> [u8] from { stored } {
-    let call = std.bytes.find_byte(stored, 0, stored.len, 0)
-    stored[std.math.min(call + stored_parts(stored).len + 2, stored.len)..]
+    let call = std.bytes.find_byte(stored, 0, stored.len(), 0)
+    stored[std.num.min(call + stored_parts(stored).len() + 2, stored.len())..]
 }
 
 fn stored_denial(stored: [u8], index: u64) -> Option<Denial> from { stored } {
@@ -374,10 +367,8 @@ fn Engine.pump(mut e: Engine) {
 fn Engine.begin_tool_step(mut e: Engine, index: u64, joins: bool) {
     e.reply.calls[index].step = .Some(e.log.state.step)
     // An unknown tool is external, as admission treats it.
-    let kind: core.journal.Kind = match e.tool_info(e.reply.tool_name(index)) {
-        .Some(info) => if info.effect == .External { .External } else { .Safe },
-        .None => .External,
-    }
+    let effect = e.effect(e.reply.tool_name(index)) ?? .External
+    let kind: core.journal.Kind = if effect == .External { .External } else { .Safe }
     let input = std.hash.fnv1a(e.call_json(index))
     let plan = core.journal.step(mut e.log.state, .Begin { kind, input, joins })
     e.carry_journal(plan)
@@ -451,7 +442,7 @@ fn Engine.on_call_op(mut e: Engine, id: u64, status: u32, bytes: [u8]) {
 
 fn Engine.on_tool_answer(mut e: Engine, index: u64, status: u32, bytes: [u8]) {
     match e.batch.calls[index].phase {
-        .Permitting => if status == 0 { e.permit(index, true) } else { e.deny_call(index, if bytes.is_empty() { DENIED.as_bytes() } else { bytes }) },
+        .Permitting => if status == 0 { e.permit(index, true) } else { e.deny_call(index, if bytes.is_empty() { DENIED } else { bytes }) },
         .Running => {
             if e.set.journal && e.reply.calls[index].step is .Some(step) {
                 // The tool step's result rides with the next record.
@@ -535,22 +526,22 @@ fn Engine.write_result(mut e: Engine, index: u64, ok: bool, bytes: [u8], how: Fi
     if !how.replaced && ok {
         let server = e.mcp_server(e.reply.tool_name(index)).to_vec()
         if !server.is_empty() {
-            let .Ok(framed) = try harness.frame_mcp_result(e.on(.Claude), server, bytes) else {
-                e.reply.set_result(index, harness.INVALID_MCP.as_bytes())?
-                return Shown { ok: false, text: .Some(harness.INVALID_MCP.as_bytes().to_vec()) }
+            let .Ok(framed) = try cells.frame_mcp_result(e.on(.Claude), server, bytes) else {
+                e.reply.set_result(index, cells.INVALID_MCP)?
+                return Shown { ok: false, text: .Some(std.bytes.of_str(cells.INVALID_MCP)) }
             }
             e.reply.set_raw(index, framed.json)?
             return Shown { ok: !framed.is_error, text: .Some(framed.json.clone()) }
         }
-        if e.on(.Claude) && e.reply.tool_name(index) == b"Read" && harness.read_blocks(bytes) is .Some(blocks) {
+        if e.on(.Claude) && e.reply.tool_name(index) == b"Read" && cells.read_blocks(bytes) is .Some(blocks) {
             // The Reads of a reply share its room in equal parts, so the order they end in, which a resume may change, decides
             // nothing. A larger file is an error the model reads. `reply_bytes` of the room stay for the other calls.
             let reads: u64 = 0
             for i in 0..e.reply.calls.len() { if e.reply.tool_name(i) == b"Read" { reads += 1 } }
             let room = e.limits.result_bytes.to_u64().saturating_sub(e.limits.reply_bytes.to_u64())
             if blocks.len() > room / reads {
-                e.reply.set_result(index, NO_ROOM.as_bytes())?
-                return Shown { ok: false, text: .Some(NO_ROOM.as_bytes().to_vec()) }
+                e.reply.set_result(index, NO_ROOM)?
+                return Shown { ok: false, text: .Some(std.bytes.of_str(NO_ROOM)) }
             }
             e.reply.set_raw(index, blocks)?
             return Shown { ok, text: .Some(blocks.clone()) }
@@ -559,7 +550,7 @@ fn Engine.write_result(mut e: Engine, index: u64, ok: bool, bytes: [u8], how: Fi
     // The codex harness records a result as Codex CLI records a function output, cut in the middle past its budget, so a host
     // tool's answer larger than the window still leaves room for the turn. The event the host hears keeps the whole text, as
     // Codex's does.
-    if e.on(.Codex) && harness.codex.history_cut(e.set.model, bytes) is .Some(cut) {
+    if e.on(.Codex) && core.harness.codex.history_cut(e.set.model, bytes) is .Some(cut) {
         let text: Vec<u8> = bytes[..cut.head].to_vec()
         text.push_bytes("\u{2026}${cut.removed} ${if cut.chars { "chars" } else { "tokens" }} truncated\u{2026}")
         text.push_bytes(bytes[cut.tail..])
@@ -576,7 +567,7 @@ fn Engine.mcp_server(e: Engine, name: [u8]) -> [u8] from { e } {
     b""
 }
 
-fn Engine.fail_result_size(mut e: Engine) { e.fail("tool results exceeded ${e.limits.result_bytes} bytes".as_bytes()) }
+fn Engine.fail_result_size(mut e: Engine) { e.fail("tool results exceeded ${e.limits.result_bytes} bytes") }
 
 /// Leaves call `index` without a text when a replayed result does not fit, and returns whether the run goes on. The log holds
 /// each result as the tool gave it, so one that a PostToolUse hook shortened can leave no room for itself or for the results
@@ -606,7 +597,7 @@ fn Engine.take_held(mut e: Engine, index: u64) -> bool {
 fn Engine.answer_unrun(mut e: Engine) {
     for i in 0..e.reply.calls.len() {
         // A reply near its limit leaves no room for the text, and the results fill in another.
-        let _ = try e.reply.set_result(i, UNRUN.as_bytes())
+        let _ = try e.reply.set_result(i, UNRUN)
         e.reply.calls[i].is_error = true
     }
     e.append_results()
@@ -616,15 +607,15 @@ fn Engine.answer_unrun(mut e: Engine) {
 fn Engine.append_results(mut e: Engine) {
     let segment: Vec<u8> = []
     match e.set.harness.protocol() {
-        .Responses => e.reply.push_outputs(mut segment, if e.on(.Grok) { b"" } else { e.set.session_id }, e.segments_made()),
+        .Responses => e.reply.push_outputs(mut segment, if e.on(.Grok) { "" } else { e.set.session_id[..] }, e.segments_made()),
         .Chat => e.reply.push_tool_messages(mut segment),
         .Interactions => e.reply.push_step_results(mut segment),
         .Messages => e.reply.push_results(mut segment),
     }
-    let tokens = estimate_tokens(segment)
+    let tokens = core.harness.estimate_tokens(segment)
     e.push_segment(move segment)
     // The results' estimate joins the reply's, counted on the batch's last result.
-    let results = std.math.min(e.reply.calls.len(), 255)
+    let results = std.num.min(e.reply.calls.len(), 255)
     for i in 0..results { let _ = e.compact_step(.Result { tokens: if i + 1 == results { tokens } else { 0 } }) }
 }
 
@@ -645,8 +636,8 @@ fn Engine.tools_finished(mut e: Engine) {
             // The hooks' texts go with the result they are about, which never came.
             e.hooks.calls[i].parts.clear()
             // A running call's own answer may have arrived, but cancel made it unknown.
-            let _ = try e.reply.set_result(i, INTERRUPTED.as_bytes())
-            e.emit_tool_result(i, "cancelled", INTERRUPTED.as_bytes())
+            let _ = try e.reply.set_result(i, INTERRUPTED)
+            e.emit_tool_result(i, "cancelled", INTERRUPTED)
             if e.reply.calls[i].op != 0 { e.cancel_tool(i) }
         }
         e.reply.calls[i].is_error = outcome != .Ok
@@ -683,7 +674,7 @@ fn Engine.local_call(e: Engine) -> Option<u64> { e.reply.calls.find_index(|c| c.
 /// Whether a plain session with agent tools never offered the tool that call `index` names. The host would run a `Bash` call the
 /// model made up, or a call to a plugin's tool.
 fn Engine.is_unoffered(e: Engine, index: u64) -> bool {
-    e.set.agents && e.on(.Plain) && e.tool_info(e.reply.tool_name(index)).is_none()
+    e.set.agents && e.on(.Plain) && e.effect(e.reply.tool_name(index)).is_none()
 }
 
 /// Answers a call that no host gets: malformed arguments, a tool the session never offered, or a `StructuredOutput` call.
@@ -697,7 +688,7 @@ fn Engine.answer_local(mut e: Engine, index: u64) {
         e.on_tool_answer(index, 1, text)
     } else {
         let errors = e.check_output(index)
-        if errors.is_empty() { e.on_tool_answer(index, 0, harness.claude.OUTPUT_ACCEPTED.as_bytes()) } else { e.on_tool_answer(index, 1, errors) }
+        if errors.is_empty() { e.on_tool_answer(index, 0, core.harness.claude.OUTPUT_ACCEPTED) } else { e.on_tool_answer(index, 1, errors) }
     }
 }
 
@@ -712,7 +703,7 @@ fn Engine.unoffered_text(e: Engine, index: u64) -> Vec<u8> {
 /// resumed turn takes it as if the process had stored it.
 fn Engine.answer_cut_output(mut e: Engine, index: u64) {
     let errors = e.check_output(index)
-    if errors.is_empty() { e.take_result(index, true, harness.claude.OUTPUT_ACCEPTED.as_bytes(), Finish {}) } else { e.take_result(index, false, errors, Finish {}) }
+    if errors.is_empty() { e.take_result(index, true, core.harness.claude.OUTPUT_ACCEPTED, Finish {}) } else { e.take_result(index, false, errors, Finish {}) }
 }
 
 /// Checks a `StructuredOutput` call's input against the schema. A valid input is the turn's output (L7), and an invalid one gets
@@ -725,7 +716,7 @@ fn Engine.check_output(mut e: Engine, index: u64) -> Vec<u8> {
 
 /// Claude Code's error text for a structured output that does not follow the schema, or empty for one that does.
 fn Engine.output_errors(e: Engine, input: [u8]) -> Vec<u8> {
-    let errors: Vec<u8> = harness.claude.OUTPUT_MISMATCH.as_bytes().to_vec()
+    let errors: Vec<u8> = std.bytes.of_str(core.harness.claude.OUTPUT_MISMATCH)
     let before = errors.len()
     match try schema.validate(e.set.output_schema, input, mut errors) {
         .Ok(_) => {},

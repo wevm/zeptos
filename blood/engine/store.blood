@@ -66,7 +66,7 @@ struct Journal {
 const MAX_NESTS: u16 = 32
 
 /// The most steps of one batch. A model call is a batch alone, so a host that allows no tool call needs one too.
-fn Limits.batch_width(l: Limits) -> u32 { std.math.clamp(l.tool_calls, 1, 65_535) }
+fn Limits.batch_width(l: Limits) -> u32 { std.num.clamp(l.tool_calls, 1, 65_535) }
 
 /// Forgets the log of a resumed turn that ended.
 fn Journal.forget_turn(mut j: Journal) {
@@ -160,7 +160,7 @@ fn read_key(mut r: Reader, bytes: [u8]) -> Key from { bytes } fails { Error } {
         hand = r.blob(bytes)?
     }
     let id = r.blob(bytes)?
-    if id.is_empty() || !std.text.is_utf8(hand) { fail Error.Corrupt }
+    if id.is_empty() || !std.bytes.is_valid_utf8(hand) { fail Error.Corrupt }
     Key { id, hand, scope, meta }
 }
 
@@ -171,7 +171,7 @@ fn push_tool_result(mut out: Vec<u8>, ok: bool, text: [u8]) {
 }
 
 /// The codes of stop reasons in a stored reply.
-fn stop_code(reason: core.protocol.messages.StopReason) -> u8 {
+fn stop_code(reason: core.protocol.StopReason) -> u8 {
     match reason {
         .Stop => 0,
         .ToolCalls => 1,
@@ -182,11 +182,11 @@ fn stop_code(reason: core.protocol.messages.StopReason) -> u8 {
     }
 }
 
-const STOPS: [core.protocol.messages.StopReason; 6] = [.Stop, .ToolCalls, .Length, .ContentFilter, .Pause, .Other]
+const STOPS: [core.protocol.StopReason; 6] = [.Stop, .ToolCalls, .Length, .ContentFilter, .Pause, .Other]
 
 /// A model call's reply: 1, the stop reason, the usage (input, output, cache read and cache write), the provider's
 /// own reason, and the reply. A resumed turn's compaction checks need the cache tokens, which the estimate counts.
-fn push_reply(mut out: Vec<u8>, r: reply.Reply, reason: core.protocol.messages.StopReason, raw: [u8], usage: core.protocol.messages.Usage) {
+fn push_reply(mut out: Vec<u8>, r: reply.Reply, reason: core.protocol.StopReason, raw: [u8], usage: core.protocol.Usage) {
     out.push(1)
     out.push(stop_code(reason))
     for n in [usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens] { out.push_u64_le(n) }
@@ -194,20 +194,20 @@ fn push_reply(mut out: Vec<u8>, r: reply.Reply, reason: core.protocol.messages.S
     r.push_stored(mut out)
 }
 
-struct StoredReply { reason: core.protocol.messages.StopReason, raw: [u8], usage: core.protocol.messages.Usage }
+struct StoredReply { reason: core.protocol.StopReason, raw: Vec<u8>, usage: core.protocol.Usage }
 
 /// Reads what `push_reply` wrote after its first byte. The reply itself goes into `into`.
-fn read_reply(mut into: reply.Reply, bytes: [u8]) -> StoredReply from { bytes } fails { Error } {
+fn read_reply(mut into: reply.Reply, bytes: [u8]) -> StoredReply fails { Error } {
     let r = Reader { at: 1 }
     let code = r.u8(bytes)?
-    if code.to_u64() >= STOPS.len { fail Error.Corrupt }
-    let usage = core.protocol.messages.Usage {
+    if code.to_u64() >= STOPS.len() { fail Error.Corrupt }
+    let usage = core.protocol.Usage {
         input_tokens: r.u64(bytes)?,
         output_tokens: r.u64(bytes)?,
         cache_read_tokens: r.u64(bytes)?,
         cache_write_tokens: r.u64(bytes)?,
     }
-    let raw = r.blob(bytes)?
+    let raw = r.blob(bytes)?.to_vec()
     if (try into.read_stored(bytes[r.at..])).is_err() { fail Error.Corrupt }
     StoredReply { reason: STOPS[code.to_u64()], raw, usage }
 }
@@ -231,7 +231,7 @@ fn Engine.push_summary_result(e: Engine, mut out: Vec<u8>, s: Summarizing, messa
 
 struct StoredSummary {
     cut: u32
-    usage: core.compaction.Usage
+    usage: core.price.Usage
     server: bool
     /// The model of a provider's block, or empty.
     writer: [u8]
@@ -242,7 +242,7 @@ struct StoredSummary {
 fn read_summary(bytes: [u8]) -> StoredSummary from { bytes } fails { Error } {
     let r = Reader { at: 1 }
     let cut = r.u32(bytes)?
-    let usage = core.compaction.Usage {
+    let usage = core.price.Usage {
         input: r.u64(bytes)?,
         cache_read: r.u64(bytes)?,
         cache_write: r.u64(bytes)?,
@@ -262,7 +262,7 @@ fn read_summary(bytes: [u8]) -> StoredSummary from { bytes } fails { Error } {
 }
 
 /// Sends a record as a `store` operation, whose `stream` names the nested call it ends. Returns its id.
-fn Engine.append(mut e: Engine, move frame: Vec<u8>, what: Stored) -> u64 {
+fn Engine.append(mut e: Engine, move frame: Vec<u8>, move what: Stored) -> u64 {
     e.log.bytes = e.log.bytes.saturating_add(frame.len())
     let stream = match what {
         .Nested { op, .. } => op,
@@ -275,7 +275,7 @@ fn Engine.append(mut e: Engine, move frame: Vec<u8>, what: Stored) -> u64 {
         return id
     }
     let id = e.out.op(op, frame)
-    e.log.stores.push(Store { id, what })
+    e.log.stores.push(Store { id, what: move what })
     id
 }
 
@@ -420,7 +420,7 @@ fn Engine.abandon(mut e: Engine, k: u32) {
     if e.log.state.slots[(k - e.log.state.batch).to_u64()].kind.is_call() {
         frame.push(0)
     } else {
-        push_tool_result(mut frame, false, INTERRUPTED.as_bytes())
+        push_tool_result(mut frame, false, INTERRUPTED)
     }
     e.store_result(k, move frame)
 }
@@ -450,7 +450,7 @@ fn Engine.close_journal(mut e: Engine) {
 fn Engine.checkpoint(mut e: Engine, forgot: bool) {
     if !e.set.journal || e.broken.is_some() { return }
     let size = e.checkpoint_size()
-    if !forgot && e.log.bytes < std.math.max(size, CHECKPOINT_MIN_BYTES) { return }
+    if !forgot && e.log.bytes < std.num.max(size, CHECKPOINT_MIN_BYTES) { return }
     e.write_checkpoint(size)
     e.log.bytes = 0
 }
@@ -476,7 +476,7 @@ fn Engine.write_checkpoint(mut e: Engine, size: u64) {
     let version: u8 = if e.interrupted { CHECKPOINT_VERSION } else if values { 4 } else if files { 3 } else { 2 }
     // `size` bounds the record, so it is written without a copy of history.
     let frame: Vec<u8> = Vec.with_capacity(core.journal.FRAME_BYTES + size)
-    frame.resize(core.journal.FRAME_BYTES, 0)
+    frame.resize_u8(core.journal.FRAME_BYTES, 0)
     frame[12] = CHECKPOINT_RECORD
     frame[13] = version
     frame.push_u32_le(31)
@@ -551,7 +551,7 @@ fn push_values(mut out: Vec<u8>, entries: [cells.Stored]) {
 
 /// The host answered the oldest store.
 fn Engine.on_stored(mut e: Engine, status: u32, bytes: [u8]) {
-    let done = e.log.stores.remove(0)
+    let .Ok(done) = try e.log.stores.remove(0) else { return }
     if status != 0 {
         e.store_failed(bytes)
         return
@@ -660,7 +660,7 @@ fn Engine.carry_journal(mut e: Engine, plan: core.journal.Plan) {
         },
         // J6: the turn fails, and the log keeps it open, so nothing more is appended.
         .Refuse => {
-            let text = "the journal recorded step ${e.log.state.step} of this turn for other input".as_bytes().to_vec()
+            let text = std.bytes.of_str("the journal recorded step ${e.log.state.step} of this turn for other input")
             e.broken = .Some(text.clone())
             e.fail(text)
         },
@@ -707,7 +707,7 @@ fn Engine.yield_at(mut e: Engine, k: u32) {
         return
     }
     e.run.turn = turn
-    e.out.event(e.run.id, .RunYielded { model_call_index: e.run.call_index })
+    e.out.event(e.run.id, .RunYielded { call_index: e.run.call_index })
     e.close_stream()
     e.run.waiting = 0
     e.stop_yielded()
@@ -737,7 +737,7 @@ fn Engine.stop_yielded(mut e: Engine) {
 /// holds no finished record for it, so the request would end twice.
 fn Engine.store_failed(mut e: Engine, reason: [u8]) {
     let text: Vec<u8> = b"the journal store failed: "
-    text.push_bytes(core.text.cut(reason, 200))
+    text.push_bytes(core.text.floor_prefix(reason, 200))
     e.broken = .Some(move text)
     e.log.stores.clear()
     e.run.ending = .None
