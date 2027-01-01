@@ -46,7 +46,12 @@ fn Workspace.read(mut w: Workspace, p: Input) -> Reply needs { fs.Files } fails 
     }
     let real = w.file(file_path)?
     // From here on, an error is the whole answer.
-    match try w.read_text(p, file_path, real) { .Ok(reply) => reply.clone(), .Err(e) => refusal(e.text.clone()) }
+    match try w.read_found(p, file_path, real) { .Ok(reply) => reply.clone(), .Err(e) => refusal(e.text.clone()) }
+}
+
+fn Workspace.read_found(mut w: Workspace, p: Input, file_path: [u8], real: [u8]) -> Reply needs { fs.Files } fails { Failed } {
+    let shown: Option<Reply> = w.media(p, real)?
+    match move shown { .Some(reply) => reply, .None => w.read_text(p, file_path, real)? }
 }
 
 /// The caps of a read, and what the answer says about a larger room.

@@ -1,0 +1,218 @@
+// What Read returns for an image, a PDF or a Jupyter notebook, and the bytes that tell them apart.
+// Ported from src/workspace/media.zig at 1ae7751b, whose comment lists where zeptos departs from Claude
+// Code.
+//
+// A result is one JSON object, `{"content":[...]}`, of the items that Claude Code's Read resolves to in
+// a cell. A text file's result starts with a line number, so no other result starts with `{`.
+namespace workspace.media
+
+/// The largest image, 2 MB in base64.
+pub const MAX_IMAGE_BYTES: u64 = 1_500_000
+/// The largest PDF, 4 MB in base64.
+pub const MAX_PDF_BYTES: u64 = 3_000_000
+/// The largest side of an image. The API refuses a longer one in a request of many images.
+pub const MAX_SIDE: u32 = 2000
+/// The longest PDF that Read sends.
+pub const MAX_PAGES: u64 = 10
+/// The largest PDF whose pages cannot be counted, since its page tree is compressed.
+pub const MAX_UNCOUNTED_BYTES: u64 = 300_000
+
+@derive(Copy, Eq)
+pub enum Format {
+    Png
+    Jpeg
+    Gif
+    Webp
+}
+
+/// The image format that `head`, the first bytes of a file, starts with.
+pub fn format_of(head: [u8]) -> Option<Format> {
+    if std.bytes.starts_with(head, b"\x89PNG\r\n\x1a\n") { return .Some(.Png) }
+    if std.bytes.starts_with(head, b"\xff\xd8\xff") { return .Some(.Jpeg) }
+    if std.bytes.starts_with(head, b"GIF87a") || std.bytes.starts_with(head, b"GIF89a") { return .Some(.Gif) }
+    if std.bytes.starts_with(head, b"RIFF") && head.len() >= 12 && head[8..12] == b"WEBP" { return .Some(.Webp) }
+    .None
+}
+
+@derive(Copy)
+pub struct Size { pub width: u32, pub height: u32 }
+
+pub fn Size.side(s: Size) -> u32 { std.num.max(s.width, s.height) }
+
+fn big(b: [u8], at: u64, count: u64) -> u32 {
+    let v: u32 = 0
+    for i in at..at + count { v = v << 8 | b[i].to_u32() }
+    v
+}
+
+fn little(b: [u8], at: u64, count: u64) -> u32 {
+    let v: u32 = 0
+    for i in 0..count { v = v << 8 | b[at + count - 1 - i].to_u32() }
+    v
+}
+
+/// The size that an image's header names, or none when the header is cut or damaged.
+pub fn size_of(f: Format, b: [u8]) -> Option<Size> {
+    let s: Option<Size> = match f {
+        .Png => if b.len() >= 24 && b[12..16] == b"IHDR" { Option<Size>.Some(Size { width: big(b, 16, 4), height: big(b, 20, 4) }) } else { .None },
+        .Gif => if b.len() >= 10 { Option<Size>.Some(Size { width: little(b, 6, 2), height: little(b, 8, 2) }) } else { .None },
+        .Jpeg => jpeg_size(b),
+        .Webp => webp_size(b),
+    }
+    let found = s?
+    if found.width == 0 || found.height == 0 { .None } else { s }
+}
+
+/// The size in the frame header of a JPEG.
+fn jpeg_size(b: [u8]) -> Option<Size> {
+    let at: u64 = 2
+    // Each segment is a marker and a length of at least 2, so the loop moves on.
+    while at + 9 <= b.len() {
+        if b[at] != 0xFF { return .None }
+        let marker = b[at + 1]
+        if marker == 0xFF {
+            at += 1
+            continue
+        }
+        // The range also holds the Huffman tables, a reserved marker and the arithmetic tables.
+        if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+            return .Some(Size { height: big(b, at + 5, 2), width: big(b, at + 7, 2) })
+        }
+        let len = big(b, at + 2, 2)
+        if len < 2 { return .None }
+        at += 2 + len.to_u64()
+    }
+    .None
+}
+
+/// The size in the first chunk of a WebP: lossy, lossless or extended.
+fn webp_size(b: [u8]) -> Option<Size> {
+    if b.len() < 30 { return .None }
+    let chunk: [u8] = b[12..16]
+    if chunk == b"VP8 " { return .Some(Size { width: little(b, 26, 2) & 0x3FFF, height: little(b, 28, 2) & 0x3FFF }) }
+    if chunk == b"VP8L" {
+        let bits = little(b, 21, 4)
+        return .Some(Size { width: (bits & 0x3FFF) + 1, height: (bits >> 14 & 0x3FFF) + 1 })
+    }
+    if chunk == b"VP8X" { return .Some(Size { width: little(b, 24, 3) + 1, height: little(b, 27, 3) + 1 }) }
+    .None
+}
+
+const BLANK: [u8; 4] = b" \t\r\n"
+
+fn has_prefix(text: [u8], lower: [u8]) -> bool { text.len() >= lower.len() && core.text.eq_ignore_case(text[..lower.len()], lower) }
+
+/// What a file with an image's name holds instead of one.
+pub fn detected(head: [u8]) -> Vec<u8> {
+    if std.bytes.starts_with(head, "%PDF") { return b"PDF document" }
+    let at: u64 = 0
+    while at < head.len() && core.text.holds(BLANK, head[at]) { at += 1 }
+    let text: [u8] = head[at..]
+    let name = if has_prefix(text, "<!doctype html") || has_prefix(text, "<html") {
+        "HTML document"
+    } else if std.bytes.starts_with(text, "<?xml") || std.bytes.starts_with(text, "<svg") {
+        "XML/SVG document"
+    } else if !text.is_empty() && (text[0] == '{' || text[0] == '[') {
+        "JSON/text"
+    } else {
+        ""
+    }
+    let out: Vec<u8> = []
+    if name.is_empty() {
+        out.push_bytes("unrecognized bytes (hex: ")
+        for i in 0..std.num.min(head.len(), 8) {
+            if i > 0 { out.push(' ') }
+            out.push(core.text.hex(head[i] >> 4))
+            out.push(core.text.hex(head[i] & 15))
+        }
+    } else {
+        out.push_bytes(core.text.concat([name, " (starts with \""]))
+        for b in head[..std.num.min(head.len(), 24)] { out.push(if b >= 0x20 && b < 0x7F { b } else { '.' }) }
+        out.push('"')
+    }
+    out.push(')')
+    out
+}
+
+/// How many pages a PDF names in objects that are not compressed. The root of the page tree counts
+/// every page, and each node below it fewer, so the largest count is the PDF's.
+pub fn pages_of(b: [u8]) -> Option<u64> {
+    let most: Option<u64> = .None
+    let at: u64 = 0
+    while at <= b.len() {
+        let end = std.bytes.find(b, at, b.len(), "endobj")
+        let to = std.bytes.find(b, at, end, "stream")
+        if is_tree_node(b, at, to) {
+            let key = std.bytes.find(b, at, to, "/Count")
+            if key < to {
+                let from = key + 6
+                while from < to && core.text.holds(BLANK, b[from]) { from += 1 }
+                let stop = from
+                while stop < to && core.json.is_digit(b[stop]) { stop += 1 }
+                if core.json.plain_uint(b[from..stop], std.u32.MAX.to_u64()) is .Some(n) { most = .Some(std.num.max(most ?? 0, n)) }
+            }
+        }
+        at = end + 6
+    }
+    most
+}
+
+/// Whether a PDF dictionary is a node of the page tree. Its fonts may name types of their own.
+fn is_tree_node(b: [u8], from: u64, to: u64) -> bool {
+    let at = std.bytes.find(b, from, to, "/Type")
+    while at < to {
+        at += 5
+        let name = at
+        while name < to && core.text.holds(BLANK, b[name]) { name += 1 }
+        if std.bytes.starts_with(b[name..to], "/Pages") { return true }
+        at = std.bytes.find(b, at, to, "/Type")
+    }
+    false
+}
+
+/// The content items of one result.
+pub struct Items { out: Vec<u8> = b"{\"content\":[", count: u64 = 0 }
+
+fn Items.open(mut i: Items) {
+    if i.count > 0 { i.out.push(',') }
+    i.count += 1
+}
+
+pub fn Items.text(mut i: Items, value: [u8]) {
+    i.open()
+    i.out.push_bytes("{\"text\":")
+    core.json.push_string(mut i.out, value)
+    i.out.push_bytes(",\"type\":\"input_text\"}")
+}
+
+fn Items.open_image(mut i: Items, f: Format) {
+    i.open()
+    let name = match f { .Png => "png", .Jpeg => "jpeg", .Gif => "gif", .Webp => "webp" }
+    i.out.push_bytes(core.text.concat(["{\"detail\":\"auto\",\"image_url\":\"data:image/", name, ";base64,"]))
+}
+
+/// An image whose base64 is `data`.
+fn Items.encoded(mut i: Items, f: Format, data: [u8]) {
+    i.open_image(f)
+    i.out.push_bytes(data)
+    i.out.push_bytes("\",\"type\":\"input_image\"}")
+}
+
+pub fn Items.image(mut i: Items, f: Format, bytes: [u8]) {
+    i.open_image(f)
+    core.text.push_base64(mut i.out, bytes)
+    i.out.push_bytes("\",\"type\":\"input_image\"}")
+}
+
+pub fn Items.pdf(mut i: Items, bytes: [u8]) {
+    i.open()
+    i.out.push_bytes("{\"file_data\":\"data:application/pdf;base64,")
+    core.text.push_base64(mut i.out, bytes)
+    i.out.push_bytes("\",\"type\":\"input_file\"}")
+}
+
+/// The result, which holds at least one item.
+pub fn Items.finish(move i: Items) -> Vec<u8> {
+    i.out.push_bytes("]}")
+    i.out
+}

@@ -21,3 +21,10 @@ pub fn trim(text: [u8], drop: [u8]) -> [u8] from { text } {
 }
 
 pub fn holds(text: [u8], c: u8) -> bool { std.bytes.find_byte(text, 0, text.len(), c) != text.len() }
+
+/// Appends `bytes` in standard base64 with its padding.
+pub fn push_base64(mut out: Vec<u8>, bytes: [u8]) {
+    let at = out.len()
+    out.resize_u8(at + std.enc.base64_encoded_len(bytes.len(), .Standard), 0)
+    let _ = std.enc.base64_encode_into(bytes, .Standard, mut out[at..])
+}
