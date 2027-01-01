@@ -142,12 +142,13 @@ fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> [u8] from { cause }
 fn Engine.attempt_failed(mut e: Engine, cause: core.retry.Cause, head: str, detail: [u8]) {
     let text = std.bytes.of_str(head)
     text.push_bytes(core.text.floor_prefix(detail, MAX_ERROR - text.len()))
+    let class = e.error_class(cause).to_vec()
     match core.retry.step(mut e.run.attempt, .Failed(core.retry.classify(cause))) {
         .Wait(wait) => {
             // R6: the host sees the retrying event before the wait starts.
             e.out.event(e.run.id, .AttemptRetrying {
                 call_index: e.run.call_index,
-                error_class: e.error_class(cause),
+                error_class: class,
                 attempt: wait.attempt,
                 next_attempt: wait.next_attempt,
                 max_attempts: wait.max_attempts,
