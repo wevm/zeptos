@@ -4,7 +4,10 @@ Package {
     entry: "labs.main"
     caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
+        Dep { name: "follow_lab" },
         Dep { name: "graph" },
+        Dep { name: "inbox_lab" },
+        Dep { name: "journal_lab" },
         Dep { name: "lean" },
         Dep { name: "turn_lab" },
     ]

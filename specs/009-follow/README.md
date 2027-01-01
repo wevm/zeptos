@@ -335,18 +335,18 @@ A witness reaches an upload that goes on after a crash.
 [Follow.lean](lean/Follow.lean) proves the device's side of F3 to F8 for every number of inputs and
 every order of rows: an input leaves only after those before it, a drop needs both facts, a refusal
 needs its cause, and the copy is a prefix of the log. A [differential
-lab](../../tests/labs/follow_model_lab.zig) compares its copy of `step` with the core. Fifteen
+lab](../../tests/labs/follow/model.blood) compares its copy of `step` with the core. Fifteen
 planted faults in the copy each break a proof.
 
 Sixteen planted faults in [Follow.tla](tla/Follow.tla) each violate their law. Four witnesses reach the hard paths: a
 resend answered `existing`, a log row ahead of the journal, a moved brain and a direct admission.
 
-The [lab](../../tests/labs/follow_lab.zig) walks the core along every edge of `follow-lab`,
+The [lab](../../tests/labs/follow/walk.blood) walks the core along every edge of `follow-lab`,
 `follow-tight` and `follow-pair`, and along 1,000 random walks. Fifteen planted faults in the core
 fail it. Twelve of them also fail the simulation. The hosts never reach the other three, and the
 planted table records why.
 
-The [simulation](../../src/sim/follow.zig) runs one to three devices and the fallback on the shipped
+The [simulation](../../bindings/zig/sim/follow.zig) runs one to three devices and the fallback on the shipped
 follower, owner and store in memory. It covers 1,000 seeds, or 8,000 with `-Dfull`, and goes past
 the model:
 
@@ -384,10 +384,10 @@ zig build mutate -Dpackets=sim-follow -Dtla2tools="$TLA2TOOLS_JAR"
 
 ## References
 
-- [Core](../../src/core/follow.zig): `State`, `Event`, `Plan`, `step`
-- [Device rows](../../src/remote/device.zig): `Device`, `add`, `withdraw`, `next`, `uploaded`, `rows`, `show`
-- [Files](../../src/remote/files.zig): `File`, `read`, `named`, and their rows in a store in [Zig](../../src/sdk/files.zig) and [TypeScript](../../bindings/ts/src/internal/Files.ts)
-- Followers in [Zig](../../src/sdk/follow.zig), [TypeScript](../../bindings/ts/src/internal/Follow.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Follow.swift), and the servers in [Zig](../../src/sdk/server.zig) and [TypeScript](../../bindings/ts/src/plugins/server.ts)
+- [Core](../../src/core/follow/follow.blood): `State`, `Event`, `Plan`, `step`
+- [Device rows](../../src/remote/device.blood): `Device`, `add`, `withdraw`, `next`, `uploaded`, `rows`, `show`
+- [Files](../../src/remote/files.blood): `File`, `read`, `named`, and their rows in a store in [Zig](../../bindings/zig/sdk/files.zig) and [TypeScript](../../bindings/ts/src/internal/Files.ts)
+- Followers in [Zig](../../bindings/zig/sdk/follow.zig), [TypeScript](../../bindings/ts/src/internal/Follow.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Follow.swift), and the servers in [Zig](../../bindings/zig/sdk/server.zig) and [TypeScript](../../bindings/ts/src/plugins/server.ts)
 - [Session inbox](../008-inbox/README.md), [journal](../006-journal/README.md) and [prompt queue](../004-queue/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [fence](dst/follow.mutations.json), the [device rows](dst/follow_device.mutations.json) and the [follower](dst/follow_host.mutations.json)
 

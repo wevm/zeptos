@@ -1,0 +1,78 @@
+// What a device does at a state of the model: a copy of each running device's core answers events, also ones that the
+// model has no edge for, and must answer as the model and the laws of specs/009-follow/README.md allow.
+namespace follow_lab
+
+/// A message that no device waits for.
+const OTHER: u64 = 1000
+
+/// Returns what a core answered wrongly.
+fn Lab.probe(lab: Lab) -> Option<str> {
+    for d in 0..lab.cores.len() {
+        if !lab.open[d] { continue }
+        if lab.wrong_next(d) is .Some(wrong) { return .Some(wrong) }
+        if lab.wrong_answer(d) is .Some(wrong) { return .Some(wrong) }
+        // F6: rows past the copy's end leave a gap, and rows that it holds add nothing.
+        let length = lab.copy[d].len().to_u32()
+        let s = lab.cores[d].clone()
+        if core.follow.step(mut s, .Rows { from: length + 1, count: 1 }) != .Read(length) { return .Some("gap") }
+        if core.follow.step(mut s, .Rows { from: 0, count: length }) != .None { return .Some("held rows") }
+        // F7: a refusal of a message that the device no longer waits for says nothing.
+        if core.follow.step(mut s, .Message { seq: OTHER, status: .Refused, ended: false }) != .None { return .Some("old refusal") }
+    }
+    .None
+}
+
+/// F3: the oldest input without an answer, when no message carries it. 0 for none.
+fn Lab.first(lab: Lab, d: u64) -> u64 {
+    for e in 1..lab.config.inputs + 1 {
+        if lab.device(e) != d || lab.ent[(e - 1).to_u64()] != .Pending { continue }
+        let .Some(kept) = entry(lab.cores[d], e) else { continue }
+        if !kept.admitted { return if kept.sent.is_none() { e.to_u64() } else { 0 } }
+    }
+    0
+}
+
+/// What device `d` does next, against what the model lets it do.
+fn Lab.wrong_next(lab: Lab, d: u64) -> Option<str> {
+    let first = lab.first(d)
+    let holding = lab.mine[d] != 0
+    let s = lab.cores[d].clone()
+    let plan = lab.next(mut s, d)
+    let sent = if plan is .Send(id) { id } else { 0 }
+    let admitted = if plan is .Admit(id) { id } else { 0 }
+    if sent != (if !holding && lab.queued() < lab.config.cap { first } else { 0 }) { return .Some("send") }
+    if admitted != (if holding { first } else { 0 }) { return .Some("admit") }
+    // F1, F9: with no holder, the device wakes the server for a holder that stopped, or for an input of its own once its
+    // copy is current.
+    let waits = lab.cores[d].entries.any(|e| !e.admitted) && lab.copy[d].len() == lab.log.len()
+    if (plan == .Wake) != (sent == 0 && !holding && !lab.live && (!lab.clean || waits)) { return .Some("wake") }
+    // F7: the user cannot take back an input whose attempt is under way.
+    if sent + admitted != 0 && core.follow.step(mut s, .Withdraw(sent + admitted)) != .None { return .Some("withdraw") }
+    if sent == 0 { return .None }
+    // F7: a message that got no answer may still land, so an input that this device sent is not refused once the device
+    // is the brain.
+    let _ = core.follow.step(mut s, .Lease(true))
+    if lab.next(mut s, d) != .Admit(sent) { return .Some("admit") }
+    if core.follow.step(mut s, .Denied(sent)) != .None { return .Some("unanswered") }
+    .None
+}
+
+/// What device `d` makes of an answer that does not speak for its input.
+fn Lab.wrong_answer(lab: Lab, d: u64) -> Option<str> {
+    for e in lab.cores[d].entries {
+        // F7, F3: a message that this process did not send says nothing.
+        if !e.admitted && e.sent.is_none() {
+            let s = lab.cores[d].clone()
+            if core.follow.step(mut s, .Sent { id: e.id, seq: OTHER }) != .None { return .Some("old message") }
+            if s.entries.any(|kept| kept.sent == .Some(OTHER)) { return .Some("old message") }
+        }
+        // F7: an input that may have been sent before is never refused by a denied append, and the user cannot take it
+        // back.
+        if !e.fresh {
+            let s = lab.cores[d].clone()
+            if core.follow.step(mut s, .Denied(e.id)) != .None { return .Some("denied") }
+            if core.follow.step(mut s, .Withdraw(e.id)) != .None { return .Some("withdraw") }
+        }
+    }
+    .None
+}

@@ -1,0 +1,36 @@
+// Values that `element` cannot split: numbers between other text, and sequences of records.
+namespace graph
+
+/// The numbers in a text, in their order, such as those of `Claim(1,2)`, `{1, 3}` or `<<1, 2>>`.
+pub fn numbers_in(text: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] >= '0' && text[end] <= '9' { end += 1 }
+        if end > at { out.push(number_of(text[at..end])) }
+        at = end + 1
+    }
+    out
+}
+
+/// The next record of a sequence, such as `e |-> 1, by |-> 0` of `<<[e |-> 1, by |-> 0]>>`. `at` moves past it.
+pub fn next_record(value: [u8], mut at: u64) -> Option<[u8]> from { value } {
+    let start = std.bytes.find_byte(value, at, value.len(), '[')
+    if start == value.len() { return .None }
+    at = std.bytes.find_byte(value, start, value.len(), ']')
+    .Some(value[start + 1..at])
+}
+
+/// The value of a field, a string without its escaped quotes. A name that the record lacks traps.
+pub fn field(record: [u8], name: [u8]) -> [u8] from { record } {
+    let at: u64 = 0
+    while at < record.len() {
+        let arrow = std.bytes.find(record, at, record.len(), b" |-> ")
+        let end = std.bytes.find(record, arrow, record.len(), b", ")
+        if spaceless(record[at..arrow]) == name { return bare(record[arrow + 5..end]) }
+        at = end + 2
+    }
+    assert false
+    record
+}

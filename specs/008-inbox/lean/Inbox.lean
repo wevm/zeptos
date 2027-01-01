@@ -2,7 +2,7 @@
 One process's side of an inbox, for every limit, every number of messages and every length of a
 run. `Inbox.tla` model-checks the laws with at most four processes that have one request each.
 
-`step` is `step` of `bindings/zig/core/inbox.zig`, rule for rule, and `tests/labs/inbox_model_lab.zig`
+`step` is `step` of `src/core/inbox/inbox.blood`, rule for rule, and `tests/labs/inbox/model.blood`
 compares the two. `no_overlap` proves the arithmetic of the lease (`Lease timing` in the chapter),
 which no other check reaches. `Inbox_log.lean` proves what the rows of the log guarantee.
 -/

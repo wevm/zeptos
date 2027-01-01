@@ -1,0 +1,302 @@
+// The inbox core against specs/008-inbox/tla/Inbox.tla. The lab walks `core.inbox.step` along every edge of TLC's state
+// graphs and along seeded random walks. Each process of the model has its own core. The lab rebuilds the world that the
+// model records, which is the lease, the messages and the journal, from the plans alone, since the host acts on nothing
+// else. After each step it compares the two.
+namespace inbox_lab
+
+/// The most processes of a config (`ASSUME P \in 2..4` in the model).
+const MOST: u64 = 4
+
+/// The model's `MsgStates`.
+@derive(Copy, Eq, Show)
+enum Msg { Absent, Queued, Claimed, Handled, Answered, Served, Lost, Refused }
+
+/// The processes and the world. Processes and messages count from 1 in the model, and 0 is none.
+struct Lab {
+    /// The processes of the config.
+    n: u64
+    cores: [core.inbox.State; 4]
+    crashed: [bool; 4] = [false; 4]
+    lease: u32 = 0
+    msg: [Msg; 4] = [Msg.Absent; 4]
+    seq: [u32; 4] = [0; 4]
+    clock: u32 = 1
+    by: [u32; 4] = [0; 4]
+    journal: [bool; 4] = [false; 4]
+    admitted: [u32; 4] = [0; 4]
+    takes: [u32; 4] = [0; 4]
+    bad_release: bool = false
+    crashes: u32 = 0
+    /// The processes whose lease ended by its deadline while they ran.
+    expired: [bool; 4] = [false; 4]
+    /// The claimed message that each holder decided and has not stored, and the plan of the core for it.
+    pending: [u32; 4] = [0; 4]
+    decided: [core.inbox.Plan; 4] = [core.inbox.Plan.None; 4]
+    known: [bool; 4] = [false; 4]
+    seen: [u32; 4] = [0; 4]
+    version: u32 = 0
+}
+
+/// The argument is the config's `Cap`.
+pub fn walk(g: graph.Graph, args: [str]) -> Result<str, str> {
+    if args.len() != 1 || g.initials.len() != 1 { return .Err("the inbox lab takes a graph with one initial state, and Cap") }
+    let cap = graph.number_of(std.bytes.of_str(args[0]))
+    g.conform(1000) { path => replay(g, path, cap) }
+}
+
+fn replay(g: graph.Graph, path: [u32], cap: u32) -> Option<graph.Mismatch> {
+    let start = g.start_of(path)
+    let n = graph.tuple_len(g.text(start, b"pc"))
+    assert n <= MOST
+    let lab = Lab { n, cores: [core.inbox.State { limit: cap }; 4] }
+    if lab.differs(g, start) is .Some(field) { return .Some(graph.Mismatch { at: 0, field, core: lab.shown() }) }
+    for i in 0..path.len() {
+        let wrong = if lab.apply(g.label(path[i])) { lab.differs(g, g.edges[path[i].to_u64()].to) ?? lab.probe() ?? "" } else { "plan" }
+        if !wrong.is_empty() { return .Some(graph.Mismatch { at: i + 1, field: wrong, core: lab.shown() }) }
+    }
+    .None
+}
+
+/// What a report shows of the lab.
+fn Lab.shown(lab: Lab) -> str {
+    let out = "lease=${lab.lease} version=${lab.version} clock=${lab.clock}"
+    for p in 0..lab.n {
+        let s = lab.cores[p]
+        out.push("\n  process ${p + 1}: ${std.text.from_utf8_lossy(lab.pc(p))} active=${s.active} served=${s.served} lost=${s.lost}")
+        out.push(" msg=${lab.msg[p]} by=${lab.by[p]} pending=${lab.pending[p]} admitted=${lab.admitted[p]}")
+    }
+    out
+}
+
+/// The model's `pc` of a process: a crash, or the role of its core.
+fn Lab.pc(lab: Lab, p: u64) -> [u8] { if lab.crashed[p] { return b"crashed" }
+    role_name(lab.cores[p].role)
+}
+
+fn Lab.queued(lab: Lab) -> u32 {
+    let count: u32 = 0
+    for m in 0..lab.n { if lab.msg[m] == .Queued { count += 1 } }
+    count
+}
+
+/// Whether process `p` claimed a message that it has not answered.
+fn Lab.busy(lab: Lab, p: u32) -> bool {
+    for m in 0..lab.n { if lab.msg[m] is .Claimed | .Handled && lab.by[m] == p { return true } }
+    false
+}
+
+/// Carries out the host's part of the plan for request `r`. False when the plan answers no request.
+fn Lab.admit(mut lab: Lab, r: u64, plan: core.inbox.Plan) -> bool {
+    match plan {
+        .Admit => {
+            lab.admitted[r] += 1
+            lab.version += 1
+        },
+        .Existing => {},
+        _ => { return false },
+    }
+    lab.journal[r] = true
+    true
+}
+
+/// Process `p` serves its own request.
+fn Lab.serve(mut lab: Lab, p: u64) -> bool {
+    lab.msg[p] = .Served
+    let plan = core.inbox.step(mut lab.cores[p], .Handle { own: true, known: lab.journal[p] })
+    lab.admit(p, plan)
+}
+
+/// Applies an action of the model. False when a plan contradicts the action.
+fn Lab.apply(mut lab: Lab, label: [u8]) -> bool {
+    let (name, _) = core.text.cut(label, '(')
+    if name == b"Idle" { return true }
+    let args = graph.numbers_in(label)
+    let p = (args[0] - 1).to_u64()
+    if name == b"Acquire" { return lab.acquire(p) }
+    if name == b"ServeLost" { return lab.serve(p) }
+    if name == b"Strand" {
+        lab.msg[p] = .Lost
+        return core.inbox.step(mut lab.cores[p], .Stranded) == .Again
+    }
+    if name == b"Send" { return lab.send(p) }
+    if name == b"Claim" { return lab.claim(p) }
+    if name == b"Handle" {
+        let m = (args[1] - 1).to_u64()
+        lab.pending[p] = args[1]
+        lab.known[p] = lab.journal[m]
+        lab.seen[p] = lab.version
+        lab.decided[p] = core.inbox.step(mut lab.cores[p], .Handle { own: false, known: lab.journal[m] })
+        return lab.decided[p] is .Admit | .Existing
+    }
+    if name == b"Persist" { return lab.persist(p) }
+    if name == b"Expire" {
+        lab.expired[p] = true
+        lab.lease = 0
+        return true
+    }
+    if name == b"Notice" { return core.inbox.step(mut lab.cores[p], .Stopped) == .Stop }
+    if name == b"Answer" {
+        lab.msg[(args[1] - 1).to_u64()] = .Answered
+        return core.inbox.step(mut lab.cores[p], .Answered) == .None
+    }
+    if name == b"Receive" { return core.inbox.step(mut lab.cores[p], .Poll(true)) == .Done }
+    if name == b"Release" {
+        lab.bad_release = lab.bad_release || lab.busy(args[0]) || lab.queued() != 0
+        lab.lease = 0
+        return core.inbox.step(mut lab.cores[p], .Quiet(lab.queued())) == .Release
+    }
+    assert name == b"Crash"
+    lab.crashed[p] = true
+    lab.crashes += 1
+    lab.pending[p] = 0
+    if lab.lease == args[0] { lab.lease = 0 }
+    true
+}
+
+fn Lab.acquire(mut lab: Lab, p: u64) -> bool {
+    // X5: a waiting sender polls before it tries the lease again.
+    if lab.cores[p].role == .Waiting && core.inbox.step(mut lab.cores[p], .Poll(false)) != .TryLease { return false }
+    let mine: core.inbox.Mine = if lab.msg[p] == .Queued { .Queued } else { .Claimed }
+    lab.lease = p.to_u32() + 1
+    match core.inbox.step(mut lab.cores[p], .Lease { acquired: true, mine }) {
+        .Own => lab.serve(p),
+        .Withdraw => {
+            lab.takes[p] += 1
+            lab.serve(p)
+        },
+        .Lost => {
+            lab.msg[p] = .Lost
+            true
+        },
+        _ => false,
+    }
+}
+
+fn Lab.send(mut lab: Lab, p: u64) -> bool {
+    match core.inbox.step(mut lab.cores[p], .Held(lab.queued())) {
+        .Enqueue => {
+            lab.msg[p] = .Queued
+            lab.seq[p] = lab.clock
+            lab.clock += 1
+            lab.by[p] = 0
+            lab.takes[p] = 0
+            true
+        },
+        .InboxFull => {
+            lab.msg[p] = .Refused
+            true
+        },
+        _ => false,
+    }
+}
+
+fn Lab.claim(mut lab: Lab, p: u64) -> bool {
+    // The newest comes first, so a core that takes the first of the list claims the wrong one.
+    let seqs: Vec<u64> = []
+    for back in 0..lab.clock {
+        for m in 0..lab.n { if lab.msg[m] == .Queued && lab.seq[m] == lab.clock - back { seqs.push(lab.seq[m].to_u64()) } }
+    }
+    let .Claim(seq) = core.inbox.step(mut lab.cores[p], .Listed(seqs)) else { return false }
+    for m in 0..lab.n {
+        if lab.msg[m] == .Queued && lab.seq[m].to_u64() == seq {
+            lab.msg[m] = .Claimed
+            lab.by[m] = p.to_u32() + 1
+            lab.takes[m] += 1
+            return true
+        }
+    }
+    false
+}
+
+/// The decided append lands only on the version of the journal that the holder read, as the store's compare-and-set
+/// requires. A refused one stops the holder.
+fn Lab.persist(mut lab: Lab, p: u64) -> bool {
+    let m = (lab.pending[p] - 1).to_u64()
+    let holder = p.to_u32() + 1
+    lab.pending[p] = 0
+    if lab.seen[p] != lab.version {
+        lab.crashed[p] = true
+        if lab.lease == holder { lab.lease = 0 }
+        return true
+    }
+    if lab.msg[m] == .Claimed && lab.by[m] == holder { lab.msg[m] = .Handled }
+    (lab.decided[p] == .Existing) == lab.known[p] && lab.admit(m, lab.decided[p])
+}
+
+/// The first variable of the model that differs. `pc` is the role of a process's core, or a crash. Every other variable
+/// is the world that the plans made. The model sets `badAct` when a process acts without the lease, which no plan shows.
+fn Lab.differs(lab: Lab, g: graph.Graph, s: u32) -> Option<str> {
+    let journal = graph.numbers_in(g.text(s, b"journal"))
+    let expired = graph.numbers_in(g.text(s, b"expired"))
+    for p in 0..lab.n {
+        let pc = lab.pc(p)
+        if graph.element(g.text(s, b"pc"), p) != pc { return .Some("pc") }
+        if graph.element(g.text(s, b"msg"), p) != msg_name(lab.msg[p]) { return .Some("msg") }
+        let numbers: [([u8], u32); 5] = [
+            (b"seq", lab.seq[p]),
+            (b"by", lab.by[p]),
+            (b"admitted", lab.admitted[p]),
+            (b"takes", lab.takes[p]),
+            (b"pending", lab.pending[p]),
+        ]
+        for (name, value) in numbers { if item(g, s, name, p) != value { return .Some(std.text.from_utf8_lossy(name)) } }
+        if journal.any(|r| r.to_u64() == p + 1) != lab.journal[p] { return .Some("journal") }
+        if expired.any(|q| q.to_u64() == p + 1) != lab.expired[p] { return .Some("expired") }
+        if lab.pending[p] == 0 { continue }
+        if graph.flag_of(graph.element(g.text(s, b"known"), p)) != lab.known[p] { return .Some("known") }
+        if item(g, s, b"seen", p) != lab.seen[p] { return .Some("seen") }
+    }
+    if g.number(s, b"version") != lab.version { return .Some("version") }
+    if g.flag(s, b"badAct") { return .Some("badAct") }
+    if g.number(s, b"lease") != lab.lease { return .Some("lease") }
+    if g.number(s, b"clock") != lab.clock { return .Some("clock") }
+    if g.number(s, b"crashes") != lab.crashes { return .Some("crashes") }
+    if g.flag(s, b"badRelease") != lab.bad_release { return .Some("badRelease") }
+    .None
+}
+
+fn item(g: graph.Graph, s: u32, name: [u8], k: u64) -> u32 { graph.number_of(graph.element(g.text(s, name), k)) }
+
+/// Gives a copy of each core the events that the model has no edge for. Returns the one that the core answered wrongly.
+fn Lab.probe(lab: Lab) -> Option<str> {
+    for p in 0..lab.n {
+        if lab.crashed[p] { continue }
+        let before = lab.cores[p]
+        // X1: a lease that the host could not take changes nothing.
+        if before.role is .Idle | .Waiting {
+            let s = before
+            if core.inbox.step(mut s, .Lease { acquired: false }) != .None || s != before { return .Some("a refused lease") }
+        }
+        // X4: the core releases exactly when the model's `Release` may.
+        let holder = p.to_u32() + 1
+        if before.role == .Owning && lab.lease == holder && lab.pending[p] == 0 {
+            let quiet = lab.msg[p] == .Served && !lab.busy(holder) && lab.queued() == 0
+            let s = before
+            if (core.inbox.step(mut s, .Quiet(lab.queued())) == .Release) != quiet { return .Some("quiet") }
+        }
+    }
+    .None
+}
+
+/// The name that both models have for a role.
+fn role_name(role: core.inbox.Role) -> [u8] {
+    match role {
+        .Idle => b"idle",
+        .Waiting => b"waiting",
+        .Owning => b"owning",
+        .Done => b"done",
+    }
+}
+
+fn msg_name(msg: Msg) -> [u8] {
+    match msg {
+        .Absent => b"absent",
+        .Queued => b"queued",
+        .Claimed => b"claimed",
+        .Handled => b"handled",
+        .Answered => b"answered",
+        .Served => b"served",
+        .Lost => b"lost",
+        .Refused => b"refused",
+    }
+}

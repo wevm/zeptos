@@ -1,0 +1,168 @@
+// `inbox.Log` against the executable model in specs/008-inbox/lean/Inbox_log.lean, whose laws hold for every log.
+//
+// The cases are every log of 4 rows from a small set, read from its start and from a base row, and 6,000 seeded logs of
+// up to 200 rows. Seven in eight rows of a seeded log are ones that the protocol could write, so messages are claimed,
+// answered and withdrawn, and the log compacts.
+namespace inbox_lab
+
+/// The time of each view. A lease of a case ends at 0, 1000 or 1001.
+const NOW: u64 = 1000
+
+enum Row {
+    Lease { owner: u32, until: u64, open: Vec<u64> }
+    Msg
+    Claim { seq: u64 }
+    Withdraw { seq: u64 }
+    Answer { seq: u64 }
+    Unread
+    /// The process asks whether it owns the session.
+    Own
+}
+
+/// A log of process 1 and what the lab keeps beside it.
+struct Case {
+    log: inbox.Log
+    /// The message that the process sent.
+    mine: u64
+    /// The messages that a claim row named.
+    claims: Vec<u64> = []
+}
+
+pub fn row_cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    let rows: Vec<Row> = [
+        .Lease { owner: 1, until: 1001, open: [1, 2] },
+        .Lease { owner: 2, until: 1001, open: [] },
+        .Lease { owner: 2, until: 1000, open: [2, 1, 9] },
+        .Lease { owner: 1, until: 0, open: [] },
+        .Msg,
+        .Claim(1),
+        .Claim(2),
+        .Withdraw(2),
+        .Answer(2),
+        .Unread,
+        .Own,
+    ]
+    let starts: [u32; 2] = [0, 2]
+    for start in starts {
+        for a in rows { for b in rows { for c in rows { for d in rows {
+            let case = begin_log(mut lines, start, 2)
+            case.step(mut lines, a)
+            case.step(mut lines, b)
+            case.step(mut lines, c)
+            case.step(mut lines, d)
+            lines.end_case()
+        } } } }
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..6000 {
+        let start = if rng.below(2) == 0 { 0 } else { rng.below(10).to_u32() }
+        let case = begin_log(mut lines, start, start.to_u64() + 1 + rng.below(6))
+        for _ in 0..rng.below(200) + 1 {
+            if rng.below(8) == 0 {
+                case.step(mut lines, rows[rng.below(rows.len())])
+            } else {
+                let row = case.likely(mut rng)
+                case.step(mut lines, row)
+            }
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+/// Process 1 reads from `start`, and `mine` is the message that it sent.
+fn begin_log(mut lines: lean.Lines, start: u32, mine: u64) -> Case {
+    lines.cases.push_bytes("1 $start $mine")
+    let log = inbox.Log.new(b"1", 64)
+    log.begin(start)
+    log.watch(mine)
+    Case { log, mine }
+}
+
+/// The log reads the row. Writes the row and how the log stands in the model's form.
+fn Case.step(mut c: Case, mut lines: lean.Lines, row: Row) {
+    let text: Vec<u8> = []
+    match row {
+        .Lease { owner, until, open } => {
+            lines.cases.push_bytes(" lease:$owner:$until:")
+            push_seqs(mut lines.cases, open)
+            text.push_bytes("{\"lease\":\"$owner\",\"until\":$until,\"open\":[")
+            push_seqs(mut text, open)
+            text.push_bytes("]}")
+        },
+        .Msg => {
+            lines.cases.push_bytes(" msg")
+            text.push_bytes("{\"msg\":{\"type\":\"send\"}}")
+        },
+        .Claim(seq) => {
+            c.claims.push(seq)
+            push_named(mut lines.cases, mut text, "claim", seq)
+        },
+        .Withdraw(seq) => push_named(mut lines.cases, mut text, "withdraw", seq),
+        .Answer(seq) => push_named(mut lines.cases, mut text, "answer", seq),
+        .Unread => {
+            lines.cases.push_bytes(" unread")
+            text.push_bytes("{\"later\":true}")
+        },
+        .Own => {
+            lines.cases.push_bytes(" own")
+            lines.answers.push_bytes("${bit(c.log.owned())} ")
+            return
+        },
+    }
+    c.log.ingest(text)
+    let holder = match c.log.holder(NOW) {
+        .Free => "free",
+        .Mine => "mine",
+        .Other => "other",
+    }
+    let status = match c.status(c.mine) {
+        .Some(.Queued) => "queued",
+        .Some(.Claimed) => "claimed",
+        .Some(.Withdrawn) => "withdrawn",
+        .Some(.Answered) => "answered",
+        .Some(.Lost) => "lost",
+        .None => "none",
+    }
+    lines.answers.push_bytes("${c.log.length},$holder,${bit(c.log.may_lease(NOW, false))},$status,")
+    let waiting = c.waiting()
+    assert waiting.len() == c.log.unclaimed().to_u64()
+    push_seqs(mut lines.answers, waiting)
+    lines.answers.push(' ')
+}
+
+fn push_named(mut case: Vec<u8>, mut text: Vec<u8>, name: str, seq: u64) {
+    case.push_bytes(" $name:$seq")
+    text.push_bytes("{\"$name\":$seq}")
+}
+
+fn Case.status(c: Case, seq: u64) -> Option<inbox.Status> {
+    let (status, _) = c.log.standing(seq)?
+    .Some(status)
+}
+
+/// The messages that wait, which the log lists in the lease row that it would write.
+fn Case.waiting(c: Case) -> Vec<u64> {
+    let row = c.log.lease_row(NOW + 1)
+    let mark = b"\"open\":["
+    let at = std.bytes.find(row, 0, row.len(), mark)
+    assert at < row.len()
+    let out: Vec<u64> = []
+    for seq in graph.numbers_in(row[at + mark.len()..]) { out.push(seq.to_u64()) }
+    out
+}
+
+/// A row that a process of the protocol could write after the rows that the log read.
+fn Case.likely(c: Case, mut rng: std.rand.Rng) -> Row {
+    let open = c.waiting()
+    let claimed: u64 = 0
+    for seq in c.claims { if seq > claimed && c.status(seq) == .Some(.Claimed) { claimed = seq } }
+    let roll = rng.below(16)
+    if roll == 0 { return .Own }
+    if roll < 3 { return .Lease { owner: rng.below(2).to_u32() + 1, until: NOW + rng.below(2), open } }
+    if claimed != 0 && roll < 9 { return .Answer(claimed) }
+    if open.is_empty() || roll < 11 && open.len() < 40 { return .Msg }
+    if roll < 12 { return .Withdraw(open[rng.below(open.len())]) }
+    .Claim(open[0])
+}

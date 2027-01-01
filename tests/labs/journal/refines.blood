@@ -1,0 +1,153 @@
+// What the lab compares in a state. `phase`, `next`, `sp`, `bar` and `stage` are the core's own: steps before its open
+// batch are done, the steps of the batch are its slots, and later steps wait. `made` and `stored` are the records that
+// the plans named and that the store acknowledged, which the core's counts must match. The lab makes every other variable
+// from the plans. A step acts and the turn ends exactly when a plan let it, and the next step begins and the turn
+// finishes exactly when `may_begin` and `may_finish` say so.
+namespace journal_lab
+
+/// The first variable of the model that differs.
+fn Lab.differs(lab: Lab, g: graph.Graph, n: u32) -> Option<str> {
+    if g.flag(n, b"alive") != lab.alive { return .Some("alive") }
+    if g.number(n, b"crashes") != lab.crashes { return .Some("crashes") }
+    if g.flag(n, b"changed") != lab.changed { return .Some("changed") }
+    if g.flag(n, b"cell") != lab.cell { return .Some("cell") }
+    if g.flag(n, b"resumed") != lab.resumed { return .Some("resumed") }
+    for k in 0..lab.config.nested { if item(g, n, b"nruns", k) != lab.nest_runs[k] { return .Some("nruns") } }
+    for k in 0..STEPS.to_u64() {
+        if item(g, n, b"input", k).to_u64() != lab.input[k] { return .Some("input") }
+        if item(g, n, b"runs", k) != lab.runs[k] { return .Some("runs") }
+        if graph.flag_of(graph.element(g.text(n, b"rerun"), k)) != lab.rerun[k] { return .Some("rerun") }
+    }
+    if !same_records(lab.made, g.text(n, b"made")) { return .Some("made") }
+    if !same_records(lab.store, g.text(n, b"stored")) { return .Some("stored") }
+    if !lab.alive { return .None }
+    // A live process never holds a nested call that a crash cut off, since `Resume` ends each at once.
+    if lab.s.cut != 0 { return .Some("cut") }
+    if g.text(n, b"phase") != phase_name(lab.s.phase) { return .Some("phase") }
+    if g.number(n, b"next") != lab.s.step + 1 { return .Some("next") }
+    if g.text(n, b"stage") != stage_name(lab.s.stage) { return .Some("stage") }
+    if lab.s.made.to_u64() != lab.made.len() || lab.s.stored.to_u64() != lab.store.len() { return .Some("counts") }
+    if g.flag(n, b"replied") != lab.s.replied { return .Some("replied") }
+    let running = lab.s.phase == .Running
+    if lab.may_end != (running && lab.s.stage == .Close && lab.made.len() == lab.store.len()) { return .Some("close") }
+    // J12: after a cancel no step acts, and the engine abandons a step that a plan let act. So does a failed run.
+    let stopped = lab.s.cancelling || core.text.contains(g.text(n, b"stop"), b"fail")
+    if lab.steps_differ(g, n, running && !stopped) is .Some(field) { return .Some(field) }
+    if lab.nests_differ(g, n, running && !stopped) is .Some(field) { return .Some(field) }
+    lab.gates_differ(g, n, stopped)
+}
+
+/// The phase and the barrier of each step, and whether it acts. `acts` says that steps may.
+fn Lab.steps_differ(lab: Lab, g: graph.Graph, n: u32, acts: bool) -> Option<str> {
+    for k in 0..STEPS {
+        let at = k.to_u64()
+        let model = graph.element(g.text(n, b"sp"), at)
+        if model != lab.step_phase(k) { return .Some("sp") }
+        if model != b"act" {
+            if lab.may_run[at] { return .Some("act") }
+            continue
+        }
+        let barrier = item(g, n, b"bar", at)
+        if lab.s.slots[(k - lab.s.batch).to_u64()].barrier != barrier { return .Some("bar") }
+        if acts && lab.may_run[at] != (lab.store.len() >= barrier.to_u64()) { return .Some("act") }
+    }
+    .None
+}
+
+/// The model's name for the phase of step `k`.
+fn Lab.step_phase(lab: Lab, k: u32) -> [u8] {
+    if k < lab.s.batch { return b"done" }
+    if k >= lab.s.step { return b"wait" }
+    match lab.s.slots[(k - lab.s.batch).to_u64()].phase {
+        .Wait => b"act",
+        .Act => if k == lab.config.cell_step && lab.watching { b"watch" } else { b"act" },
+        .Done => b"done",
+    }
+}
+
+/// The phase and the barrier of each nested call, and whether it acts.
+fn Lab.nests_differ(lab: Lab, g: graph.Graph, n: u32, acts: bool) -> Option<str> {
+    for k in 0..lab.config.nested {
+        let model = graph.element(g.text(n, b"ns"), k)
+        let .Some(slot) = lab.slot_of[k] else {
+            if model != b"wait" || lab.may_nest[k] { return .Some("ns") }
+            continue
+        }
+        // The slot of a call that is done may serve a later one.
+        let held = lab.s.nests[slot.to_u64()]
+        let nest = if held.ordinal == k { held } else { core.journal.Nest {} }
+        if model != (if nest.phase == .Done { b"done" } else { b"act" }) { return .Some("ns") }
+        if nest.phase == .Done {
+            if lab.may_nest[k] { return .Some("nact") }
+            continue
+        }
+        if nest.barrier != item(g, n, b"nbar", k) { return .Some("nbar") }
+        if acts && lab.may_nest[k] != (lab.store.len() >= nest.barrier.to_u64()) { return .Some("nact") }
+    }
+    .None
+}
+
+/// Whether the next step may begin and the turn may finish, against the guards of the model's `Begin` and `Finish`.
+fn Lab.gates_differ(lab: Lab, g: graph.Graph, n: u32, stopped: bool) -> Option<str> {
+    let steps = lab.s.phase == .Running && lab.s.stage == .Steps
+    // After a cancel the engine, not `may_begin`, holds back the steps (J12). The turn finishes only once this process
+    // began every step that the log holds (J14).
+    if stopped { return if steps && !lab.last_begun() && lab.s.may_finish() { .Some("finish early") } else { .None } }
+    let next = lab.s.step.to_u64()
+    let settled = true
+    for k in 0..next { if graph.element(g.text(n, b"sp"), k) != b"done" { settled = false } }
+    if next < STEPS.to_u64() {
+        let begins = steps && (JOINS[next] || settled)
+        return if lab.s.may_begin(JOINS[next]) != begins { .Some("begin") } else { .None }
+    }
+    for k in 0..lab.config.nested { if graph.element(g.text(n, b"ns"), k) == b"act" { settled = false } }
+    if lab.s.may_finish() != (steps && settled) { .Some("finish") } else { .None }
+}
+
+/// Whether this process began every step that the log it opened holds a record of.
+fn Lab.last_begun(lab: Lab) -> bool { lab.s.log.all(|r| r.kind == .Nested || r.tag is .Cancelling | .Finished || r.step < lab.s.step) }
+
+/// Compares records with a sequence of the model such as
+/// `<<[step |-> 1, type |-> \"intent\", input |-> 1, nest |-> 0]>>`. The input of the model's finished record means
+/// nothing. A record's offset is the place of its step in the batch. The record of a nested call has `nest` n, numbered
+/// from 1 in the order in which the calls began, and the core's holds its ordinal, n - 1, as its input.
+fn same_records(records: [core.journal.Record], value: [u8]) -> bool {
+    let at: u64 = 0
+    for r in records {
+        let .Some(model) = graph.next_record(value, mut at) else { return false }
+        if graph.number_of(graph.field(model, b"step")) != r.step + 1 { return false }
+        if graph.field(model, b"type") != type_name(r.tag) { return false }
+        let nest = graph.number_of(graph.field(model, b"nest"))
+        if (nest > 0) != (r.kind == .Nested) { return false }
+        if nest > 0 {
+            if r.input != (nest - 1).to_u64() || r.offset != 0 { return false }
+        } else if r.tag is .Finished | .Cancelling {
+            if r.offset != 0 { return false }
+        } else {
+            if r.input != graph.number_of(graph.field(model, b"input")).to_u64() { return false }
+            if r.kind != KINDS[r.step.to_u64()] || r.offset != OFFSETS[r.step.to_u64()] { return false }
+        }
+    }
+    graph.next_record(value, mut at) is .None
+}
+
+fn type_name(tag: core.journal.Type) -> [u8] {
+    match tag {
+        .Intent => b"intent",
+        .Result => b"result",
+        .Interrupted => b"interrupted",
+        .Finished => b"finished",
+        .Cancelling => b"cancelling",
+    }
+}
+
+fn phase_name(phase: core.journal.Phase) -> [u8] {
+    match phase {
+        .Running => b"running",
+        .Finished => b"finished",
+        .Refused => b"refused",
+        .Yielded => b"yielded",
+    }
+}
+
+fn stage_name(stage: core.journal.Stage) -> [u8] { if stage == .Steps { b"steps" } else { b"close" } }

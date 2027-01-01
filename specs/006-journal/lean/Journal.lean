@@ -5,7 +5,7 @@ size and every sequence of crashes. `Journal.tla` model-checks the laws with at 
 
 `step` and `fold` are `step` and `fold` of `src/core/journal`, rule for rule, over lists in
 place of arrays. `fold` reads a log with `scan`, one record at a time, so what holds of a log holds
-of each start of it, which is what a crash leaves. `tests/labs/journal_model_lab.zig` compares both
+of each start of it, which is what a crash leaves. `tests/labs/journal/model.blood` compares both
 with the Zig code.
 -/
 
@@ -396,7 +396,7 @@ def run (w : World) (ms : List Move) : World := ms.foldl move w
 
 `lean --run Journal.lean CASES` reads one case per line. `t CAP NESTS EAGER` starts a turn, and its
 events follow, a crash too. `f CAP NESTS` reads a log. The model prints the plan and the state after
-each event, and `tests/labs/journal_model_lab.zig` compares them with the Zig core's. -/
+each event, and `tests/labs/journal/model.blood` compares them with the core's. -/
 
 def kindOf : String → Option Kind
   | "m" => some .model
@@ -527,7 +527,7 @@ def main (args : List String) : IO Unit := do
 
 /-! # Proofs
 
-`tools/lean.zig` runs the model above without the proofs below, which `zig build proofs` checks. -/
+`tests/labs/lean` runs the model above without the proofs below, which `zig build proofs` checks. -/
 
 /-! ## What an accepted log says -/
 

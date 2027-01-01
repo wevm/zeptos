@@ -41,6 +41,9 @@ fn run(args: [str]) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } fa
 
 fn walk(packet: str, g: graph.Graph, args: [str]) -> Result<str, str> {
     match packet {
+        "follow" => follow_lab.walk(g, args),
+        "inbox" => inbox_lab.walk(g, args),
+        "journal" => journal_lab.walk(g, args),
         "turn" => turn_lab.walk(g, args),
         _ => .Err("no lab $packet"),
     }
@@ -49,6 +52,10 @@ fn walk(packet: str, g: graph.Graph, args: [str]) -> Result<str, str> {
 /// The cases of a Lean comparison.
 fn cases(name: str) -> Option<lean.Lines> {
     match name {
+        "follow" => .Some(follow_lab.cases()),
+        "inbox" => .Some(inbox_lab.cases()),
+        "inbox_log" => .Some(inbox_lab.row_cases()),
+        "journal" => .Some(journal_lab.cases()),
         "turn" => .Some(turn_lab.cases()),
         _ => .None,
     }
