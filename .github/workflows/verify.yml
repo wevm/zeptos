@@ -42,12 +42,12 @@ jobs:
           # One protocol family each, whose sizes bench checks.
           - name: families-1
             outputs: |
-              library x86_64-linux-musl+anthropic
-              library x86_64-linux-musl+openai
+              library x86_64-linux-gnu+anthropic
+              library x86_64-linux-gnu+openai
           - name: families-2
             outputs: |
-              library x86_64-linux-musl+chat
-              library x86_64-linux-musl+gemini
+              library x86_64-linux-gnu+chat
+              library x86_64-linux-gnu+gemini
           - name: families-wasm
             outputs: |
               wasm engine-anthropic
@@ -214,7 +214,7 @@ jobs:
       - name: Restore libraries
         uses: ./.github/actions/outputs
         with:
-          names: '{zembed-linux-musl,library-linux-musl,families-*,wasm-*}'
+          names: '{zembed-linux*,library-linux-musl,families-*,wasm-*}'
 
       - name: Check budgets
         run: '"$ZIG" build bench -Drounds=10 -Dwasm-opt="$WASM_OPT" --summary failures'

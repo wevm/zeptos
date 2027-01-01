@@ -955,10 +955,10 @@ pub fn build(b: *std.Build) void {
     // measured 1,420,552 bytes here and 1,549,832 on a CI runner.
     var bench_query = target.query;
     bench_query.cpu_model = .baseline;
+    const embed_target = b.resolveTargetQuery(bench_query);
     // A Linux release is static, on musl. The system's libc would add 1.6 MB to each process.
     if (target.result.os.tag == .linux) bench_query.abi = .musl;
-    const bench_target = b.resolveTargetQuery(bench_query);
-    const bench_zeptos = zeptosFor(b, bench_target, .ReleaseSafe, all_families);
+    const bench_zeptos = zeptosFor(b, b.resolveTargetQuery(bench_query), .ReleaseSafe, all_families);
     const bench_mock = mockFor(b, "zeptos-mock", target, .ReleaseSafe, true);
     const bench_exe = hostTool(b, "bench", "bench/bench.zig", &.{});
     const bench_run = b.addRunArtifact(bench_exe);
@@ -972,7 +972,8 @@ pub fn build(b: *std.Build) void {
         bench_run.addArg(if (std.mem.eql(u8, module[0], "engine")) "--wasm" else b.fmt("--{s}-wasm", .{std.mem.replaceOwned(u8, b.allocator, module[0], "_", "-") catch @panic("OOM")}));
         bench_run.addFileArg(file);
     }
-    // One build per protocol family, for embedders that link one: size rows only.
+    // One build per protocol family, for embedders that link one beside their own libc: size rows only. No release
+    // holds one.
     const one = [_]struct { []const u8, Families }{
         .{ "anthropic", .{ .anthropic = true, .openai = false, .chat = false, .gemini = false } },
         .{ "openai", .{ .anthropic = false, .openai = true, .chat = false, .gemini = false } },
@@ -981,7 +982,7 @@ pub fn build(b: *std.Build) void {
     };
     for (one) |family| {
         bench_run.addArg(b.fmt("--zeptos-{s}", .{family[0]}));
-        bench_run.addArtifactArg(zeptosFor(b, bench_target, .ReleaseSafe, family[1]));
+        bench_run.addArtifactArg(zeptosFor(b, embed_target, .ReleaseSafe, family[1]));
         bench_run.addArg(b.fmt("--wasm-{s}", .{family[0]}));
         bench_run.addFileArg(wasmModule(b, wasm_opt, b.fmt("engine-{s}", .{family[0]})));
     }
@@ -1859,7 +1860,7 @@ fn zeptosWith(b: *std.Build, name: []const u8, modules: Modules, strip: bool, sa
     const options = b.addOptions();
     options.addOption(bool, "counted_task_ids", counted_task_ids);
     options.addOption(bool, "park_agents", counted_task_ids);
-    return b.addExecutable(.{
+    const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{
             .root_source_file = b.path("bindings/zig/cli/main.zig"),
@@ -1878,6 +1879,14 @@ fn zeptosWith(b: *std.Build, name: []const u8, modules: Modules, strip: bool, sa
             },
         }),
     });
+    // Zig exports each function of the libc that it holds, such as `acos`, and compiles them as one section, so
+    // without sections of their own none could leave: 60 KB on musl.
+    if (strip) {
+        program.link_function_sections = true;
+        program.link_data_sections = true;
+        program.link_gc_sections = true;
+    }
+    return program;
 }
 
 /// The name that tools/library.sh has for `target`, or the system's for one that it lacks.
