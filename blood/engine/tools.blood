@@ -1,0 +1,455 @@
+// What a host adds to a session's tools: its own tools, its MCP servers, the sandbox, and the
+// providers and labels of `spawn_agent`. Each is rendered once here, so a request writes only bytes.
+namespace engine
+
+/// A tool the host defines.
+struct HostTool {
+    name: Vec<u8>
+    effect: harness.Effect
+    /// The MCP server that serves it, or empty.
+    server: Vec<u8>
+    /// An MCP tool's namespace and function name as the codex harness sends them, joined.
+    codex: Vec<u8>
+    namespace_len: u64 = 0
+}
+
+struct McpServer { name: Vec<u8>, instructions: Vec<u8> }
+
+/// The host's tools and their form in each kind of request.
+struct HostTools {
+    tools: Vec<HostTool> = []
+    /// In name order.
+    servers: Vec<McpServer> = []
+    messages: Vec<u8> = []
+    /// Responses function objects, with one namespace tool for each MCP server.
+    functions: Vec<u8> = []
+    /// The same with each MCP tool as a function under its host name, for a model whose API reads no
+    /// namespace tool.
+    flat: Vec<u8> = []
+    chat: Vec<u8> = []
+    interactions: Vec<u8> = []
+    /// The entries of the host's tools in the description of `exec`, escaped, the MCP tools' last.
+    nested: Vec<u8> = []
+    nested_direct: u64 = 0
+    /// The sandbox's entry there.
+    sandbox: Vec<u8> = []
+    /// What `exec` declares: the sandbox when it applies, then `nested`.
+    code_nested: Vec<u8> = []
+    code_nested_direct: u64 = 0
+    /// `ALL_TOOLS` in a codex cell.
+    all_tools: Vec<u8> = []
+    fields: harness.AgentFields = harness.AgentFields {}
+}
+
+/// One tool as a command lists it.
+struct Offer { name: Vec<u8>, description: Vec<u8>, effect: harness.Effect, server: Vec<u8>, schema: Vec<u8> }
+
+/// An `ALL_TOOLS` entry before it is written: a global name and an escaped description.
+struct Listed { name: Vec<u8>, escaped: Vec<u8> }
+
+fn read_offers(c: Command, list: u32) -> Vec<Offer> fails { Error } {
+    let out: Vec<Offer> = []
+    let next = c.doc.first(list)
+    while next is .Some(at) {
+        next = c.doc.next(list, at)
+        let schema = match c.doc.get(at, b"input_schema") {
+            .Some(s) => s,
+            .None => fail Error.InvalidCommand,
+        }
+        if c.doc.kind(schema) != .Object { fail Error.InvalidCommand }
+        let .Some(effect) = harness.parse_effect(entry_text(c.doc, at, "effect", .Some(b"external"))?) else {
+            fail Error.InvalidCommand
+        }
+        out.push(Offer {
+            name: entry_text(c.doc, at, "name", .None)?.to_vec(),
+            description: entry_text(c.doc, at, "description", .None)?.to_vec(),
+            effect,
+            server: entry_text(c.doc, at, "server", .Some(b""))?.to_vec(),
+            schema: minified(c.doc.raw(schema)),
+        })
+    }
+    out
+}
+
+/// JSON without the space between its tokens. A schema is never decoded, so it reaches the model as the
+/// host wrote it, spellings of numbers included.
+fn minified(json: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(json.len)
+    let quoted = false
+    let escaped = false
+    for c in json {
+        if quoted {
+            quoted = escaped || c != '"'
+            escaped = !escaped && c == '\\'
+        } else if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            continue
+        } else {
+            quoted = c == '"'
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// Whether a harness of this build has a tool named `name`, which a host then cannot define.
+fn is_harness_tool(name: [u8]) -> bool {
+    (Harness.Claude.linked() && (harness.claude.tool_info(name, false).is_some() || harness.claude.tool_info(name, true).is_some()))
+        || (Harness.Codex.linked() && (harness.codex.tool_info(name, true, false).is_some() || harness.codex.tool_info(name, false, true).is_some()))
+        || (Harness.Grok.linked() && harness.grok.workspace_tool(name).is_some())
+        || (Harness.Generic.linked() && harness.generic.tool_info(name).is_some())
+        || (Harness.Gemini.linked() && harness.gemini.tool_info(name).is_some())
+}
+
+/// The tool's own name in an MCP tool name `mcp__<server>__<tool>`.
+fn mcp_tool_name(name: [u8], server: [u8]) -> Option<[u8]> from { name } {
+    if !name.starts_with(b"mcp__") || !name[5..].starts_with(server) { return .None }
+    let rest = name[5 + server.len..]
+    if rest.starts_with(b"__") { .Some(rest[2..]) } else { .None }
+}
+
+/// Appends `name` as Codex CLI exposes an MCP name to the Responses API: each character outside
+/// `[A-Za-z0-9_]` becomes `_`, and an empty name is `_` (`sanitize_responses_api_tool_name`,
+/// codex-rs/codex-mcp/src/mcp/mod.rs at rust-v0.174.0).
+fn push_codex_name(mut out: Vec<u8>, name: [u8]) {
+    let from = out.len()
+    for c in name {
+        // Codex replaces a whole character, so a UTF-8 sequence becomes one `_`.
+        if c & 0xc0 == 0x80 { continue }
+        out.push(if std.text.is_ascii_alphanumeric(c) || c == '_' { c } else { '_' })
+    }
+    if out.len() == from { out.push('_') }
+}
+
+fn HostTools.instructions(h: HostTools, server: [u8]) -> [u8] from { h } {
+    for m in h.servers { if m.name == server { return std.bytes.trim_ascii(m.instructions) } }
+    b""
+}
+
+/// Takes the host's tools, all or none.
+fn HostTools.set_tools(mut h: HostTools, offers: Vec<Offer>) fails { Error } {
+    let next = HostTools {}
+    let mcp_nested: Vec<u8> = []
+    let mcp_functions: Vec<(u64, Vec<u8>)> = []
+    let listed: Vec<Listed> = []
+    for i in 0..offers.len() {
+        let o = offers[i]
+        if o.name.is_empty() || is_harness_tool(o.name) { fail Error.InvalidCommand }
+        let mcp = !o.server.is_empty()
+        if mcp {
+            // An MCP tool is named as Claude Code names it, after a server that `servers` declares.
+            if !SERVES_CELLS || !h.servers.any(|m| m.name == o.server) { fail Error.InvalidCommand }
+            let .Some(own) = mcp_tool_name(o.name, o.server) else { fail Error.InvalidCommand }
+            if own.is_empty() { fail Error.InvalidCommand }
+        }
+        if i > 0 { next.messages.push(',') }
+        push_tool(mut next.messages, "{\"name\":", o.name, o.description, ",\"input_schema\":", o.schema)
+        let codex: Vec<u8> = []
+        let namespace_len: u64 = 0
+        if Harness.Codex.linked() {
+            if !next.flat.is_empty() { next.flat.push(',') }
+            push_tool(mut next.flat, FUNCTION, o.name, o.description, UNSTRICT, o.schema)
+            if mcp {
+                codex.push_bytes("mcp__")
+                push_codex_name(mut codex, o.server)
+                namespace_len = codex.len()
+                push_codex_name(mut codex, mcp_tool_name(o.name, o.server) ?? b"")
+                let function: Vec<u8> = []
+                push_tool(mut function, FUNCTION, codex[namespace_len..], o.description, UNSTRICT, o.schema)
+                mcp_functions.push((i, move function))
+                listed.push(h.listing(o)?)
+            } else {
+                if !next.functions.is_empty() { next.functions.push(',') }
+                push_tool(mut next.functions, FUNCTION, o.name, o.description, UNSTRICT, o.schema)
+            }
+        }
+        if Harness.Generic.linked() {
+            if i > 0 { next.chat.push(',') }
+            push_tool(mut next.chat, "{\"type\":\"function\",\"function\":{\"name\":", o.name, o.description, ",\"parameters\":", o.schema)
+            next.chat.push('}')
+        }
+        if Harness.Gemini.linked() {
+            if i > 0 { next.interactions.push(',') }
+            // `FunctionT` of `@google/genai` 3.12.0.
+            push_tool(mut next.interactions, FUNCTION, o.name, o.description, ",\"parameters\":", o.schema)
+        }
+        if SERVES_CELLS {
+            let entry: Vec<u8> = b"\n\n"
+            if (try core.declaration.push_entry(mut entry, o.name, o.description, o.schema, !mcp)).is_err() { fail Error.InvalidCommand }
+            if mcp { core.json.push_escaped(mut mcp_nested, entry) } else { core.json.push_escaped(mut next.nested, entry) }
+        }
+        next.tools.push(HostTool { name: o.name.clone(), effect: o.effect, server: o.server.clone(), codex: move codex, namespace_len })
+    }
+    h.push_namespaces(mut next.functions, next.tools, mut mcp_functions)?
+    next.nested_direct = next.nested.len()
+    next.nested.push_bytes(mcp_nested)
+    push_listing(mut next.all_tools, mut listed)
+    h.tools = move next.tools
+    h.messages = move next.messages
+    h.functions = move next.functions
+    h.flat = move next.flat
+    h.chat = move next.chat
+    h.interactions = move next.interactions
+    h.nested = move next.nested
+    h.nested_direct = next.nested_direct
+    h.all_tools = move next.all_tools
+}
+
+const FUNCTION: str = "{\"type\":\"function\",\"name\":"
+const UNSTRICT: str = ",\"strict\":false,\"parameters\":"
+
+fn push_tool(mut out: Vec<u8>, head: str, name: [u8], description: [u8], key: str, schema: [u8]) {
+    out.push_bytes(head)
+    core.json.push_string(mut out, name)
+    out.push_bytes(",\"description\":")
+    core.json.push_string(mut out, description)
+    out.push_bytes(key)
+    out.push_bytes(schema)
+    out.push('}')
+}
+
+/// An MCP tool's `ALL_TOOLS` entry: its global name, and its description, its server's instructions and
+/// its declaration, as Codex CLI 0.174.0 lists one (tests/oracle/codex/mcp.json). Without instructions
+/// their part drops, as Codex adds no empty namespace prefix (`IndirectNamespacePrefixes`,
+/// codex-rs/tools/src/indirect_namespace_prefixes.rs).
+fn HostTools.listing(h: HostTools, o: Offer) -> Listed fails { Error } {
+    let declaration: Vec<u8> = []
+    if (try core.declaration.push_declaration_of(mut declaration, o.name, o.schema, "CallToolResult")).is_err() { fail Error.InvalidCommand }
+    let instructions = h.instructions(o.server)
+    let out: Vec<u8> = []
+    if instructions.is_empty() {
+        core.json.push_escaped(mut out, o.description)
+        out.push_bytes("\\n\\n")
+        core.json.push_escaped(mut out, declaration)
+    } else {
+        harness.codex.push_all_tools_entry(mut out, o.description, instructions, declaration)
+    }
+    Listed { name: core.declaration.global_name(o.name), escaped: move out }
+}
+
+/// Appends the `ALL_TOOLS` entries as a JSON array in name order, or nothing for none.
+fn push_listing(mut out: Vec<u8>, mut listed: Vec<Listed>) {
+    if listed.is_empty() { return }
+    std.slice.sort_by(mut listed, |a, b| std.bytes.cmp(a.name, b.name))
+    for i in 0..listed.len() {
+        out.push_bytes(if i == 0 { "[{\"name\":" } else { ",{\"name\":" })
+        core.json.push_string(mut out, listed[i].name)
+        out.push_bytes(",\"description\":\"")
+        out.push_bytes(listed[i].escaped)
+        out.push_bytes("\"}")
+    }
+    out.push(']')
+}
+
+/// Appends one namespace tool for each MCP server, in namespace order, each with its functions in name
+/// order, as Codex CLI 0.174.0 sorts them. Two tools that share a namespace and a function name are
+/// refused, where Codex CLI renames one with a hash suffix.
+fn HostTools.push_namespaces(h: HostTools, mut out: Vec<u8>, tools: Vec<HostTool>, mut functions: Vec<(u64, Vec<u8>)>) fails { Error } {
+    std.slice.sort_by(mut functions, |a, b| {
+        let order = std.bytes.cmp(tools[a.0].codex, tools[b.0].codex)
+        if order == .Equal { a.0.cmp(b.0) } else { order }
+    })
+    for i in 0..functions.len() {
+        let tool = tools[functions[i].0]
+        let name = tool.codex[..tool.namespace_len]
+        let opens = true
+        if i > 0 {
+            let earlier = tools[functions[i - 1].0]
+            if earlier.codex == tool.codex && earlier.namespace_len == tool.namespace_len { fail Error.InvalidCommand }
+            opens = earlier.codex[..earlier.namespace_len] != name
+            out.push_bytes(if opens { "]}" } else { "," })
+        }
+        if opens {
+            if !out.is_empty() { out.push(',') }
+            out.push_bytes("{\"type\":\"namespace\",\"name\":")
+            core.json.push_string(mut out, name)
+            out.push_bytes(",\"description\":")
+            let instructions = h.instructions(tool.server)
+            if instructions.is_empty() {
+                // Codex CLI's default (`default_namespace_description`, codex-rs/tools/src/responses_api.rs
+                // at rust-v0.174.0), read from source since no captured server lacks instructions.
+                out.push_bytes("\"Tools in the ")
+                core.json.push_escaped(mut out, name)
+                out.push_bytes(" namespace.\"")
+            } else {
+                core.json.push_string(mut out, instructions)
+            }
+            out.push_bytes(",\"tools\":[")
+        }
+        out.push_bytes(functions[i].1)
+    }
+    if !functions.is_empty() { out.push_bytes("]}") }
+}
+
+/// Takes the MCP servers of `settings`, whose names differ.
+fn HostTools.set_servers(mut h: HostTools, c: Command, list: u32) fails { Error } {
+    let servers: Vec<McpServer> = []
+    let next = c.doc.first(list)
+    while next is .Some(at) {
+        next = c.doc.next(list, at)
+        let name = entry_text(c.doc, at, "name", .None)?
+        if name.is_empty() { fail Error.InvalidCommand }
+        servers.push(McpServer { name: name.to_vec(), instructions: entry_text(c.doc, at, "instructions", .Some(b""))?.to_vec() })
+    }
+    std.slice.sort_by(mut servers, |a, b| std.bytes.cmp(a.name, b.name))
+    for i in 1..servers.len() { if servers[i].name == servers[i - 1].name { fail Error.InvalidCommand } }
+    h.servers = move servers
+}
+
+/// The most models that `spawn_agent` lists of one provider. OpenAI's 26 and Anthropic's 16 fit, and a
+/// router's hundreds would fill every request.
+const LISTED_MODELS: u32 = 32
+
+/// The `provider` field of `spawn_agent`, whose text is zeptos's own. The first provider is the one this
+/// session runs on. A list of one leaves the field out, since there is no other to name.
+fn provider_field(c: Command, list: u32) -> harness.Field fails { Error } {
+    if c.doc.count(list) < 2 { return harness.Field {} }
+    let ids: Vec<Vec<u8>> = []
+    let text: Vec<u8> = b"The provider that runs the child and bills its use. Defaults to "
+    let next = c.doc.first(list)
+    while next is .Some(at) {
+        next = c.doc.next(list, at)
+        let id = entry_text(c.doc, at, "id", .None)?
+        if id.is_empty() { fail Error.InvalidCommand }
+        if ids.is_empty() {
+            text.push_bytes(id)
+            text.push_bytes(". Another one needs a model of its own. Models by provider:")
+        }
+        text.push_bytes(if ids.is_empty() { " " } else { "; " })
+        text.push_bytes(id)
+        ids.push(id.to_vec())
+        let models: u32 = 0
+        if c.doc.get(at, b"models") is .Some(m) {
+            if c.doc.kind(m) != .Array || !holds_each(c.doc, m, .String) { fail Error.InvalidCommand }
+            models = c.doc.count(m)
+            let model = c.doc.first(m)
+            while model is .Some(one) && models <= LISTED_MODELS {
+                text.push_bytes(if Some(one) == c.doc.first(m) { ": " } else { ", " })
+                text.push_bytes(c.doc.text(one))
+                model = c.doc.next(m, one)
+            }
+        }
+        if models == 0 || models > LISTED_MODELS { text.push_bytes(": any model it serves") }
+    }
+    text.push('.')
+    agent_field("provider", ids, text)
+}
+
+/// The most labels that `spawn_agent` lists, and the most bytes of one, zeptos's own. Every request
+/// carries them.
+const MAX_LABELS: u64 = 16
+const MAX_LABEL_BYTES: u64 = 64
+
+/// The `label` field of `spawn_agent`, whose text is zeptos's own. What a label means is the host's to
+/// say, in its instructions. An empty list leaves the field out.
+fn label_field(labels: Vec<Vec<u8>>) -> harness.Field fails { Error } {
+    if labels.is_empty() { return harness.Field {} }
+    if labels.len() > MAX_LABELS { fail Error.InvalidCommand }
+    for i in 0..labels.len() {
+        let label = labels[i]
+        if label.is_empty() || label.len() > MAX_LABEL_BYTES || label.any(|c| c < 0x20 || c == 0x7f) { fail Error.InvalidCommand }
+        // A schema's `enum` holds each value once.
+        for j in 0..i { if labels[j] == label { fail Error.InvalidCommand } }
+    }
+    agent_field("label", labels, b"What kind of agent this is, as your instructions define it.")
+}
+
+/// A string field of `spawn_agent` that is one of `values`: as a JSON Schema property, and as an escaped
+/// line of its TypeScript type.
+fn agent_field(name: str, values: Vec<Vec<u8>>, about: [u8]) -> harness.Field {
+    let schema: Vec<u8> = b"\""
+    schema.push_bytes(name)
+    schema.push_bytes("\":{\"type\":\"string\",\"enum\":[")
+    let types: Vec<u8> = b"  // "
+    types.push_bytes(about)
+    types.push_bytes("\n  ")
+    types.push_bytes(name)
+    types.push_bytes("?: ")
+    for i in 0..values.len() {
+        if i > 0 {
+            schema.push(',')
+            types.push_bytes(" | ")
+        }
+        core.json.push_string(mut schema, values[i])
+        core.json.push_string(mut types, values[i])
+    }
+    schema.push_bytes("],\"description\":")
+    core.json.push_string(mut schema, about)
+    schema.push_bytes("},")
+    types.push_bytes(";\n")
+    let escaped: Vec<u8> = []
+    core.json.push_escaped(mut escaped, types)
+    harness.Field { schema: move schema, types: move escaped }
+}
+
+/// Renders the sandbox's TypeScript declaration as an entry of `exec`'s description. An empty one
+/// removes it.
+fn HostTools.set_sandbox(mut h: HostTools, declaration: [u8]) {
+    h.sandbox.clear()
+    if declaration.is_empty() { return }
+    core.json.push_escaped(mut h.sandbox, b"\n\n### `sandbox`\nThe session's sandbox, which every cell shares: JavaScript, Python, a shell, and files under `/workspace`, which last across cells.\n\nexec tool declaration:\n```ts\n")
+    core.json.push_escaped(mut h.sandbox, std.bytes.trim_ascii_end(declaration))
+    core.json.push_escaped(mut h.sandbox, b"\n```")
+}
+
+/// Joins what `exec` declares.
+fn Engine.join_nested(mut e: Engine) {
+    e.host.code_nested.clear()
+    if e.set.code_mode && !e.set.harness_tools { e.host.code_nested.push_bytes(e.host.sandbox) }
+    e.host.code_nested_direct = e.host.code_nested.len() + e.host.nested_direct
+    e.host.code_nested.push_bytes(e.host.nested)
+}
+
+/// A cell calls a host tool by its global name, so in Code Mode one that a nested tool of the harness or
+/// another host tool has is refused. Codex CLI keeps the first tool of a name and drops the rest with a
+/// warning. Zeptos refuses, since the host owns its tool names.
+fn Engine.check_nested(e: Engine) fails { Error } {
+    if !SERVES_CELLS { return }
+    for i in 0..e.host.tools.len() {
+        let global = core.declaration.global_name(e.host.tools[i].name)
+        if e.set.harness_tools && harness.nested_tool(e.on(.Claude), e.set.agents, global) { fail Error.InvalidCommand }
+        for j in 0..i {
+            if core.declaration.is_global_name(e.host.tools[j].name, global) { fail Error.InvalidCommand }
+        }
+    }
+}
+
+/// Admission facts for a tool name: the harness catalog, then the host's tools.
+fn Engine.tool_info(e: Engine, name: [u8]) -> Option<harness.ToolInfo> {
+    // The engine answers `StructuredOutput` itself, with no effect on the world.
+    if e.is_output_tool(name) { return .Some(harness.ToolInfo { effect: .None, gated: false }) }
+    // A session without the harness's tools knows only `exec` and `wait` of its catalog.
+    let own = if e.on(.Claude) && (e.set.harness_tools || e.set.code_mode) {
+        harness.claude.tool_info(name, e.set.code_mode)
+    } else if e.on(.Codex) && (e.set.harness_tools || e.set.code_mode) {
+        harness.codex.tool_info(name, harness.codex.known(e.set.model).is_some(), e.set.code_mode)
+    } else if !e.set.harness_tools {
+        .None
+    } else if e.on(.Grok) {
+        harness.grok.tool_info(name)
+    } else if e.on(.Generic) {
+        harness.generic.tool_info(name)
+    } else if e.on(.Gemini) {
+        harness.gemini.tool_info(name)
+    } else {
+        .None
+    }
+    if own.is_some() { return own }
+    // A plain request offers the agent tools alone, so no host tool may answer a call.
+    if e.set.agents && e.on(.Plain) {
+        return if harness.claude.is_agent_tool(name) { harness.claude.tool_info(name, false) } else { .None }
+    }
+    for t in e.host.tools { if t.name == name { return .Some(harness.ToolInfo { effect: t.effect, gated: false }) } }
+    .None
+}
+
+/// Asks the host about the events of `set` from now on. The tools core learned ahead of time which calls
+/// wait for a verdict, so the ones that have not begun take it from `set`.
+fn Engine.take_hooks(mut e: Engine, set: core.hooks.Set) {
+    e.hooks.set = set
+    if e.phase != .Tools { return }
+    for i in 0..e.reply.calls.len() {
+        if e.batch.calls[i].phase != .Waiting { continue }
+        let gated = e.hooks.calls[i].permit || e.pre_hooked(i)
+        e.batch.calls[i].gated = gated
+    }
+}

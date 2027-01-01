@@ -1,0 +1,592 @@
+// Compaction: when a round summarizes its history first, the summary call, and the swap of history for its
+// answer (specs/005-compaction). The core decides and this file carries out.
+namespace engine
+
+/// The head of a round, before the turn's first call and before each later one: the compaction core sends
+/// the model call, or a summary call first. `steers` go into this call, or wait for the summary's commit
+/// (C11).
+fn Engine.boundary(mut e: Engine, steers: Vec<u32>) {
+    // The core's cut indexes history, so it must count every segment (C3).
+    assert e.comp.state.phase != .Tools || e.comp.state.len.to_u64() == e.history.len()
+    let tokens = e.steer_tokens(steers)
+    let logged = e.logged_choice()
+    // The model or the provider may have changed since the log's summary was written, or the provider wrote
+    // none, so the core asks as the first process did last (C16, C19).
+    if logged == .Compact { e.comp.state.provider = e.logged_server() }
+    let plan = e.compact_step(.Boundary { steers: steers.len().to_u8(), tokens, logged })
+    if logged == .Compact { e.comp.state.provider = e.provider_compacts() }
+    if plan is .Compact(start) {
+        e.comp.held = steers.clone()
+        e.start_summary(start)
+        return
+    }
+    assert plan is .Call(_)
+    e.read_steers(steers)
+    e.start_call()
+}
+
+/// The estimate of `steers` with what their hooks added.
+fn Engine.steer_tokens(e: Engine, steers: Vec<u32>) -> u64 {
+    let tokens: u64 = 0
+    for known in steers {
+        let r = e.requests[known.to_u64()]
+        tokens += estimate_tokens(r.text) + estimate_tokens(r.context)
+    }
+    tokens
+}
+
+/// Whether the resumed log holds a model call or a summary call as the turn's next step.
+fn Engine.logged_choice(e: Engine) -> core.compaction.Logged {
+    for r in e.log.records {
+        if r.type != .Intent || r.step != e.log.state.step || r.kind == .Nested { continue }
+        // Any other step here was stored for another turn's input, which `begin` refuses.
+        return if r.kind == .Compact { .Compact } else { .Call }
+    }
+    .None
+}
+
+/// Whether the provider wrote the summary of the resumed log's next step, or would write it when the log
+/// holds none.
+fn Engine.logged_server(e: Engine) -> bool {
+    for i in 0..e.log.records.len() {
+        let r = e.log.records[i]
+        if r.type != .Result || r.step != e.log.state.step || r.kind != .Compact { continue }
+        return match try read_summary(e.log.payloads[i]) {
+            .Ok(.Some(stored)) => stored.server,
+            // The call ended without a reply.
+            _ => e.provider_compacts(),
+        }
+    }
+    e.provider_compacts()
+}
+
+/// Tells the compaction core about segments added at a step boundary outside a prompt, a reply or a tool
+/// result, so its length and every cut it plans index history.
+fn Engine.appended(mut e: Engine, tokens: u64) { let _ = e.compact_step(.Appended { messages: 1, tokens }) }
+
+/// Steps the compaction core. Each entry counts as stored once made, so a reply's usage counts when it
+/// arrives. With `journal` set the journal core orders the steps instead (J3).
+fn Engine.compact_step(mut e: Engine, event: core.compaction.Event) -> core.compaction.Plan {
+    let plan = core.compaction.step(mut e.comp.state, event)
+    while e.comp.state.stored < e.comp.state.made { let _ = core.compaction.step(mut e.comp.state, .Stored) }
+    plan
+}
+
+/// Tells the compaction core, between turns, whether the model can read the block at history's head. Only
+/// the codex harness compacts for it (C18): the claude harness sends another model's block as text.
+fn Engine.sync_foreign(mut e: Engine) {
+    assert e.comp.state.phase == .Idle
+    if !e.on(.Codex) { return }
+    // Only a model that could not read a block asks for the summary of one that stands alone, whatever
+    // model resumes the turn (C18).
+    let logged = e.comp.state.summary && e.comp.state.len == 1 && e.logged_choice() == .Compact
+    let foreign = e.head_foreign() || logged
+    let _ = e.compact_step(.Switched { foreign })
+}
+
+/// C18: the block at history's head belongs to a model the current one cannot read. Both declare a
+/// compaction hash and the hashes differ, as `comp_hash_changed` in codex-rs/core/src/session/turn.rs at
+/// rust-v0.174.0 decides. A missing hash counts only for a model without the lite shape, whose API ignores
+/// a block.
+fn Engine.head_foreign(e: Engine) -> bool {
+    if !e.comp.state.summary || e.comp.block_model.is_empty() { return false }
+    // Another vendor's model reads no block, and writes none itself.
+    if harness.codex.known(e.set.model) is .Some(k) && !k.lite { return true }
+    let .Some(was) = harness.codex.comp_hash(e.comp.block_model) else { return false }
+    let .Some(now) = harness.codex.comp_hash(e.set.model) else { return false }
+    was != now
+}
+
+/// The estimate at which automatic compaction is due: the host's window and limit under the harness's rule,
+/// or the claude harness's window for its model. The engine holds no catalog of other models' windows.
+fn Engine.compact_threshold(e: Engine) -> Option<u64> {
+    let window = match e.set.window_tokens {
+        .Some(n) => n,
+        .None => {
+            if !e.on(.Claude) { return e.set.compact_limit }
+            harness.claude.default_window(e.set.model)
+        },
+    }
+    let rule: core.compaction.Rule = match e.set.harness {
+        .Codex | .Gemini => .Codex,
+        .Generic | .Grok => .Generic,
+        .Claude | .Plain => .Claude,
+    }
+    .Some(core.compaction.threshold(window, e.set.compact_limit, rule))
+}
+
+/// Whether the provider writes a summary block: OpenAI's Responses API for the codex harness, whose provider
+/// Codex CLI gives `remote_compaction` (codex-rs/model-provider/src/capabilities.rs:34-55), and the Messages
+/// API for a known Claude model until it refuses one. Chat Completions has none.
+fn Engine.provider_compacts(e: Engine) -> bool {
+    if e.on(.Codex) {
+        // A known model without the lite shape is another vendor's, whose API ignores `compaction_trigger`,
+        // as DeepSeek's does.
+        return match harness.codex.known(e.set.model) {
+            .Some(k) => k.lite,
+            .None => true,
+        }
+    }
+    e.on(.Claude) && harness.claude.knows_model(e.set.model) && !e.comp.refused
+}
+
+/// Starts the manual compaction the `compact` command planned: one summary step over the whole history, with
+/// no prompt.
+fn Engine.begin_manual(mut e: Engine) {
+    e.run = Run.new(e.comp.manual_id.clone(), e.limits.model_calls)
+    let resumed = std.mem.replace(mut e.comp.manual_resumed, false)
+    e.open_journal(resumed)
+    e.log.mark = e.history.len()
+    e.comp.round_reply = false
+    let start = core.compaction.Start { cut: e.comp.state.cut, mode: .Manual, asking: e.comp.state.asking, steers: 0 }
+    e.start_summary(start)
+}
+
+/// Starts the summary call of a compaction the core planned.
+fn Engine.start_summary(mut e: Engine, start: core.compaction.Start) {
+    assert start.cut >= 1
+    assert start.cut.to_u64() <= e.history.len()
+    assert e.comp.state.len.to_u64() == e.history.len()
+    e.comp.running = .Some(Summarizing {
+        // C3: the core decides the cut, at the start of the current round.
+        cut: start.cut,
+        mode: start.mode,
+        // In the middle of a turn the round from its reply on stays verbatim, and before the turn's first
+        // call only the prompt follows the summary.
+        kept: e.comp.round_reply,
+        // C16, C17: the core decides whether the provider writes the summary.
+        server: start.asking == .Provider,
+        after: e.run.call_index,
+    })
+    e.out.event(e.run.id, .ModelCompactionStarted {
+        after_model_call_index: e.run.call_index,
+        active_context_tokens: e.comp.state.estimate,
+        auto_compact_token_limit: e.comp.state.threshold ?? 0,
+    })
+    if !e.set.journal {
+        e.summary_attempt()
+        return
+    }
+    // The summary call is a step of kind `compact`, which acts once its records are stored.
+    e.fresh_attempt()
+    e.phase = .Journaling
+    e.restore_context()
+    // The input covers the segments before the cut and the cut.
+    let input = conversation_digest(e.history[..start.cut.to_u64()]).wrapping_add(start.cut.to_u64())
+    e.begin_call(.Compact, input)
+}
+
+/// Sends the summary call under a fresh `core.retry` state.
+fn Engine.summary_attempt(mut e: Engine) {
+    e.fresh_attempt()
+    e.first_attempt()
+}
+
+/// The running summary call. Only its events reach the code that asks.
+fn Compacting.summary(c: Compacting) -> Summarizing {
+    match c.running {
+        .Some(s) => s,
+        .None => assert false,
+    }
+}
+
+/// Writes what asks for the summary, after the history it covers.
+fn Engine.write_ask(mut e: Engine, s: Summarizing) fails { Error } {
+    e.comp.ask.clear()
+    if e.on(.Generic) {
+        // The generic harness's request names the turns it summarizes.
+        if (try reply.push_summary_request(mut e.comp.ask, e.history[s.from.to_u64()..s.cut.to_u64()])).is_err() { fail Error.Corrupt }
+    } else if e.on(.Grok) {
+        harness.grok.push_summary_request(mut e.comp.ask)
+    } else if e.on(.Gemini) {
+        harness.gemini.push_summary_request(mut e.comp.ask)
+    } else if e.on(.Codex) {
+        harness.codex.push_summary_request(mut e.comp.ask, s.server)
+    } else if !s.server {
+        core.protocol.messages.push_text_message(mut e.comp.ask, .User, harness.claude.COMPACT_INSTRUCTIONS.as_bytes())
+    }
+}
+
+/// Appends reply text to the summary. False once the reply is too large, which ends the run.
+fn Engine.push_summary(mut e: Engine, text: [u8]) -> bool {
+    if e.comp.text.len() + text.len > e.limits.reply_bytes.to_u64() {
+        e.fail_reply_size()
+        return false
+    }
+    e.comp.text.push_bytes(text)
+    true
+}
+
+/// The provider's summary block, with its signature or its id.
+fn Engine.take_block(mut e: Engine, content: [u8], signature: [u8]) -> bool {
+    e.comp.text.clear()
+    e.comp.signature.clear()
+    if !e.push_summary(content) { return false }
+    e.comp.signature.push_bytes(signature)
+    true
+}
+
+/// One event of a summary call's reply. Its text is no assistant text, so nothing is emitted.
+fn Engine.on_summary_event(mut e: Engine, output: core.protocol.messages.Output) {
+    let s = e.comp.summary()
+    match output {
+        .Text { text } => { let _ = e.push_summary(text) },
+        .Compaction { content, signature } => if e.take_block(content, signature) {
+            s.block = true
+            e.comp.running = .Some(s)
+        },
+        .ToolStart { .. } => {
+            s.tools = true
+            e.comp.running = .Some(s)
+        },
+        .Finished { raw, usage } => e.on_summary_finished(raw, usage),
+        .Failed { raw, message } => e.stream_failed(raw, message),
+        .Thinking { .. } | .Redacted { .. } | .ToolInput { .. } | .ToolEnd | .TextEnd | .None => {},
+    }
+}
+
+/// One event of a codex summary call's reply: a remote summary's `compaction` item, or the text of the local
+/// summary's last message.
+fn Engine.on_codex_summary_event(mut e: Engine, output: core.protocol.responses.Output) {
+    let s = e.comp.summary()
+    match output {
+        .ItemStart { kind, .. } => {
+            if kind == .Message {
+                s.in_message = true
+                // The summary is the last message's text.
+                if !s.server { e.comp.text.clear() }
+            } else {
+                s.tools = true
+            }
+            e.comp.running = .Some(s)
+        },
+        .Text { text } => if !s.server { let _ = e.push_summary(text) },
+        .ItemDone { rest, .. } => if s.in_message {
+            s.in_message = false
+            e.comp.running = .Some(s)
+            if !s.server { let _ = e.push_summary(rest) }
+        },
+        .Compaction { id, encrypted_content } => {
+            s.blocks = s.blocks.saturating_add(1)
+            e.comp.running = .Some(s)
+            if s.server && s.blocks == 1 { let _ = e.take_block(encrypted_content, id) }
+        },
+        .Finished { raw, usage } => e.on_summary_finished(raw, usage),
+        .Failed { event } => e.responses_failed(event),
+        .Arguments { .. } | .Reasoning { .. } | .None => {},
+    }
+}
+
+const ENDED_BADLY: str = "compaction summary did not end normally"
+
+/// The summary call replied: commit it, ask again by the prompt, or fail the turn.
+fn Engine.on_summary_finished(mut e: Engine, raw: [u8], usage: core.protocol.messages.Usage) {
+    let s = e.comp.summary()
+    s.usage.input = s.usage.input.saturating_add(usage.input_tokens)
+    s.usage.cache_read = s.usage.cache_read.saturating_add(usage.cache_read_tokens)
+    s.usage.cache_write = s.usage.cache_write.saturating_add(usage.cache_write_tokens)
+    s.usage.output = s.usage.output.saturating_add(usage.output_tokens)
+    e.comp.running = .Some(s)
+    let empty = std.bytes.trim_ascii(e.comp.text).is_empty()
+    if e.on_responses() {
+        if s.server {
+            // A remote summary holds exactly one `compaction` item (`collect_compaction_output`).
+            if s.blocks == 1 && raw == b"completed" { e.commit_summary() } else { e.fall_back() }
+            return
+        }
+        if raw != b"completed" {
+            e.fail(ENDED_BADLY.as_bytes())
+            return
+        }
+        // Codex CLI's text for a summary with no message (compact.rs:848-852).
+        if empty { e.comp.text = b"(no summary available)" }
+        e.commit_summary()
+        return
+    }
+    if e.on(.Generic) || e.on(.Gemini) {
+        if raw != (if e.on(.Gemini) { b"completed" } else { b"stop" }) { e.fail(ENDED_BADLY.as_bytes()) }
+        else if s.tools { e.fail(b"compaction returned a tool block") }
+        else if empty { e.fail(b"compaction returned empty summary") }
+        else { e.commit_summary() }
+        return
+    }
+    if s.server {
+        if s.block && raw == b"compaction" {
+            e.commit_summary()
+            return
+        }
+        // Any other reply refuses the summary for the session.
+        e.comp.refused = true
+        e.fall_back()
+        return
+    }
+    if s.tools && !s.force_text {
+        s.force_text = true
+        s.tools = false
+        e.comp.running = .Some(s)
+        e.comp.text.clear()
+        e.summary_attempt()
+        return
+    }
+    if raw != b"end_turn" { e.fail(ENDED_BADLY.as_bytes()) }
+    else if s.tools { e.fail(b"compaction returned a tool block") }
+    else if empty { e.fail(b"compaction returned empty summary") }
+    else { e.commit_summary() }
+}
+
+/// The provider wrote no block, so the local summary asks over the same cut (C16).
+fn Engine.fall_back(mut e: Engine) {
+    if e.comp.refused { e.comp.state.provider = false }
+    let plan = e.compact_step(.Failed)
+    assert plan is .Local
+    e.summarize_by_prompt()
+}
+
+/// Where the summary request starts once it drops its oldest segment, and the results segment after it when
+/// that segment is a reply that called tools, or none when nothing is left. The system message that follows
+/// those results goes with them, since the Messages API refuses a request that starts with one.
+fn Engine.trimmed_from(e: Engine) -> Option<u32> {
+    let s = e.comp.summary()
+    assert s.from < s.cut
+    let from = s.from + 1
+    // A reply's results are always the segment after it.
+    if from < s.cut && is_results(e.history[from.to_u64()]) { from += 1 }
+    while from < s.cut && e.history[from.to_u64()].starts_with(b"{\"role\":\"system\"") { from += 1 }
+    if from < s.cut { .Some(from) } else { .None }
+}
+
+/// The provider refused the local summary request for its size: it starts at `from` and goes again under a
+/// fresh `core.retry` state, as Codex CLI resets its retries.
+fn Engine.trim_summary(mut e: Engine, from: u32) {
+    let s = e.comp.summary()
+    assert !s.server
+    assert from > s.from && from < s.cut
+    s.from = from
+    e.comp.running = .Some(s)
+    e.summarize_by_prompt()
+}
+
+fn Engine.summarize_by_prompt(mut e: Engine) {
+    let s = e.comp.summary()
+    s.server = false
+    s.block = false
+    s.tools = false
+    s.blocks = 0
+    s.in_message = false
+    e.comp.running = .Some(s)
+    e.comp.text.clear()
+    e.summary_attempt()
+}
+
+/// The summary arrived: history becomes the summary and the messages kept after it (C2), the steers held join
+/// it (C11), and the turn's model call goes out through a boundary, which compacts nothing again before a
+/// reply (C7).
+fn Engine.commit_summary(mut e: Engine) {
+    let s = e.comp.summary()
+    let message: Vec<u8> = []
+    if (try e.push_summary_message(mut message, s)).is_err() {
+        e.fail(b"history holds a message the summary cannot read")
+        return
+    }
+    if e.set.journal {
+        // J5: the step's result holds the cut and the summary message, so one stored record switches history.
+        let shrinks = core.compaction.shrinks(e.comp.state, e.summary_estimate(message))
+        let frame: Vec<u8> = []
+        open_frame(mut frame, 0, 0)
+        e.push_summary_result(mut frame, s, message, shrinks)
+        e.store_result(e.log.state.batch, move frame)
+    }
+    let writer = e.set.model.clone()
+    e.apply_summary(move message, writer)
+}
+
+/// Swaps history for the summary message, received or replayed. A block belongs to `writer`, which is empty
+/// when the journal did not record it.
+fn Engine.apply_summary(mut e: Engine, move message: Vec<u8>, writer: [u8]) {
+    let s = e.comp.summary()
+    let estimate = e.summary_estimate(message)
+    match e.compact_step(.Summarized(estimate)) {
+        .Commit { .. } => {},
+        .Discard { .. } => {
+            e.discard_summary()
+            return
+        },
+        .Fail => {
+            e.fail(NO_SMALLER.as_bytes())
+            return
+        },
+        .None | .Call(_) | .Compact(_) | .Local | .Busy => assert false,
+    }
+    e.comp.block_model.clear()
+    if s.server { e.comp.block_model.push_bytes(writer) }
+    // C4: history changes here and nowhere before, in one swap.
+    e.history.drop_front(s.cut.to_u64() - 1)
+    e.history[0] = move message
+    e.digest = HistoryDigest {}
+    e.comp.dropped += s.cut
+    // The summary is in the step's result, and the kept segments were in earlier records.
+    e.log.mark = e.history.len()
+    e.comp.compacted = s.server && e.on(.Claude)
+    e.comp.running = .None
+    e.count_summary(s)
+    e.out.event(e.run.id, .ModelCompactionCompleted {
+        after_model_call_index: s.after,
+        input_tokens: s.usage.input,
+        cache_creation_input_tokens: s.usage.cache_write,
+        cache_read_input_tokens: s.usage.cache_read,
+        output_tokens: s.usage.output,
+    })
+    // A manual compaction ends here, and its `run.completed` is not emitted.
+    if s.mode == .Manual { e.end_run(.Compacted) } else { e.after_summary() }
+}
+
+const NO_SMALLER: str = "the summary is no smaller than the history it replaces"
+
+/// The turn's usage counts the summary as it counts any model call.
+fn Engine.count_summary(mut e: Engine, s: Summarizing) {
+    e.run.usage.input_tokens = e.run.usage.input_tokens.saturating_add(s.usage.input)
+    e.run.usage.output_tokens = e.run.usage.output_tokens.saturating_add(s.usage.output)
+    let cost = e.cost_of(e.uncached(s.usage))
+    e.run.cost = e.run.cost.saturating_add(cost)
+}
+
+/// The estimates the compaction core weighs a summary message by: the request after the commit, the summary
+/// alone, and the segments before the cut it replaces (C19).
+fn Engine.summary_estimate(e: Engine, message: [u8]) -> core.compaction.Summary {
+    let cut = e.comp.summary().cut.to_u64()
+    let summary = estimate_tokens(message)
+    let held = e.steer_tokens(e.comp.held)
+    let replaced: u64 = 0
+    for i in 0..cut { replaced += estimate_tokens(e.history[i]) }
+    let tokens = summary + e.comp.overhead.to_u64() / 4 + held
+    for i in cut..e.history.len() { tokens += estimate_tokens(e.history[i]) }
+    core.compaction.Summary { tokens, summary, replaced, held }
+}
+
+/// C19: the automatic compaction's summary is no smaller than what it replaces, so history stays as it was,
+/// the steers held join it, and the turn's call goes out through a boundary that compacts nothing again before
+/// a reply (C7).
+fn Engine.discard_summary(mut e: Engine) {
+    let s = e.comp.summary()
+    e.comp.running = .None
+    e.count_summary(s)
+    e.out.event(e.run.id, .ModelCompactionFailed { after_model_call_index: s.after, message: NO_SMALLER.as_bytes() })
+    e.after_summary()
+}
+
+/// The steers held join history after its mark, so the next model step's intent stores them.
+fn Engine.after_summary(mut e: Engine) {
+    let held = std.mem.take(mut e.comp.held)
+    e.read_steers(held)
+    e.take_steers(.Boundary)
+}
+
+/// Writes the summary's history message.
+fn Engine.push_summary_message(e: Engine, mut out: Vec<u8>, s: Summarizing) fails { Error } {
+    let resumes = s.mode != .Manual
+    let cut = s.cut.to_u64()
+    if e.on_responses() || e.on(.Gemini) {
+        let kept = e.kept_prompts(s)
+        if e.on(.Gemini) { harness.gemini.push_summary(mut out, kept, e.comp.text) }
+        else if e.on(.Grok) { harness.grok.push_summary(mut out, e.grok_options(), kept, e.comp.text) }
+        else { harness.codex.push_summary(mut out, e.codex_options(), e.segments_made(), kept, s.server, e.comp.text, e.comp.signature) }
+        return
+    }
+    if e.on(.Generic) {
+        if (try reply.push_summary_message(mut out, e.history[..cut], e.comp.text)).is_err() { fail Error.Corrupt }
+        return
+    }
+    if s.server {
+        harness.claude.push_compaction_message(mut out, e.comp.text, e.comp.signature, resumes, s.kept)
+        return
+    }
+    harness.claude.push_summary_message(mut out, e.comp.text, harness.claude.tools_used(e.history[..cut]), resumes, s.kept)
+}
+
+/// The prompts before the cut that a codex, grok or gemini summary keeps, comma-joined, in order. The budget
+/// takes the newest first, and the first one past it ends the walk.
+fn Engine.kept_prompts(e: Engine, s: Summarizing) -> Vec<u8> {
+    let budget = if e.on(.Grok) { harness.grok.KEPT_PROMPT_TOKENS } else { harness.codex.kept_prompt_tokens(s.server) }
+    let kept: Vec<(u64, core.json.Span)> = []
+    let i = s.cut.to_u64()
+    let full = false
+    while i > 0 && !full {
+        i -= 1
+        let items: Vec<core.json.Span> = []
+        let next = core.json.next_item(e.history[i], 0)
+        while next is .Some(at) {
+            let item = e.history[i][at.from..at.to]
+            let keep = if e.on(.Grok) { harness.grok.keeps_prompt(item) }
+                else if e.on(.Gemini) { harness.gemini.keeps_prompt(item) }
+                else { harness.codex.keeps_prompt(item) }
+            if keep { items.push(at) }
+            next = core.json.next_item(e.history[i], at.to)
+        }
+        while items.try_pop() is .Some(at) {
+            let tokens = estimate_tokens(e.history[i][at.from..at.to])
+            if tokens > budget {
+                full = true
+                break
+            }
+            budget -= tokens
+            kept.push((i, at))
+        }
+    }
+    let out: Vec<u8> = []
+    while kept.try_pop() is .Some(one) {
+        if !out.is_empty() { out.push(',') }
+        out.push_bytes(e.history[one.0][one.1.from..one.1.to])
+    }
+    out
+}
+
+/// Every segment the session ever made, which numbers codex item ids.
+fn Engine.segments_made(e: Engine) -> u64 { e.history.len() + e.comp.dropped.to_u64() }
+
+/// The compaction core's end of a turn: a running summary call fails or is cancelled with the run (C4), and
+/// otherwise the turn ends. `message` names a failure.
+fn Engine.end_compaction(mut e: Engine, message: Option<[u8]>) {
+    if e.comp.running is .Some(s) {
+        e.comp.running = .None
+        e.comp.held.clear()
+        let .Some(text) = message else { return }
+        e.out.event(e.run.id, .ModelCompactionFailed { after_model_call_index: s.after, message: text })
+        // C4: the run is over whatever ended it. `.Failed` would fall back from the provider's block to a local
+        // summary that no one asks for (C16), and leave the core compacting. A summary the core refused has
+        // already ended the turn there.
+        if e.comp.state.phase == .Compacting { let _ = e.compact_step(.Cancelled) }
+        assert e.comp.state.phase == .Idle
+        return
+    }
+    if e.comp.state.phase == .Tools || e.comp.state.phase == .Call { let _ = e.compact_step(.End) }
+}
+
+/// Writes the queued notices into history and clears the queue: after a tool round as one system message, and
+/// at a hold's answer as one user message each. `parts` holds the round's hook texts, escaped, which go first.
+fn Engine.append_notices(mut e: Engine, held: bool, parts: [u8]) {
+    let notices = std.mem.take(mut e.notices)
+    if !parts.is_empty() && !e.on(.Claude) {
+        let segment: Vec<u8> = []
+        e.push_hook_messages(mut segment, .Context, parts, 0)
+        e.append_message(move segment)
+        if notices.is_empty() { return }
+    }
+    if e.on(.Gemini) || held {
+        for notice in notices {
+            let segment: Vec<u8> = []
+            if e.on(.Gemini) { harness.gemini.push_notice(mut segment, notice) } else { harness.claude.push_held_notice(mut segment, notice) }
+            e.append_message(move segment)
+        }
+        return
+    }
+    let segment: Vec<u8> = []
+    harness.claude.push_round_notices(mut segment, if e.on(.Claude) { parts } else { b"" }, notices)
+    e.append_message(move segment)
+}
+
+/// Appends a message that the compaction core counts as one of its own.
+fn Engine.append_message(mut e: Engine, move segment: Vec<u8>) {
+    let tokens = estimate_tokens(segment)
+    e.push_segment(move segment)
+    e.appended(tokens)
+}

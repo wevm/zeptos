@@ -1,0 +1,391 @@
+// The host's hooks (specs/015-hooks): SessionStart, UserPromptSubmit and Stop around a turn, and PreToolUse and
+// PostToolUse around each call. And the prompts and steers, whose messages carry what the hooks add.
+namespace engine
+
+/// What the hooks hold between their steps.
+struct Hooks {
+    /// The events the host has hooks for.
+    set: core.hooks.Set = core.hooks.Set {}
+    /// The engine began a turn, so the session's SessionStart hooks ran.
+    session_started: bool = false
+    /// The event of the operation that the `Hooking` phase waits for.
+    asking: core.hooks.Event = .Stop
+    /// SessionStart's and UserPromptSubmit's texts for the next prompt, escaped.
+    session_context: Vec<u8> = []
+    prompt_context: Vec<u8> = []
+    /// One for each tool call of the reply.
+    calls: Vec<CallHook> = []
+    /// The nested calls of the turn's cells under hooks, and the texts they add to the next round's system message,
+    /// escaped.
+    nests: Vec<NestHook> = []
+    nest_parts: Vec<u8> = []
+}
+
+/// Which hook a call's operation is.
+@derive(Copy, Eq)
+enum Asking { None, Pre, Post }
+
+/// The hook state of one tool call of the reply.
+struct CallHook {
+    asking: Asking = .None
+    permit: bool = false
+    /// The PreToolUse replacement input.
+    input: Option<Vec<u8>> = .None
+    /// The ok result held for PostToolUse.
+    result: Vec<u8> = []
+    how: Finish = Finish {}
+    /// The resumed log answers for the hooks and the permit, on the next `poll`.
+    logged: Option<Verdict> = .None
+    /// The denied call's result, until a record holds it.
+    denied: Option<Vec<u8>> = .None
+    /// The hook texts the call adds to the round's system message, escaped.
+    parts: Vec<u8> = []
+}
+
+fn Engine.hooked(e: Engine, event: core.hooks.Event) -> bool { e.hooks.set.has(event) }
+
+/// Whether the host's PreToolUse hooks answer for call `index`. The engine answers a `StructuredOutput` call itself, so no
+/// hook sees it.
+fn Engine.pre_hooked(e: Engine, index: u64) -> bool { e.hooked(.PreToolUse) && !e.is_output_tool(e.reply.tool_name(index)) }
+
+/// Sends the next hook operation before the turn's first call: SessionStart, once a session, then UserPromptSubmit. Returns
+/// whether one went out. A resumed turn sends none, since its stored prompt holds what their hooks added.
+fn Engine.turn_hook(mut e: Engine) -> bool {
+    if e.requests[e.queue.running.to_u64()].resumed { return false }
+    // A cancel can end the run before the SessionStart hooks answer. The next turn asks them again, so their context is not
+    // lost.
+    if !e.hooks.session_started && e.hooked(.SessionStart) {
+        e.send_turn_hook(.SessionStart)
+        return true
+    }
+    e.hooks.session_started = true
+    if !e.hooked(.UserPromptSubmit) { return false }
+    e.send_turn_hook(.UserPromptSubmit)
+    true
+}
+
+/// Sends the hook operation of `event`, which the run waits for in the `Hooking` phase. Its payload has Claude Code 2.1.337's
+/// fields for the event and none of the host's.
+fn Engine.send_turn_hook(mut e: Engine, event: core.hooks.Event) {
+    let out: Vec<u8> = b"{\"hook_event_name\":\""
+    out.push_bytes(event.name())
+    out.push_bytes("\",")
+    match event {
+        // A session whose process ended before its first prompt joined history never started: its `startup` hooks' texts are not
+        // in the log.
+        .SessionStart => out.push_bytes(if e.prompts > 0 { "\"source\":\"resume\"}" } else { "\"source\":\"startup\"}" }),
+        .UserPromptSubmit => {
+            let at = if e.asked.steers.is_empty() { e.queue.running } else { e.asked.steers[e.asked.at] }
+            out.push_bytes("\"prompt\":")
+            core.json.push_string(mut out, e.requests[at.to_u64()].text)
+            out.push('}')
+        },
+        .Stop => {
+            out.push_bytes("\"stop_hook_active\":")
+            out.push_bytes(if e.run.turn.continues > 0 { "true" } else { "false" })
+            // The reply holds its text escaped, so it goes in as a JSON string's body.
+            out.push_bytes(",\"last_assistant_message\":\"")
+            for text in e.reply.texts { out.push_bytes(e.reply.text(text)) }
+            out.push_bytes("\"}")
+        },
+        .PreToolUse | .PostToolUse => assert false,
+    }
+    e.phase = .Hooking
+    e.hooks.asking = event
+    e.run.waiting = e.out.op(Op { kind: .Hook }, out)
+}
+
+/// What the hooks of `event` answered. A host whose hooks failed answers for none.
+fn outcome_of(event: core.hooks.Event, status: u32, bytes: [u8]) -> core.hooks.Outcome {
+    if status == 0 { core.hooks.merge(event, bytes) } else { core.hooks.Outcome {} }
+}
+
+/// The SessionStart, UserPromptSubmit or Stop hooks answered.
+fn Engine.on_turn_hook(mut e: Engine, status: u32, bytes: [u8]) {
+    e.run.waiting = 0
+    let event = e.hooks.asking
+    let outcome = outcome_of(event, status, bytes)
+    match event {
+        .SessionStart => {
+            e.hooks.session_started = true
+            e.add_session_contexts(outcome.contexts)
+            if !e.asked.steers.is_empty() { e.ask_steer() }
+            else if e.hooked(.UserPromptSubmit) { e.send_turn_hook(.UserPromptSubmit) }
+            else { e.begin_prompt() }
+        },
+        .UserPromptSubmit => {
+            if !e.asked.steers.is_empty() {
+                e.on_steer_hook(outcome)
+                return
+            }
+            if outcome.decision == .Deny {
+                // Claude Code 2.1.337 sends no model call for a blocked prompt, and its result reads this text before the reason.
+                let text: Vec<u8> = b"UserPromptSubmit operation blocked by hook:\n"
+                text.push_bytes(core.text.cut(outcome.reason, 256 - text.len()))
+                e.fail(text)
+                return
+            }
+            let parts = std.mem.take(mut e.hooks.prompt_context)
+            e.push_contexts(mut parts, "UserPromptSubmit", b"", outcome.contexts)
+            e.hooks.prompt_context = move parts
+            e.begin_prompt()
+        },
+        .Stop => {
+            let plan = e.turn_step(.Stopped { blocked: outcome.decision == .Deny })
+            if e.run.turn.reason == .ModelCalls {
+                e.end_capped()
+                return
+            }
+            if !(plan is .Send(_)) {
+                assert e.run.turn.phase == .Completed
+                e.end_run(.Completed)
+                return
+            }
+            // L10: the blocked stop's reason goes to the model in the next call.
+            let segment: Vec<u8> = []
+            if e.on(.Claude) {
+                harness.claude.push_stop_feedback(mut segment, outcome.reason)
+            } else {
+                let part: Vec<u8> = []
+                if e.on(.Codex) { harness.codex.push_hook_text(mut part, .Stop, outcome.reason) } else { harness.generic.push_hook_text(mut part, .Stop, outcome.reason) }
+                e.push_hook_messages(mut segment, .Stop, part, 0)
+            }
+            e.append_message(move segment)
+            e.take_steers(.Call)
+        },
+        .PreToolUse | .PostToolUse => assert false,
+    }
+}
+
+/// Appends `part`, escaped hook texts, after a blank line when both hold some.
+fn Engine.join_part(e: Engine, mut list: Vec<u8>, part: [u8]) {
+    if part.is_empty() { return }
+    if !list.is_empty() { list.push_bytes(e.hook_separator()) }
+    list.push_bytes(part)
+}
+
+/// What stands between two texts of a list. Claude Code joins them in one message. Elsewhere each is a message of its own, and
+/// no escaped text holds a line feed.
+fn Engine.hook_separator(e: Engine) -> str { if e.on(.Claude) { harness.claude.HOOK_SEPARATOR } else { "\n" } }
+
+/// Appends each added context as one hook text.
+fn Engine.push_contexts(e: Engine, mut list: Vec<u8>, event: str, tool: [u8], contexts: Vec<Vec<u8>>) {
+    for context in contexts { e.push_hook_part(mut list, false, event, tool, context) }
+}
+
+/// Appends one hook text, escaped: a context, or the reason of a block. Only Claude Code labels a text with its event. The
+/// others add a block's reason as they add a context.
+fn Engine.push_hook_part(e: Engine, mut list: Vec<u8>, blocking: bool, event: str, tool: [u8], value: [u8]) {
+    if !list.is_empty() { list.push_bytes(e.hook_separator()) }
+    if e.on(.Claude) { harness.claude.push_hook_text(mut list, blocking, event, tool, value) }
+    else if e.on(.Codex) { harness.codex.push_hook_text(mut list, .Context, value) }
+    else { harness.generic.push_hook_text(mut list, .Context, value) }
+}
+
+/// Keeps the SessionStart texts for the next prompt, without those that history holds (K10). A session that opened again runs its
+/// hooks again, and often reads the same text from them.
+fn Engine.add_session_contexts(mut e: Engine, contexts: Vec<Vec<u8>>) {
+    for context in contexts {
+        let part: Vec<u8> = []
+        e.push_hook_part(mut part, false, "SessionStart", b"", context)
+        if e.holds_session_text(part) { continue }
+        let list = std.mem.take(mut e.hooks.session_context)
+        e.join_part(mut list, part)
+        e.hooks.session_context = move list
+    }
+}
+
+/// Whether history holds the SessionStart text `part`, escaped, as a message. A quote inside a text is escaped, so `":"` begins a
+/// message's own text.
+fn Engine.holds_session_text(e: Engine, part: [u8]) -> bool {
+    if e.on(.Claude) { return harness.claude.holds_session_text(e.history, part) }
+    let message: Vec<u8> = b"\":\""
+    message.push_bytes(part)
+    message.push_bytes("\"}")
+    for segment in e.history { if holds(segment, message) { return true } }
+    false
+}
+
+/// Whether `segment` is the message that a Stop hook's block added.
+fn Engine.is_stop_feedback(e: Engine, segment: [u8]) -> bool {
+    if e.on(.Claude) { return harness.claude.is_stop_feedback(segment) }
+    let marker = if e.on(.Codex) { harness.codex.STOP_MARKER } else { harness.generic.STOP_MARKER }
+    let at = std.bytes.find(segment, 0, segment.len, marker.as_bytes())
+    // The message is the segment's only one, so its text is the first.
+    at < segment.len && segment[..at].ends_with(b"\":\"")
+}
+
+/// The hook texts of `parts`, escaped, as one message each, comma-joined. The first is item `first` of its segment, which the codex
+/// harness writes into its id.
+fn Engine.push_hook_messages(e: Engine, mut out: Vec<u8>, text: harness.HookText, parts: [u8], first: u32) {
+    let n = first
+    let from: u64 = 0
+    while from <= parts.len {
+        let end = std.bytes.find_byte(parts, from, parts.len, '\n')
+        let part = parts[from..end]
+        from = end + 1
+        if n > first { out.push(',') }
+        match e.set.harness {
+            // It may take several items.
+            .Codex => {
+                n = harness.codex.push_hook_message(mut out, e.codex_options(), e.segments_made(), n, text, part)
+                continue
+            },
+            .Grok => push_around(mut out, harness.grok.USER_HEAD, part, "\"}]}"),
+            .Generic => push_around(mut out, "{\"role\":\"user\",\"content\":\"", part, "\"}"),
+            .Gemini => push_around(mut out, "${core.protocol.interactions.USER_HEAD}{\"type\":\"text\",\"text\":\"", part, "\"}]}"),
+            .Claude | .Plain => push_around(mut out, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"", part, "\"}]}"),
+        }
+        n += 1
+    }
+}
+
+fn push_around(mut out: Vec<u8>, head: str, text: [u8], tail: str) {
+    out.push_bytes(head)
+    out.push_bytes(text)
+    out.push_bytes(tail)
+}
+
+/// Writes the running request's prompt as a history segment. The note of a cancelled turn and the hooks' texts share it, so a
+/// replay, a summary's cut and a checkpoint take all or none.
+fn Engine.push_prompt(e: Engine, mut out: Vec<u8>) {
+    let r = e.requests[e.queue.running.to_u64()]
+    // Claude Code and Codex CLI place the note and the hooks' texts themselves.
+    if e.on(.Claude) {
+        let moved = e.model_switched || e.hand.switched
+            // The first prompt of a session that opened again, maybe on another model or in another directory.
+            || (!e.rules_sent && harness.claude.environment_moved(e.history, e.set.model, e.set.workdir))
+        harness.claude.push_prompt(mut out, e.claude_options(), r.text, r.files, if e.prompts == 0 { .First } else if moved { .Switched } else { .Later })
+        return
+    }
+    if e.on(.Codex) {
+        let options = e.codex_options()
+        if !e.rules_sent { options.sent = harness.codex.sent_rules(e.history) }
+        harness.codex.push_prompt(mut out, options, e.segments_made(), r.text, r.files, e.prompts == 0)
+        return
+    }
+    if e.interrupted && !e.on(.Plain) {
+        e.push_user(mut out, harness.generic.INTERRUPTED.as_bytes(), b"")
+        out.push(',')
+    }
+    if !e.hooks.session_context.is_empty() {
+        e.push_hook_messages(mut out, .Context, e.hooks.session_context, 0)
+        out.push(',')
+    }
+    if e.on(.Grok) { harness.grok.push_prompt(mut out, e.grok_options(), r.text, r.files, e.prompts == 0 || e.hand.switched) } else { e.push_user(mut out, r.text, r.files) }
+    if !e.hooks.prompt_context.is_empty() {
+        out.push(',')
+        e.push_hook_messages(mut out, .Context, e.hooks.prompt_context, 0)
+    }
+}
+
+/// A session's first prompt of `text`, with the context it carries in the current harness's shape.
+fn Engine.push_first_prompt(e: Engine, mut out: Vec<u8>, text: [u8]) {
+    match e.set.harness {
+        .Claude => harness.claude.push_prompt(mut out, e.claude_options(), text, b"", .First),
+        .Codex => harness.codex.push_prompt(mut out, e.codex_options(), e.segments_made(), text, b"", true),
+        .Grok => harness.grok.push_prompt(mut out, e.grok_options(), text, b"", true),
+        .Plain | .Generic | .Gemini => e.push_user(mut out, text, b""),
+    }
+}
+
+/// A user message in the protocol's own shape.
+fn Engine.push_user(e: Engine, mut out: Vec<u8>, text: [u8], files: [u8]) {
+    match e.set.harness {
+        .Grok => harness.grok.push_user(mut out, text, files),
+        .Generic => core.protocol.chat.push_user_message(mut out, text, files),
+        .Gemini => core.protocol.interactions.push_user_input(mut out, text, files),
+        .Claude | .Plain | .Codex => core.protocol.messages.push_user_message(mut out, text, files),
+    }
+}
+
+/// A steer as its own user message, with what its hooks added.
+fn Engine.push_steer(e: Engine, mut out: Vec<u8>, r: Request) {
+    if e.on(.Codex) { harness.codex.push_steer(mut out, e.codex_options(), e.segments_made(), r.text, r.files) } else { e.push_user(mut out, r.text, r.files) }
+    if r.context.is_empty() { return }
+    if e.on(.Claude) {
+        harness.claude.push_steer_context(mut out, r.context)
+    } else {
+        // The steer's own message is the segment's item 0.
+        out.push(',')
+        e.push_hook_messages(mut out, .Context, r.context, 1)
+    }
+}
+
+/// Sends call `index`'s PreToolUse hook operation, in its permit's place.
+fn Engine.ask_pre_hook(mut e: Engine, index: u64) {
+    let payload = e.tool_hook(.PreToolUse, index, .None, false)
+    e.hooks.calls[index].asking = .Pre
+    e.reply.calls[index].op = e.out.op(Op { kind: .Hook }, payload)
+}
+
+/// A PreToolUse or PostToolUse hook's input, with Claude Code 2.1.337's fields: the tool's name and input, its result for
+/// PostToolUse, and the call's id. A PostToolUse hook sees the input the call ran with. `raw` says the result is JSON.
+fn Engine.tool_hook(e: Engine, event: core.hooks.Event, index: u64, result: Option<[u8]>, raw: bool) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"hook_event_name\":\""
+    out.push_bytes(event.name())
+    out.push_bytes("\",\"tool_name\":\"")
+    out.push_bytes(e.reply.tool_name(index))
+    out.push_bytes("\",\"tool_input\":")
+    if event == .PostToolUse { e.push_call_input(mut out, index) } else { e.push_input(mut out, index) }
+    if result is .Some(bytes) {
+        out.push_bytes(",\"tool_response\":")
+        if raw { out.push_bytes(bytes) } else { core.json.push_string(mut out, bytes) }
+    }
+    out.push_bytes(",\"tool_use_id\":\"")
+    out.push_bytes(e.reply.text(e.reply.calls[index].id))
+    out.push_bytes("\"}")
+    out
+}
+
+/// Call `index`'s PreToolUse or PostToolUse hooks answered.
+fn Engine.on_call_hook(mut e: Engine, index: u64, status: u32, bytes: [u8]) {
+    let pre = std.mem.replace(mut e.hooks.calls[index].asking, .None) == .Pre
+    let event: core.hooks.Event = if pre { .PreToolUse } else { .PostToolUse }
+    let outcome = outcome_of(event, status, bytes)
+    let parts = std.mem.take(mut e.hooks.calls[index].parts)
+    e.push_outcome(mut parts, event, e.reply.tool_name(index), outcome)
+    e.hooks.calls[index].parts = move parts
+    if pre { e.on_pre_outcome(index, outcome) } else { e.on_post_outcome(index, outcome) }
+}
+
+/// The texts an outcome adds to the round. A blocked result keeps its text, and the reason goes to the model beside it.
+fn Engine.push_outcome(e: Engine, mut parts: Vec<u8>, event: core.hooks.Event, tool: [u8], outcome: core.hooks.Outcome) {
+    if event == .PostToolUse && outcome.decision == .Deny { e.push_hook_part(mut parts, true, event.name(), tool, outcome.reason) }
+    e.push_contexts(mut parts, event.name(), tool, outcome.contexts)
+}
+
+/// A PreToolUse outcome decides in the permit's place: deny ends the call with Claude Code's text, allow runs it, ask asks for the
+/// permit, and proceed asks only when the call needs one. In `bypass` mode no one answers a permit, so ask denies with the hook's
+/// reason, as Claude Code 2.1.337 does without a permission prompt.
+fn Engine.on_pre_outcome(mut e: Engine, index: u64, outcome: core.hooks.Outcome) {
+    if outcome.updated_input is .Some(input) { e.hooks.calls[index].input = .Some(input.clone()) }
+    match outcome.decision {
+        .Deny => {
+            let text = e.denied_text(e.reply.tool_name(index), outcome.reason)
+            e.deny_call(index, text)
+        },
+        .Allow => e.permit(index, true),
+        .Ask => if e.set.ask { e.dispatch(index, .Permit) } else { e.deny_call(index, if outcome.reason.is_empty() { DENIED.as_bytes() } else { outcome.reason }) },
+        .Proceed => if e.hooks.calls[index].permit { e.dispatch(index, .Permit) } else { e.permit(index, true) },
+    }
+}
+
+/// The PostToolUse outcome: a replacement output becomes the result, as text.
+fn Engine.on_post_outcome(mut e: Engine, index: u64, outcome: core.hooks.Outcome) {
+    let held = std.mem.take(mut e.hooks.calls[index].result)
+    let how = e.hooks.calls[index].how
+    match outcome.updated_output {
+        .Some(text) => e.take_result(index, true, text, Finish { raw: false, emit: how.emit, replaced: true }),
+        .None => e.take_result(index, true, held, Finish { raw: how.raw, emit: how.emit, replaced: false }),
+    }
+}
+
+/// The result of a call to `tool` that a PreToolUse hook denied, as text.
+fn Engine.denied_text(e: Engine, tool: [u8], reason: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if e.on(.Claude) { harness.claude.push_denied(mut out, tool, reason) }
+    else if e.on(.Codex) { harness.codex.push_denied(mut out, tool, reason) }
+    else { harness.generic.push_denied(mut out, tool, reason) }
+    out
+}

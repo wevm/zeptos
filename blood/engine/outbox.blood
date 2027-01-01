@@ -1,0 +1,236 @@
+// What a call leaves for the host, in order: events and operations.
+namespace engine
+
+/// An operation of the host.
+@derive(Copy)
+pub struct Op {
+    /// Unique per engine, never reused. The host passes it back to `complete`.
+    pub id: u64 = 0
+    /// The fetch, tool, hold or wait operation this one is about.
+    pub stream: u64 = 0
+    pub kind: OpKind
+    pub flags: u16 = 0
+    /// For `read`: the most bytes the engine accepts.
+    pub limit: u32 = 0
+}
+
+/// Where the payload of an outbox item lies.
+@derive(Copy)
+enum Source {
+    Bytes { from: u64, to: u64 }
+    /// The request buffer, which stays as it is until the engine closes the fetch.
+    Request
+    /// The record of the checkpoint that store `id` holds, which stays until the host answers it.
+    Checkpoint
+}
+
+/// One item: an operation, or an event when `op` is none.
+@derive(Copy)
+struct Item { op: Option<Op>, source: Source }
+
+struct Outbox {
+    bytes: Vec<u8> = []
+    items: Vec<Item> = []
+    /// Buffers the host may still read, since it learns of their end with this call's items.
+    kept: Vec<Vec<u8>> = []
+    /// A fetch closed in this call, so the host may still read the request.
+    closed: bool = false
+    /// The seq of the next event, and the next operation's id.
+    seq: u64 = 0
+    next_op: u64 = 1
+}
+
+/// Forgets what the last call left, which the host has taken.
+fn Outbox.clear(mut o: Outbox) {
+    o.bytes.clear()
+    o.items.clear()
+    o.kept.clear()
+    o.closed = false
+}
+
+/// Sends an operation whose payload is a copy of `payload`, and returns its id.
+fn Outbox.op(mut o: Outbox, op: Op, payload: [u8]) -> u64 {
+    let from = o.bytes.len()
+    o.bytes.push_bytes(payload)
+    o.place(op, .Bytes { from, to: o.bytes.len() })
+}
+
+fn Outbox.place(mut o: Outbox, op: Op, source: Source) -> u64 {
+    let id = o.next_op
+    o.next_op += 1
+    let sent = op
+    sent.id = id
+    o.items.push(Item { op: .Some(sent), source })
+    id
+}
+
+/// Tells the host to stop operation `id`, whose answer the engine no longer waits for.
+fn Outbox.cancel(mut o: Outbox, id: u64) { let _ = o.op(Op { kind: .Cancel, stream: id }, b"") }
+
+/// Sends an event of request `id`, which need not be the running one.
+fn Outbox.event(mut o: Outbox, id: [u8], payload: core.events.Payload) {
+    let from = o.bytes.len()
+    core.events.push(mut o.bytes, id, o.seq, payload)
+    o.close_event(from, false)
+}
+
+/// Ends the event that starts at `from`. A live one has seq 0 and takes no seq, so a host keeps it off its
+/// log and the other events stay gapless.
+fn Outbox.close_event(mut o: Outbox, from: u64, live: bool) {
+    if !live { o.seq += 1 }
+    o.items.push(Item { op: .None, source: .Bytes { from, to: o.bytes.len() } })
+}
+
+/// The items of the last call.
+pub fn Engine.items(e: Engine) -> u64 { e.out.items.len() }
+
+/// The operation of item `at`, or none for an event.
+pub fn Engine.item_op(e: Engine, at: u64) -> Option<Op> { e.out.items[at].op }
+
+/// The payload of item `at`. That of a fetch stays until the engine closes the fetch, and that of a
+/// checkpoint's store until the host answers it. Any other stays until the next call.
+pub fn Engine.item_payload(e: Engine, at: u64) -> [u8] from { e } {
+    match e.out.items[at].source {
+        .Bytes { from, to } => e.out.bytes[from..to],
+        .Request => e.request,
+        .Checkpoint => {
+            let id = match e.out.items[at].op {
+                .Some(op) => op.id,
+                .None => 0,
+            }
+            for s in e.log.stores { if s.id == id && s.what is .Checkpoint(record) { return record } }
+            b""
+        },
+    }
+}
+
+const PROTOCOL_HEAD: str = "{\"protocol_version\":1,\"request_id\":"
+
+/// Opens an event that is written by hand, since its texts are escaped already. Returns where it starts.
+fn Outbox.open_event(mut o: Outbox, id: [u8], type: str, live: bool) -> u64 {
+    let from = o.bytes.len()
+    o.bytes.push_bytes(PROTOCOL_HEAD)
+    core.json.push_string(mut o.bytes, id)
+    o.bytes.push_bytes(",\"seq\":")
+    core.json.push_uint(mut o.bytes, if live { 0 } else { o.seq })
+    o.bytes.push_bytes(",\"type\":\"")
+    o.bytes.push_bytes(type)
+    o.bytes.push_bytes("\",\"payload\":{")
+    from
+}
+
+/// `assistant.delta`, whose text is escaped already.
+fn Engine.emit_delta(mut e: Engine, escaped: [u8]) {
+    let live = e.set.live_deltas
+    let from = e.out.open_event(e.run.id, "assistant.delta", live)
+    e.out.bytes.push_bytes("\"model_call_index\":")
+    core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
+    e.out.bytes.push_bytes(",\"text\":\"")
+    e.out.bytes.push_bytes(escaped)
+    e.out.bytes.push_bytes("\"}}")
+    e.out.close_event(from, live)
+}
+
+/// `assistant.message`, with the reply's texts. Zig sends the first 64 text blocks of a reply, and this
+/// sends all.
+fn Engine.emit_message(mut e: Engine) {
+    if e.reply.texts.is_empty() { return }
+    let from = e.out.open_event(e.run.id, "assistant.message", false)
+    e.out.bytes.push_bytes("\"model_call_index\":")
+    core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
+    e.out.bytes.push_bytes(",\"text\":\"")
+    for text in e.reply.texts { e.out.bytes.push_bytes(e.reply.text(text)) }
+    e.out.bytes.push_bytes("\"}}")
+    e.out.close_event(from, false)
+}
+
+/// Remembers the tool call whose input streams.
+fn Engine.start_input(mut e: Engine, call_id: [u8], tool: [u8]) {
+    e.delta.call_id.clear()
+    e.delta.call_id.push_bytes(call_id)
+    e.delta.tool.clear()
+    e.delta.tool.push_bytes(tool)
+}
+
+/// A piece of a tool call's input as `tool.input.delta`. An empty piece emits nothing.
+fn Engine.emit_input(mut e: Engine, text: [u8]) {
+    if text.is_empty() { return }
+    let live = e.set.live_deltas
+    let from = e.out.bytes.len()
+    core.events.push(mut e.out.bytes, e.run.id, if live { 0 } else { e.out.seq }, .ToolInputDelta {
+        model_call_index: e.run.call_index,
+        call_id: e.delta.call_id,
+        tool: e.delta.tool,
+        text,
+    })
+    e.out.close_event(from, live)
+}
+
+/// Opens `tool.call` or `tool.result` of a call of the reply, whose id and name are escaped already.
+fn Engine.open_tool_event(mut e: Engine, type: str, index: u64) -> u64 {
+    let from = e.out.open_event(e.run.id, type, false)
+    e.out.bytes.push_bytes("\"call_id\":\"")
+    e.out.bytes.push_bytes(e.reply.text(e.reply.calls[index].id))
+    e.out.bytes.push_bytes("\",\"tool\":\"")
+    e.out.bytes.push_bytes(e.reply.tool_name(index))
+    from
+}
+
+fn Engine.emit_tool_call(mut e: Engine, index: u64) {
+    let from = e.open_tool_event("tool.call", index)
+    e.out.bytes.push_bytes("\",\"arguments\":")
+    let input: Vec<u8> = []
+    e.push_call_input(mut input, index)
+    e.out.bytes.push_bytes(input)
+    e.out.bytes.push_bytes(",\"model_call_index\":")
+    core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
+    e.out.bytes.push_bytes("}}")
+    e.out.close_event(from, false)
+}
+
+fn Engine.emit_tool_result(mut e: Engine, index: u64, status: str, text: [u8]) {
+    let from = e.open_tool_event("tool.result", index)
+    e.out.bytes.push_bytes("\",\"status\":\"")
+    e.out.bytes.push_bytes(status)
+    e.out.bytes.push_bytes("\",\"result\":")
+    core.json.push_string(mut e.out.bytes, text)
+    e.out.bytes.push_bytes("}}")
+    e.out.close_event(from, false)
+}
+
+/// Opens `tool.call` or `tool.result` of nested call `id`, which starts with its `exec` call's id.
+fn Engine.open_nested_event(mut e: Engine, type: str, id: [u8], name: [u8]) -> u64 {
+    assert e.set.nested_events
+    let from = e.out.open_event(e.run.id, type, false)
+    e.out.bytes.push_bytes("\"call_id\":")
+    core.json.push_string(mut e.out.bytes, id)
+    e.out.bytes.push_bytes(",\"parent_call_id\":")
+    core.json.push_string(mut e.out.bytes, id[..std.bytes.rfind(id, b"/code-") ?? id.len])
+    e.out.bytes.push_bytes(",\"tool\":")
+    core.json.push_string(mut e.out.bytes, name)
+    from
+}
+
+/// `input` is JSON.
+fn Engine.emit_nested_call(mut e: Engine, id: [u8], name: [u8], input: [u8]) {
+    let from = e.open_nested_event("tool.call", id, name)
+    e.out.bytes.push_bytes(",\"arguments\":")
+    // A delegated command's input ends in the sandbox's files, which its cell did not write.
+    let own = if name == DELEGATED.as_bytes() { without_base(input) } else { input }
+    e.out.bytes.push_bytes(own)
+    if own.len < input.len { e.out.bytes.push('}') }
+    e.out.bytes.push_bytes(",\"model_call_index\":")
+    core.json.push_uint(mut e.out.bytes, e.run.call_index.to_u64())
+    e.out.bytes.push_bytes("}}")
+    e.out.close_event(from, false)
+}
+
+fn Engine.emit_nested_result(mut e: Engine, id: [u8], name: [u8], status: str, text: [u8]) {
+    let from = e.open_nested_event("tool.result", id, name)
+    e.out.bytes.push_bytes(",\"status\":\"")
+    e.out.bytes.push_bytes(status)
+    e.out.bytes.push_bytes("\",\"result\":")
+    core.json.push_string(mut e.out.bytes, text)
+    e.out.bytes.push_bytes("}}")
+    e.out.close_event(from, false)
+}

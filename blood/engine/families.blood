@@ -1,0 +1,37 @@
+// The protocol families this build links. `tools/wasm/build.sh` swaps this file for a module that
+// serves one family, so what the others need folds away.
+namespace engine
+
+const ANTHROPIC: bool = true
+const OPENAI: bool = true
+const CHAT: bool = true
+const GEMINI: bool = true
+
+/// Whether this build links `h`.
+@inline
+fn Harness.linked(h: Harness) -> bool {
+    match h {
+        .Claude | .Plain => ANTHROPIC,
+        .Codex => OPENAI,
+        // It speaks Responses, and its tools are the workspace's Bash, Read and Edit, which only a build
+        // of the anthropic family links.
+        .Grok => OPENAI && ANTHROPIC,
+        .Generic => CHAT,
+        .Gemini => GEMINI,
+    }
+}
+
+/// The harness of a session whose host names none.
+const FIRST_HARNESS: Harness = if ANTHROPIC { .Claude } else if OPENAI { .Codex } else if CHAT { .Generic } else { .Gemini }
+
+/// Whether this build links a harness that runs Code Mode cells and calls MCP tools: Claude Code's or
+/// Codex CLI's.
+const SERVES_CELLS: bool = ANTHROPIC || OPENAI
+
+/// Whether the session runs `h`. False at compile time for a harness the build does not link.
+@inline
+fn Engine.on(e: Engine, h: Harness) -> bool { h.linked() && e.set.harness == h }
+
+/// Whether the session speaks OpenAI Responses.
+@inline
+fn Engine.on_responses(e: Engine) -> bool { e.on(.Codex) || e.on(.Grok) }

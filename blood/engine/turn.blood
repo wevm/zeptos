@@ -1,0 +1,313 @@
+// One turn: its start on a hand, the hooks before its prompt, the prompt, the replies and the holds, up to
+// the point where the turn core (specs/001-turn) ends it.
+namespace engine
+
+fn Run.new(move id: Vec<u8>, model_calls: u32) -> Run {
+    Run { id: move id, turn: core.turn.State { max_calls: model_calls } }
+}
+
+/// Steps the turn core.
+fn Engine.turn_step(mut e: Engine, event: core.turn.Event) -> core.turn.Plan { core.turn.step(mut e.run.turn, event) }
+
+/// Begins the run of the request the queue core started.
+fn Engine.begin(mut e: Engine) {
+    let at = e.queue.running.to_u64()
+    e.run = Run.new(e.requests[at].id.clone(), e.limits.model_calls)
+    e.out.event(e.run.id, .InputAccepted {
+        session_id: e.set.session_id,
+        text: e.requests[at].text,
+        steer: .None,
+        files: e.requests[at].files,
+        meta: e.requests[at].meta,
+    })
+    e.out.event(e.run.id, .RunStarted { model: e.set.model })
+    // A turn after a refusal or a failed store would append to a log with an open turn.
+    if e.set.journal && e.broken is .Some(text) {
+        let message = text.clone()
+        e.fail(message)
+        return
+    }
+    e.turns += 1
+    e.log.mark = e.history.len()
+    let resumed = e.requests[at].resumed
+    let handed = !e.requests[at].hand.is_empty()
+    // Recovery can append interrupted receipts. Resolve a named hand before touching the log.
+    if !resumed || !handed { e.open_journal(resumed) }
+    if e.stopped { return }
+    if handed {
+        e.phase = .Selecting
+        e.run.waiting = e.out.op(Op { kind: .SelectHand }, e.requests[at].hand)
+        return
+    }
+    if !e.turn_hook() { e.begin_prompt() }
+}
+
+/// The prompt joins history and the turn's first call goes out, once the hooks before it answered.
+fn Engine.begin_prompt(mut e: Engine) {
+    // Between turns, before the prompt joins history, so the core's length still equals it.
+    e.sync_foreign()
+    // The prompt joins history at admission, so the input is recorded before the call.
+    let segment: Vec<u8> = []
+    e.push_prompt(mut segment)
+    e.push_segment(move segment)
+    e.interrupted = false
+    e.model_switched = false
+    e.hand.switched = false
+    e.rules_sent = true
+    // The hooks' texts went into this prompt.
+    e.hooks.session_context.clear()
+    e.hooks.prompt_context.clear()
+    e.prompts += 1
+    e.comp.round_reply = false
+    e.comp.state.threshold = e.compact_threshold()
+    e.comp.state.provider = e.provider_compacts()
+    // The prompt's text joins the estimate before the first call.
+    let tokens = estimate_tokens(e.requests[e.queue.running.to_u64()].text)
+    let _ = e.compact_step(.Prompt { tokens })
+    // Only the claude harness takes the output through a tool call, which the turn awaits. `on_held` looks for
+    // Stop hooks when the turn would end, since a host may add one by then.
+    let schema = !e.set.output_schema.is_empty() && e.on(.Claude)
+    let plan = e.turn_step(.Start { schema, stop: true })
+    assert plan is .Send(_)
+    e.boundary([])
+}
+
+/// The model call's reply, received or replayed: its text event, its history segment, and what the turn does
+/// next.
+fn Engine.took_reply(mut e: Engine, reason: core.protocol.messages.StopReason, raw: [u8], usage: core.protocol.messages.Usage) {
+    e.run.usage.input_tokens = e.run.usage.input_tokens.saturating_add(usage.input_tokens)
+    e.run.usage.output_tokens = e.run.usage.output_tokens.saturating_add(usage.output_tokens)
+    let apart = e.uncached(tokens_of(usage))
+    let cost = e.cost_of(apart)
+    e.run.cost = e.run.cost.saturating_add(cost)
+    e.emit_message()
+    // The codex harness's output is its last reply's text, which `text.format` made JSON.
+    if e.on_responses() && !e.set.output_schema.is_empty() { e.take_text_output() }
+    // The round starts at the reply, which a compaction keeps.
+    e.comp.round_reply = true
+    let message = if e.on(.Generic) { e.reply.has_chat_message() } else { !e.reply.is_empty() }
+    if message {
+        let segment: Vec<u8> = []
+        match e.set.harness.protocol() {
+            .Responses => e.reply.push_items(mut segment),
+            .Interactions => e.reply.push_steps(mut segment),
+            .Chat => e.reply.push_chat_message(mut segment),
+            .Messages => e.reply.push_message(mut segment),
+        }
+        e.push_segment(move segment)
+    }
+    let count = e.reply.calls.len()
+    // The estimate is the reply's tokens, and its results join it.
+    let tokens = apart.input.saturating_add(apart.cache_read).saturating_add(apart.cache_write).saturating_add(apart.output)
+    let _ = e.compact_step(.Reply { calls: std.math.min(count, 255).to_u8(), tokens, message })
+    // The reply segment is in the model result's payload.
+    e.log.mark = e.history.len()
+    let event: core.turn.Event = match reason {
+        .Stop | .Other => .Reply { calls: 0 },
+        .ToolCalls => .Reply { calls: count.to_u16() },
+        .Length => .CutOff,
+        .ContentFilter | .Pause => .ModelFailed,
+    }
+    // The calls of a reply that ended for another reason never run. Each gets its result, so history stays a
+    // sequence that a provider takes (T5).
+    if count > 0 && reason != .ToolCalls { e.answer_unrun() }
+    let plan = e.turn_step(event)
+    if plan is .RunTools(_) {
+        e.run_tools()
+    } else if plan is .Hold {
+        e.hold()
+    } else {
+        assert plan is .Finished
+        assert e.run.turn.phase != .Completed
+        let text: Vec<u8> = b"model stopped with "
+        text.push_bytes(raw)
+        e.fail(text)
+    }
+}
+
+/// A model call's tokens in the terms of `core.price` and the compaction core.
+fn tokens_of(usage: core.protocol.messages.Usage) -> core.compaction.Usage {
+    core.compaction.Usage {
+        input: usage.input_tokens,
+        cache_read: usage.cache_read_tokens,
+        cache_write: usage.cache_write_tokens,
+        output: usage.output_tokens,
+    }
+}
+
+/// The same with an input that leaves out the cached tokens, as Messages counts it. OpenAI's protocols count
+/// them in the input too.
+fn Engine.uncached(e: Engine, usage: core.compaction.Usage) -> core.compaction.Usage {
+    let apart = usage
+    if e.on_responses() || e.on(.Generic) { apart.input = usage.input.saturating_sub(usage.cache_read) }
+    apart
+}
+
+/// What a model call's tokens cost in pico-dollars, 0 without a price.
+fn Engine.cost_of(e: Engine, usage: core.compaction.Usage) -> u64 {
+    match e.set.price {
+        .Some(price) => price.of(usage.input, usage.cache_read, usage.cache_write, usage.output),
+        .None => 0,
+    }
+}
+
+/// Asks the host whether it has anything to report before the turn ends.
+fn Engine.hold(mut e: Engine) {
+    assert e.run.turn.phase == .Holding
+    // The stream is done: release it before the host answers.
+    e.close_stream()
+    let replaying = e.replaying()
+    // J12: a turn that holds with its structured output has no step left that would find its cancelling record,
+    // so it ends cancelled here.
+    if !replaying && e.journaling() && e.log.state.cancelling {
+        e.cancel()
+        return
+    }
+    e.phase = .Holding
+    // A resumed turn whose log goes on had something to report at this hold: it held with notices or steers, or
+    // it sent an enforcement message or a Stop hook's reason. The next model step's stored history carries them.
+    if replaying {
+        if (try e.replay_hold()).is_err() { e.fail(b"the journal holds a history the engine cannot read") }
+        return
+    }
+    // A steer that came during the call ends the hold before it waits for background work, as one that comes
+    // during the hold does.
+    if !e.queue.steers.is_empty() {
+        e.end_hold()
+        return
+    }
+    e.run.waiting = e.out.op(Op { kind: .Hold }, b"")
+}
+
+/// How a hold of a resumed turn went.
+@derive(Copy, Eq)
+enum HeldAs { Held, Enforced, Blocked }
+
+fn Engine.held_as(e: Engine) -> HeldAs fails { core.journal.Corrupt } {
+    let s = e.run.turn
+    let lacks = s.schema && !s.output && !s.enforced
+    let at = e.log.state.cursor.to_u64()
+    while at < e.log.records.len() && e.log.records[at].step != e.log.state.step { at += 1 }
+    if at == e.log.records.len() || e.log.records[at].type != .Intent || !e.log.records[at].kind.is_call() { return .Held }
+    let reader = Reader.new(e.log.payloads[at])
+    while !reader.at_end() {
+        let segment = reader.blob()?
+        if lacks && e.on(.Claude) && harness.claude.is_enforcement(segment) { return .Enforced }
+        if !lacks && s.continues < s.max_continues && e.is_stop_feedback(segment) { return .Blocked }
+    }
+    .Held
+}
+
+/// Takes a hold of a resumed turn as the process before took it. The counts of L8 and L10 hold for the whole
+/// turn, so the core sees the enforcement or the blocked stop again. The hooks themselves do not run again.
+fn Engine.replay_hold(mut e: Engine) fails { core.journal.Corrupt } {
+    let how = e.held_as()?
+    if how == .Held {
+        e.on_held(true, [])
+        return
+    }
+    // The turn stopped taking steers at this hold.
+    if e.queue.steers.is_empty() { let _ = core.queue.step(mut e.queue, .Hold) }
+    if how == .Enforced {
+        e.on_held(false, [])
+        return
+    }
+    let asked = e.turn_step(.Held { notices: false })
+    assert asked is .Stop
+    let plan = e.turn_step(.Stopped { blocked: true })
+    if e.run.turn.reason == .ModelCalls {
+        e.end_capped()
+        return
+    }
+    assert plan is .Send(_)
+    e.next_call([])
+}
+
+/// The hold ended, answered by the host or cut short by a steer. The notices the host queued and the pending
+/// steers decide whether the turn goes on.
+fn Engine.end_hold(mut e: Engine) {
+    if !e.notices.is_empty() {
+        e.append_notices(true, b"")
+        // The turn goes on, so its steers stay open and go into the next call.
+        e.take_steers(.Held)
+        return
+    }
+    // K2: a steer whose hooks block it does not continue the turn, so they answer first.
+    if !e.queue.steers.is_empty() && e.hooked(.UserPromptSubmit) {
+        e.take_steers(.Hold)
+        return
+    }
+    // Q5: the queue core looks at the pending steers and closes acceptance in one step. Steers continue the turn
+    // as a notice does.
+    match core.queue.step(mut e.queue, .Hold) {
+        // C11: hold these out of a summary's intent, as after a tool round.
+        .Read(ids) => e.on_held(true, ids),
+        // The turn closed acceptance now, or at an earlier hold, before its enforcement call.
+        _ => e.on_held(false, []),
+    }
+}
+
+/// The host answered the hold. A notice or a steer continues the turn.
+fn Engine.on_held(mut e: Engine, notices: bool, steers: Vec<u32>) {
+    let plan = e.turn_step(.Held { notices })
+    if e.run.turn.reason == .ModelCalls {
+        e.end_capped()
+        return
+    }
+    if plan is .Send(enforce) {
+        // L8: the one enforcement message goes into the next call as a user message.
+        if enforce {
+            let segment: Vec<u8> = []
+            core.protocol.messages.push_text_message(mut segment, .User, harness.claude.ENFORCE.as_bytes())
+            e.append_message(move segment)
+        }
+        e.next_call(steers)
+        return
+    }
+    // L9: a turn asks the Stop hooks that the host has now before it completes.
+    if plan is .Stop {
+        if e.hooked(.Stop) {
+            e.send_turn_hook(.Stop)
+            return
+        }
+        plan = e.turn_step(.Stopped { blocked: false })
+    }
+    assert plan is .Finished
+    assert e.run.turn.phase == .Completed
+    e.end_run(.Completed)
+}
+
+/// Takes the reply's text as the output when it is one JSON value, and clears it otherwise.
+fn Engine.take_text_output(mut e: Engine) {
+    e.run.output.clear()
+    let text: Vec<u8> = []
+    // The reply holds its text escaped.
+    for part in e.reply.texts { if !core.json.push_unescaped(mut text, e.reply.text(part)) { return } }
+    let value = core.text.trim(text, b" \n\r\t")
+    if core.json.valid(value) { e.run.output.push_bytes(value) }
+}
+
+/// The host attached the turn's hand and named its workspace. Status 2 says the hand runs the session's cells
+/// too.
+fn Engine.on_selected(mut e: Engine, status: u32, bytes: [u8]) {
+    e.run.waiting = 0
+    if (status != 0 && status != 2) || bytes.is_empty() || !std.text.is_utf8(bytes) {
+        e.fail(b"could not attach the selected hand")
+        return
+    }
+    e.hand.cells = status == 2
+    e.apply_hand(bytes)
+    if !e.log.records.is_empty() {
+        let ours = match try read_key(e.log.payloads[0]) {
+            .Ok(key) => key.scope == e.hand.scope,
+            .Err(_) => false,
+        }
+        if !ours {
+            e.fail(b"the interrupted turn needs its original resource")
+            return
+        }
+        e.open_journal(true)
+        if e.stopped { return }
+    }
+    if !e.turn_hook() { e.begin_prompt() }
+}

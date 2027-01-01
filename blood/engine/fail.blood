@@ -1,0 +1,449 @@
+// Failed attempts, and the ways a run ends: completed, failed, cancelled or out of model calls.
+namespace engine
+
+/// The most bytes of an attempt's error text, before what a second stall adds.
+const MAX_ERROR: u64 = 4_338
+
+/// The value of a retry header that the fetch reported, one `name: value` on a line.
+fn header_value(head: [u8], name: [u8]) -> Option<[u8]> from { head } {
+    let from: u64 = 0
+    while from < head.len {
+        let end = std.bytes.find_byte(head, from, head.len, '\n')
+        let line = head[from..end]
+        let colon = std.bytes.find(line, 0, line.len, b": ")
+        if colon < line.len && core.text.eq_ignore_case(line[..colon], name) { return .Some(line[colon + 2..]) }
+        from = end + 1
+    }
+    .None
+}
+
+const OVERFLOWS: [str; 9] = [
+    "context_length_exceeded", "exceeds the context window", "exceeded the context window", "maximum context length",
+    "maximum prompt length", "input is too long", "prompt is too long", "too many input tokens",
+    // Gemini's `generateContent` text: "The input token count (N) exceeds the maximum number of tokens allowed
+    // (M)". The Interactions documents give none.
+    "exceeds the maximum number of tokens",
+]
+
+/// Whether a refusal says the request does not fit the context window: a 413, or a 400 whose body holds one of
+/// `OVERFLOWS` in any case. OpenAI and Codex CLI name the code, and Anthropic and others send only a text.
+fn is_overflow(status: u16, body: [u8]) -> bool {
+    if status == 413 { return true }
+    if status != 400 { return false }
+    for phrase in OVERFLOWS { if core.text.holds_ignore_case(body, phrase.as_bytes()) { return true } }
+    false
+}
+
+/// The host read the whole body of a response with an error status.
+fn Engine.refused(mut e: Engine) {
+    let status = e.run.http_status
+    let body = std.mem.take(mut e.run.error_body)
+    let head = std.mem.take(mut e.run.error_head)
+    let over = is_overflow(status, body)
+    if e.comp.running is .Some(s) && over {
+        // A summary request refused for its size goes again without its oldest segment and that segment's results,
+        // as Codex CLI does while something is left (`history.remove_first_item()` in codex-rs/core/src/compact.rs
+        // and context_manager/history.rs at rust-v0.174.0). A provider's block falls back to the local summary
+        // first (C16), since the provider refused the request a block summarizes. A request refused with one segment
+        // left fails as any refusal does.
+        if s.server {
+            e.fall_back()
+            return
+        }
+        if e.trimmed_from() is .Some(from) {
+            e.trim_summary(from)
+            return
+        }
+    }
+    let label = match e.set.harness {
+        .Codex | .Grok => "Responses HTTPS request was rejected with HTTP ${status}: ",
+        .Generic => "Chat Completions HTTP ${status}: ",
+        .Gemini => "Interactions HTTP ${status}: ",
+        .Claude | .Plain => "Messages HTTP ${status}: ",
+    }
+    // A request refused for its size compacts and goes again.
+    if e.comp.running.is_none() && over {
+        e.overflow(label, body)
+        return
+    }
+    // The API refuses a server summary as an invalid request, so `compact.md` asks for one, and from then on when
+    // it names compaction.
+    if e.comp.running is .Some(s) && s.server && e.on(.Claude) && status == 400 && holds(body, b"invalid_request_error") {
+        if holds(body, b"compaction") { e.comp.refused = true }
+        e.fall_back()
+        return
+    }
+    let http = core.retry.Http {
+        status,
+        body,
+        should_retry: header_value(head, b"x-should-retry"),
+        retry_after_ms: header_value(head, b"retry-after-ms"),
+        retry_after: header_value(head, b"retry-after"),
+    }
+    let cause: core.retry.Cause = match e.set.harness {
+        .Codex | .Grok => .ResponsesHttp(http),
+        .Generic => .ChatHttp(http),
+        .Gemini => .InteractionsHttp(http),
+        .Claude | .Plain => .Http(http),
+    }
+    e.attempt_failed(cause, label, body)
+}
+
+fn holds(text: [u8], part: [u8]) -> bool { std.bytes.find(text, 0, text.len, part) < text.len }
+
+/// The request never got an answer, or the stream broke.
+fn Engine.transport_failed(mut e: Engine, cause: core.retry.Cause, detail: [u8]) {
+    e.attempt_failed(cause, match e.set.harness {
+        // Codex CLI's `HttpRequest` text.
+        .Codex | .Grok => "Responses HTTPS request failed: ",
+        .Generic => "Chat Completions transport: ",
+        .Gemini => "Interactions transport: ",
+        .Claude | .Plain => "Messages transport: ",
+    }, detail)
+}
+
+/// The `error_class` of the retrying event.
+fn Engine.error_class(e: Engine, cause: core.retry.Cause) -> str {
+    match cause {
+        // Codex CLI's `HttpRequest` and `UnexpectedEnd` classes.
+        .Transport { timeout, .. } => if e.on_responses() {
+            if timeout { "https_timeout" } else { "https_transport" }
+        } else if timeout { "transport_timeout" } else { "transport" },
+        .Incomplete => if e.on_responses() { "premature_close" } else { "incomplete_stream" },
+        .Http(http) => match http.status {
+            429 => "http_rate_limit",
+            529 => "http_overloaded",
+            500..=599 => "http_server",
+            _ => "http",
+        },
+        .StreamError { kind, .. } => if kind == b"overloaded_error" { "stream_overloaded" }
+            else if kind == b"rate_limit_error" { "stream_rate_limit" }
+            else if kind == b"timeout_error" { "stream_timeout" }
+            else if kind == b"api_error" { "stream_api_error" }
+            else { "stream" },
+        .Offline => "offline",
+        .Invalid => "protocol",
+        // Codex CLI's Responses retry classes.
+        .ResponsesHttp(http) => match http.status {
+            429 => "https_rate_limit",
+            500..=599 => "https_server",
+            _ => "https_rejected",
+        },
+        .ResponsesEvent { event } => core.retry.responses_event_class(event) ?? "api_failed",
+        // The recovery causes for a retried HTTP failure.
+        .ChatHttp(http) | .InteractionsHttp(http) => if http.status == 429 { "rate_limited" } else { "provider_unavailable" },
+        .InteractionsError { .. } => "stream_error",
+    }
+}
+
+/// One attempt of the model call failed. `core.retry` decides whether the engine waits and sends the same request
+/// again or the call fails with `head` and `detail`. Zig cuts a long text at a byte and this at a character, so an
+/// event stays UTF-8.
+fn Engine.attempt_failed(mut e: Engine, cause: core.retry.Cause, head: str, detail: [u8]) {
+    let text: Vec<u8> = head.as_bytes().to_vec()
+    text.push_bytes(core.text.cut(detail, MAX_ERROR - text.len()))
+    match core.retry.step(mut e.run.attempt, .Failed(core.retry.classify(cause))) {
+        .Wait(wait) => {
+            // R6: the host sees the retrying event before the wait starts.
+            e.out.event(e.run.id, .ModelAttemptRetrying {
+                model_call_index: e.run.call_index,
+                error_class: e.error_class(cause),
+                attempt: wait.attempt,
+                next_attempt: wait.next_attempt,
+                max_attempts: wait.max_attempts,
+                delay_ns: wait.delay_ms * 1_000_000,
+                server_requested_delay: wait.server_requested_delay,
+                throttled: wait.throttled,
+                message: text,
+            })
+            // Release the failed attempt's stream, and ask the host to wait before the next.
+            e.close_stream()
+            e.phase = .Retrying
+            let digits: Vec<u8> = []
+            core.json.push_uint(mut digits, wait.delay_ms)
+            e.run.waiting = e.out.op(Op { kind: .Wait }, digits)
+        },
+        .End { reason, .. } => {
+            // C16: a block the provider failed to write falls back to the local summary.
+            if e.comp.running.is_some() && e.comp.state.asking == .Provider {
+                e.fall_back()
+                return
+            }
+            // A second stall adds this to the transport error's detail, which ends the text.
+            if reason == .StalledTwice { text.push_bytes(", twice in a row") }
+            e.fail(text)
+        },
+        .None | .Send(_) => assert false,
+    }
+}
+
+/// The provider refused the model call for its size, or it passed `request_bytes`, which counts as the provider's
+/// refusal. The compaction core compacts the turn and the call goes again, or a second refusal in the turn fails it
+/// with the refusal's text (C9). With `journal` set the model step's result is `2`, which a resume replays as this
+/// refusal.
+fn Engine.overflow(mut e: Engine, head: str, detail: [u8]) {
+    assert e.comp.running.is_none()
+    e.close_stream()
+    if e.set.journal {
+        let frame: Vec<u8> = []
+        open_frame(mut frame, 0, 0)
+        frame.push(2)
+        e.store_result(e.log.state.batch, move frame)
+    }
+    e.replay_overflow(head, detail)
+}
+
+/// The refusal's plan, for one received or replayed.
+fn Engine.replay_overflow(mut e: Engine, head: str, detail: [u8]) {
+    e.close_stream()
+    match e.compact_step(.Overflow) {
+        .Compact(start) => {
+            e.comp.held.clear()
+            e.start_summary(start)
+        },
+        _ => e.fail_with(head, detail),
+    }
+}
+
+/// Fails the run with `head` and `detail`. Zig sends its format in place of a text past 256 bytes, and this sends the
+/// text.
+fn Engine.fail_with(mut e: Engine, head: str, detail: [u8]) {
+    let text: Vec<u8> = head.as_bytes().to_vec()
+    text.push_bytes(core.text.cut(detail, MAX_ERROR))
+    e.fail(text)
+}
+
+/// Fails the run. One that ended keeps the message its end reports.
+fn Engine.fail(mut e: Engine, message: [u8]) {
+    if e.phase == .Closing { return }
+    // T5: a run that fails during a batch, as on results past their limit, ends the batch as a cancel does. Each call
+    // gets its result, so history stays a sequence that a provider takes.
+    if e.phase == .Tools && !e.batch.finished {
+        let _ = e.turn_step(.Cancel)
+        let plan = core.tools.step(mut e.batch, .Cancel)
+        e.carry_out(plan)
+        if e.phase != .Tools { return }
+    }
+    // A run that fails before its turn starts, such as on a refused store, has no turn to end.
+    if e.run.turn.phase != .Queued && !e.run.turn.terminal() { let _ = e.turn_step(.ModelFailed) }
+    e.end_run(.Failed { message: message.to_vec(), code: .None })
+}
+
+/// L4: the turn planned a model call past `Limits.model_calls`, so it fails with that code.
+fn Engine.end_capped(mut e: Engine) {
+    assert e.run.turn.phase == .Failed
+    if e.phase == .Closing { return }
+    let text = "the turn reached its model call limit (${e.limits.model_calls})"
+    e.end_run(.Failed { message: text.as_bytes().to_vec(), code: .Some("model_calls") })
+}
+
+const CRASHED: str = "the turn stopped its process 6 times in a row, so it does not run again"
+
+/// Ends the run that stopped its process `MAX_CRASHES` times in a row.
+fn Engine.end_crashed(mut e: Engine) {
+    e.end_run(.Failed { message: CRASHED.as_bytes().to_vec(), code: .Some("crashes") })
+}
+
+/// Cancels the running turn.
+fn Engine.cancel(mut e: Engine) {
+    // The run already ended and waits for its finished record.
+    if e.phase == .Closing { return }
+    // J12: the cancelling record is the cancel's commit point, made before anything else the cancel stores, so a
+    // restart that finds it ends the turn cancelled. A turn with no record yet has nothing a restart would resume.
+    let journaled = e.set.journal && e.broken.is_none() && e.phase != .Queued
+    if journaled && e.log.state.phase == .Running && e.log.state.made > 0 {
+        e.store_cancel()
+        if e.stopped { return }
+        // A log that goes on with the cancel alone leaves no step to replay, so the turn ends.
+        if e.phase != .Selecting && e.log_goes_on(false) {
+            e.cancel_replay()
+            return
+        }
+    }
+    // A run cancelled before its prompt joined history leaves nothing to go back to, and a manual compaction is no
+    // turn. Until `begin`, the turn is still the last one.
+    let prompted = !e.comp.manual && e.phase != .Queued && e.run.turn.phase != .Queued
+    let _ = e.turn_step(.Cancel)
+    // R5: no attempt of the model call starts after cancel.
+    let _ = core.retry.step(mut e.run.attempt, .Cancel)
+    // Unfinished tool calls get the interrupted result, so history stays a valid sequence of calls and results.
+    if e.phase == .Tools && !e.batch.finished {
+        let plan = core.tools.step(mut e.batch, .Cancel)
+        e.carry_out(plan)
+    }
+    // The host stops waiting for background work or a retry's timer, and its late answer is dropped.
+    match e.phase {
+        .Holding | .Retrying | .Hooking | .Selecting => e.out.cancel(e.run.waiting),
+        .Idle | .Queued | .Fetching | .Streaming | .Tools | .Journaling | .Closing => {},
+    }
+    if e.run.crashed_out {
+        e.end_crashed()
+        return
+    }
+    if prompted { e.interrupted = e.cancel_note }
+    e.end_run(.Cancelled)
+}
+
+/// J12: a cancel during a replay. The cancelling record is made, so the turn takes the outcomes its log holds without
+/// waiting for a hook, and ends cancelled at its first step without one. A call the log holds no verdict for gets
+/// none, so the host stops asking at once.
+fn Engine.cancel_replay(mut e: Engine) {
+    assert e.log.state.cancelling
+    let count = e.reply.calls.len()
+    for i in 0..count {
+        if e.batch.calls[i].phase != .Permitting || e.reply.calls[i].op == 0 { continue }
+        e.hooks.calls[i].asking = .None
+        e.cancel_tool(i)
+    }
+    for i in 0..count {
+        if e.phase != .Tools { return }
+        if e.hooks.calls[i].asking != .Post { continue }
+        e.hooks.calls[i].asking = .None
+        e.cancel_tool(i)
+        e.on_post_outcome(i, core.hooks.Outcome {})
+    }
+}
+
+/// Reports the run's end. With `journal` set, the step that acts gets the outcome the run has, the turn gets its
+/// finished record, and the end goes out once both are stored (J7).
+fn Engine.end_run(mut e: Engine, move end: End) {
+    // A failed attach cannot close a cut turn whose steps have not replayed. Leave its journal intact for a host with
+    // that hand and refuse later turns on this engine.
+    if e.phase == .Selecting && !e.log.records.is_empty() { e.broken = .Some(b"the interrupted turn needs its original hand") }
+    e.leave_log()
+    if SERVES_CELLS { e.end_cells() }
+    let failure: Option<Vec<u8>> = match end {
+        .Failed { message, .. } => .Some(message.clone()),
+        .Cancelled => .Some(b"cancelled"),
+        .Completed | .Compacted => .None,
+    }
+    match failure {
+        .Some(message) => e.end_compaction(.Some(message)),
+        .None => e.end_compaction(.None),
+    }
+    let journaled = e.set.journal && e.broken.is_none()
+    // A run cancelled before the `poll` that begins it has no turn in the journal yet.
+    let unrecorded = journaled && (e.log.state.phase != .Running || e.phase == .Queued)
+    // J16: a request that waited has a queued record. A run that ends before its turn stores a record, cancelled or
+    // blocked by a hook, stores the request's end before reporting it, since a turn with no intent names no request.
+    let waited = journaled && !e.comp.manual && e.queue.turn != .Idle && e.requests[e.queue.running.to_u64()].announced
+        && (unrecorded || e.log.state.made == 0)
+    if !journaled || (unrecorded && !waited) {
+        e.report(end)
+        e.release(end.outcome(), false)
+        return
+    }
+    if waited { e.store_run_end(end, unrecorded) }
+    if e.broken.is_some() { return }
+    e.run.ending = .Some(move end)
+    // The run's operations are over, and their late answers are dropped.
+    e.close_stream()
+    e.drop_waits()
+    e.phase = .Closing
+    // With no turn in the journal, the end record alone carries the run's end.
+    if waited && unrecorded { return }
+    // J12: a cancel's outcomes wait for its cancelling record.
+    if e.run.cancel_mark is .Some(mark) {
+        if e.log.state.stored < mark { return }
+        e.run.cancel_mark = .None
+    }
+    e.abandon_acting()
+}
+
+/// Forgets what the run waits for. A notice belongs to the run that queued it, so one left by a failed or cancelled
+/// run never reaches the next.
+fn Engine.drop_waits(mut e: Engine) {
+    e.run.waiting = 0
+    e.asked = Asked {}
+    for i in 0..e.reply.calls.len() { e.reply.calls[i].op = 0 }
+    e.log.deferred = .None
+    e.notices.clear()
+}
+
+fn End.outcome(end: End) -> core.queue.Outcome {
+    match end {
+        .Completed | .Compacted => .Completed,
+        .Cancelled => .Cancelled,
+        .Failed { .. } => .Failed,
+    }
+}
+
+/// Sends the event of the run's end. A manual compaction has sent its own.
+fn Engine.report(mut e: Engine, end: End) {
+    match end {
+        .Compacted => {},
+        .Completed => e.out.event(e.run.id, .RunCompleted {
+            model: e.set.model,
+            input_tokens: e.run.usage.input_tokens,
+            output_tokens: e.run.usage.output_tokens,
+            cost: if e.set.price.is_some() { .Some(e.run.cost) } else { .None },
+            output: e.run.output,
+        }),
+        .Cancelled => if !e.comp.manual {
+            e.out.event(e.run.id, .RunFailed(core.events.Failed { status: .Cancelled, model: e.set.model, message: b"cancelled" }))
+        },
+        .Failed { message, code } => if !e.comp.manual {
+            e.out.event(e.run.id, .RunFailed(core.events.Failed { status: .Failed, model: e.set.model, message, code }))
+        },
+    }
+}
+
+/// Ends the run. The open stream is closed and the engine is idle at once, so a late answer to the run's last operation
+/// is dropped. Then the next queued request starts, which begins on the next `poll`.
+fn Engine.release(mut e: Engine, outcome: core.queue.Outcome, finished: bool) {
+    e.close_stream()
+    e.drop_waits()
+    // A resumed turn's stored log is done with.
+    e.log.forget_turn()
+    e.run.cancel_mark = .None
+    e.run.crashed_out = false
+    e.phase = .Idle
+    // The run sends nothing more, and the next call writes its request again. The hint keeps the longest request.
+    e.request_hint = std.math.max(e.request_hint, e.request.len())
+    e.out.kept.push(std.mem.take(mut e.request))
+    let manual = std.mem.replace(mut e.comp.manual, false)
+    if !manual {
+        // Q5, Q8: unread steers end with the turn, and the next request may start.
+        if outcome == .Cancelled { e.requests[e.queue.running.to_u64()].state = .Dequeued }
+        let _ = core.queue.step(mut e.queue, .End { outcome })
+    }
+    let forgot = e.retire()
+    // J1: the checkpoint goes out before the next request starts, so it holds no turn.
+    if finished || forgot { e.checkpoint(forgot) }
+    // A yield asked during the run starts nothing after it. A manual compaction ran outside the queue, which then
+    // starts what waited behind it.
+    if e.yield_asked && !manual { e.stop_if_done() } else { e.start_next() }
+}
+
+/// The ended requests the engine keeps, each as its id and digest, so a resend of one queues nothing (Q9).
+const REQUEST_WINDOW: u32 = 1_024
+
+/// Drops the prompts of requests that ended, and forgets the oldest of them once more than twice `REQUEST_WINDOW` lie
+/// before every request that waits or runs (Q9). Returns whether it forgot any.
+fn Engine.retire(mut e: Engine) -> bool {
+    e.log.last_end = .None
+    for i in 0..e.requests.len() {
+        if e.requests[i].state == .Queued || e.requests[i].text.is_empty() { continue }
+        e.requests[i].text = []
+        e.requests[i].files = []
+        e.requests[i].meta = []
+        e.requests[i].context = []
+    }
+    let oldest = e.requests.len().to_u32()
+    for id in e.queue.queue { oldest = std.math.min(oldest, id) }
+    for id in e.queue.steers { oldest = std.math.min(oldest, id) }
+    if e.queue.turn != .Idle { oldest = std.math.min(oldest, e.queue.running) }
+    for s in e.log.stores { if s.what is .Request { ends: .Some(known) } { oldest = std.math.min(oldest, known) } }
+    if oldest < 2 * REQUEST_WINDOW { return false }
+    let k = oldest - REQUEST_WINDOW
+    e.requests.drop_front(k.to_u64())
+    for i in 0..e.queue.queue.len() { e.queue.queue[i] -= k }
+    for i in 0..e.queue.steers.len() { e.queue.steers[i] -= k }
+    if e.queue.running >= k { e.queue.running -= k }
+    for i in 0..e.log.stores.len() {
+        if e.log.stores[i].what is .Request { ends: .Some(known) } { e.log.stores[i].what = .Request { ends: .Some(known - k) } }
+    }
+    e.edits.retain(|edit| edit.request >= k)
+    for i in 0..e.edits.len() { e.edits[i].request -= k }
+    true
+}

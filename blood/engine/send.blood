@@ -1,0 +1,275 @@
+// A model call's request: the attempts of the call, and the request each harness writes from history.
+namespace engine
+
+/// Starts a model call: its first attempt, under a fresh `core.retry` state. Every attempt of the call sends the
+/// same request, and only the call counts as a turn step. With `journal` set the call's step begins first, and
+/// it acts once its records are stored.
+fn Engine.start_call(mut e: Engine) {
+    if !e.set.journal {
+        e.fresh_attempt()
+        e.first_attempt()
+        return
+    }
+    e.fresh_attempt()
+    e.phase = .Journaling
+    e.restore_context()
+    let input = e.history_digest()
+    e.begin_call(.Model, input)
+}
+
+fn Engine.fresh_attempt(mut e: Engine) {
+    e.close_stream()
+    // The plain harness sends no tools but the agent tools.
+    let tools_off = e.on(.Plain) && !e.set.agents
+    e.run.attempt = core.retry.State { tools_off, index: e.run.call_index, seed: e.set.retry_seed }
+}
+
+/// Begins the journal step of a model call. An eager one goes out at once, beside its intent, unless the host
+/// asked for a yield, whose safe point needs every record stored (J11).
+fn Engine.begin_call(mut e: Engine, kind: core.journal.Kind, input: u64) {
+    assert e.phase == .Journaling
+    e.log.state.eager = e.set.eager_calls && !e.yield_asked
+    let plan = core.journal.step(mut e.log.state, .Begin { kind, input, joins: false })
+    e.carry_journal(plan)
+    if !e.log.state.eager || !(plan is .Append(_)) { return }
+    if e.stopped || e.phase != .Journaling { return }
+    let pumped = core.journal.step(mut e.log.state, .Pump)
+    e.carry_journal(pumped)
+}
+
+fn Engine.first_attempt(mut e: Engine) {
+    let plan = core.retry.step(mut e.run.attempt, .Start)
+    assert plan is .Send(_)
+    e.send()
+}
+
+/// Sends the attempt that `core.retry` planned.
+fn Engine.send(mut e: Engine) {
+    e.stream.reset()
+    e.reply.reset(e.set.harness.protocol(), if e.on(.Gemini) { e.chat_tag() } else { 0 })
+    e.run.error_body.clear()
+    e.run.error_head.clear()
+    if e.comp.running is .Some(s) {
+        let next = s
+        next.block = false
+        next.tools = false
+        next.blocks = 0
+        next.in_message = false
+        e.comp.running = .Some(next)
+        e.comp.text.clear()
+        e.comp.signature.clear()
+    }
+    // A retry sends the bytes its first attempt wrote, since history does not change while a call retries, so a
+    // retried call serializes history once. Without a network the first attempt goes again, and writes the same
+    // bytes again.
+    if e.run.attempt.attempt <= 1 && !e.write_request() { return }
+    e.close_stream()
+    e.run.stream = e.out.place(Op { kind: .Fetch }, .Request)
+    e.run.waiting = e.run.stream
+    e.phase = .Fetching
+}
+
+/// Writes the call's request. False when it is too large, which compacts here as a request that the provider
+/// refuses for its size does, or ends the run.
+fn Engine.write_request(mut e: Engine) -> bool {
+    // The host may still read the last request until it takes this call's items.
+    if e.out.closed { e.out.kept.push(std.mem.take(mut e.request)) }
+    let out = std.mem.take(mut e.request)
+    out.clear()
+    out.reserve(std.math.max(e.request_hint, 4_096))
+    let from: u64 = 0
+    let to = e.history.len()
+    if e.comp.running is .Some(s) {
+        if (try e.write_ask(s)).is_err() {
+            e.fail(b"history holds a message the summary cannot read")
+            return false
+        }
+        from = s.from.to_u64()
+        to = s.cut.to_u64()
+    }
+    e.push_request(mut out, from, to)
+    let size = out.len()
+    e.request = move out
+    if size > e.limits.request_bytes.to_u64() {
+        // A summary request fits, since the request before this one held all it summarizes.
+        let text = "the request exceeded ${e.limits.request_bytes} bytes"
+        if e.comp.running.is_none() { e.overflow("", text.as_bytes()) } else { e.fail(text.as_bytes()) }
+        return false
+    }
+    if e.comp.running.is_none() {
+        let history: u64 = 0
+        for segment in e.history { history += segment.len() }
+        e.comp.overhead = size.saturating_sub(history).to_u32()
+    }
+    true
+}
+
+const JSON_STREAM: str = "content-type: application/json\naccept: text/event-stream\n"
+
+/// Writes the head of the request and its body over the history segments `from` to `to`, and for a summary call
+/// what asks for it.
+fn Engine.push_request(e: Engine, mut out: Vec<u8>, from: u64, to: u64) {
+    let history = e.history[from..to]
+    let ask: [u8] = if e.comp.running.is_some() { e.comp.ask } else { b"" }
+    match e.set.harness {
+        .Codex => {
+            // The request goes to `{base}/responses`, so the host's base URL names the version, as
+            // `https://api.openai.com/v1`.
+            let options = e.codex_options()
+            if e.comp.running is .Some(s) {
+                options.summary = .Some(harness.codex.Summary {
+                    remote: s.server,
+                    manual: s.mode == .Manual,
+                    pre_turn: s.after == 0 && !e.comp.round_reply,
+                    switched: s.mode == .SwitchModel,
+                })
+                // C18: the block's model summarizes what the current one cannot read, as Codex compacts with the
+                // previous turn's model.
+                if e.comp.state.foreign {
+                    options.model = e.comp.block_model
+                    options.known = harness.codex.known(e.comp.block_model)
+                    if e.set.effort.is_none() {
+                        options.effort = match options.known {
+                            .Some(k) => k.effort.as_bytes(),
+                            .None => b"low",
+                        }
+                    }
+                }
+            }
+            out.push_bytes("POST /responses\n")
+            harness.codex.push_headers(mut out, options)
+            // Codex CLI advertises remote compaction on every request, and zeptos on the requests that use it.
+            if options.summary is .Some(s) && s.remote { out.push_bytes("x-codex-beta-features: remote_compaction_v2\n") }
+            out.push('\n')
+            harness.codex.push_body(mut out, options, history, ask)
+        },
+        .Grok => {
+            let options = e.grok_options()
+            options.summary = e.comp.running.is_some()
+            out.push_bytes(harness.grok.HEAD)
+            harness.grok.push_body(mut out, options, history, ask)
+        },
+        .Gemini => {
+            // The host's base URL names the version, as `https://generativelanguage.googleapis.com/v1beta`.
+            out.push_bytes("POST /interactions\n${JSON_STREAM}\n")
+            harness.gemini.push_body(mut out, e.gemini_options(), history, ask)
+        },
+        .Generic => {
+            // A post to `{base_url}/chat/completions` with these two headers.
+            out.push_bytes("POST /chat/completions\n${JSON_STREAM}\n")
+            harness.generic.push_body(mut out, e.generic_options(), history, ask)
+        },
+        .Claude => {
+            let options = e.claude_options()
+            if e.comp.running is .Some(s) {
+                options.summarize = s.server
+                options.force_text = s.force_text
+            }
+            // A block another model wrote goes as its text.
+            options.project_head = e.comp.compacted && !e.comp.block_model.is_empty() && e.comp.block_model != e.set.model
+            options.compacted = e.comp.compacted && !options.project_head
+            options.plan = e.set.plan
+            if e.set.plan { e.push_plan_head(mut out) } else { out.push_bytes("POST /v1/messages\n${JSON_STREAM}anthropic-version: 2023-06-01\n") }
+            out.push_bytes("anthropic-beta: ")
+            out.push_bytes(harness.claude.betas(options))
+            out.push_bytes("\n\n")
+            harness.claude.push_body(mut out, options, history, ask)
+        },
+        .Plain => {
+            out.push_bytes("POST /v1/messages\n${JSON_STREAM}anthropic-version: 2023-06-01\n\n")
+            core.protocol.messages.push_request(mut out, e.set.model, e.set.max_tokens ?? 32_768, e.set.system, history, ask)
+            e.push_plain_tools(mut out)
+            out.push('}')
+        },
+    }
+}
+
+/// The agent tools of a plain request, with their leading comma. The Messages API needs them on a summary call
+/// too, whose history holds calls to them.
+fn Engine.push_plain_tools(e: Engine, mut out: Vec<u8>) {
+    if !e.set.agents { return }
+    if e.comp.running is .Some(s) && s.force_text { out.push_bytes(",\"tool_choice\":{\"type\":\"none\"}") }
+    out.push_bytes(",\"tools\":[")
+    harness.claude.push_agent_tools(mut out, e.set.relative_addressing, e.host.fields, true)
+    out.push(']')
+}
+
+/// The platform and architecture names Claude Code sends in `x-stainless-os` and `x-stainless-arch`.
+const OS_NAMES: [(str, str); 5] = [
+    ("darwin", "MacOS"), ("windows", "Windows"), ("win32", "Windows"), ("linux", "Linux"), ("freebsd", "FreeBSD"),
+]
+const ARCH_NAMES: [(str, str); 7] = [
+    ("amd64", "x64"), ("x64", "x64"), ("arm64", "arm64"), ("aarch64", "arm64"), ("386", "x86"), ("x86", "x86"), ("ia32", "x86"),
+]
+
+/// The request line and the Claude Code headers of a subscription request. It sends no `accept-encoding`, since
+/// the host reads identity bodies only, and no `connection`, which belongs to the host's transport. The host
+/// adds the bearer token.
+fn Engine.push_plan_head(e: Engine, mut out: Vec<u8>) {
+    out.push_bytes("POST /v1/messages?beta=true\ncontent-type: application/json\naccept: application/json\nanthropic-version: 2023-06-01\nuser-agent: claude-cli/${harness.claude.CLAUDE_CODE_VERSION} (external, cli)\nx-app: cli\nx-stainless-lang: js\nx-stainless-runtime: node\nx-stainless-runtime-version: v26.3.0\nx-stainless-package-version: ${harness.claude.CLAUDE_CODE_SDK_VERSION}\nx-stainless-retry-count: 0\nx-stainless-timeout: 600\nanthropic-dangerous-direct-browser-access: true\nx-stainless-os: ")
+    push_named(mut out, e.set.platform, OS_NAMES, "Other::")
+    out.push_bytes("\nx-stainless-arch: ")
+    push_named(mut out, e.set.arch, ARCH_NAMES, "other::")
+    out.push_bytes("\nx-claude-code-session-id: ")
+    out.push_bytes(e.set.session_id)
+    out.push('\n')
+}
+
+/// The name `table` gives `value`, compared without case, or `fallback` and `value` in lowercase.
+fn push_named(mut out: Vec<u8>, value: [u8], table: [(str, str)], fallback: str) {
+    for named in table {
+        if core.text.eq_ignore_case(named.0.as_bytes(), value) {
+            out.push_bytes(named.1)
+            return
+        }
+    }
+    out.push_bytes(fallback)
+    for c in value { out.push(std.text.ascii_lower(c)) }
+}
+
+/// Appends a segment to history.
+fn Engine.push_segment(mut e: Engine, move segment: Vec<u8>) {
+    // A segment is written with room to grow, and history keeps it for the session.
+    if segment.cap() > segment.len() + segment.len() / 8 + 64 { e.history.push(segment[..].to_vec()) } else { e.history.push(move segment) }
+}
+
+/// What an image or a PDF counts in an estimate, whatever its size: about the 1,600 tokens of the largest image
+/// the Messages API keeps at full size.
+const MEDIA_TOKENS: u64 = 2_000
+
+/// The token estimate of a text, UTF-16 code units divided by 4 and rounded up. The base64 of an image or a PDF
+/// counts `MEDIA_TOKENS`.
+fn estimate_tokens(text: [u8]) -> u64 {
+    let tokens: u64 = 0
+    let units: u64 = 0
+    let from: u64 = 0
+    while true {
+        let at = std.bytes.find(text, from, text.len, b"\"base64\",\"media_type\":\"")
+        if at == text.len { break }
+        let key = std.bytes.find(text, at, text.len, b"\"data\":\"")
+        if key == text.len { break }
+        let start = key + 8
+        let end = std.bytes.find_byte(text, start, text.len, '"')
+        if end == text.len { break }
+        units += utf16_units(text[from..start])
+        tokens += MEDIA_TOKENS
+        from = end
+    }
+    tokens + (units + utf16_units(text[from..]) + 3) / 4
+}
+
+/// Each byte that starts a UTF-8 sequence is one unit, and a four-byte sequence is two.
+fn utf16_units(text: [u8]) -> u64 {
+    let units: u64 = 0
+    for b in text { units += (if b & 0xc0 != 0x80 { 1 } else { 0 }) + (if b >= 0xf0 { 1 } else { 0 }) }
+    units
+}
+
+/// Whether a history segment holds tool results, as `Reply` writes them.
+fn is_results(segment: [u8]) -> bool {
+    segment.starts_with(b"{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\"")
+        || segment.starts_with(b"{\"type\":\"function_call_output\"")
+        || segment.starts_with(b"{\"type\":\"custom_tool_call_output\"")
+        || segment.starts_with(b"{\"role\":\"tool\"")
+        || segment.starts_with(b"{\"type\":\"function_result\"")
+}

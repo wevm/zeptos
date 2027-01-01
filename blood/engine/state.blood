@@ -1,0 +1,468 @@
+// The engine: one session of an agent behind `command`, `complete` and `poll`. It does no I/O and reads
+// no clock. A call leaves its operations and events in `Outbox`, and the host takes them from there
+// once the call returned. Ports src/engine.zig at 1ae7751b, whose header states the rules of each
+// harness, of the queue, of the journal and of compaction. The files here hold them:
+//
+// - command.blood, settings.blood and tools.blood read what a host sends.
+// - queue.blood holds the requests of the session, and compact.blood the summaries of its history.
+// - turn.blood, prompt.blood and send.blood carry one turn, and stream.blood reads a model's reply.
+// - calls.blood runs the tool calls of a reply, hooks.blood the host's hooks, and cells.blood and
+//   nest.blood the Code Mode cells.
+// - store.blood writes the journal, and restore.blood and replay.blood take a session up from one.
+// - fail.blood ends attempts and turns.
+//
+// Two rules differ from Zig. The engine returns its operations and events after a call where Zig
+// passes each to the host during it, which a host cannot tell apart, since it may not call back. And
+// a failed allocation traps, where Zig fails the turn.
+namespace engine
+
+/// Why a command or an answer is refused. A host reads the codes, so they never change.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidCommand
+    /// The command needs a session between requests.
+    Busy
+    NoRun
+    UnknownOperation
+    /// `limits.queue` requests already wait, or the running turn holds 64 unread steers.
+    QueueFull
+    /// The request of a `steer` or `cancel` neither waits nor runs.
+    NotQueued
+    /// No running turn takes steers, so the request stays queued.
+    NotRunning
+    /// A `send` names a request the session has, with another prompt, or a `resume` holds a checkpoint
+    /// of another harness than `settings` named.
+    Conflict
+    /// The records of a `resume` are not a journal the engine could have written.
+    Corrupt
+    /// The records of a `resume` need more than the limits allow.
+    LimitExceeded
+    /// The records of a `resume` hold a checkpoint of a later format version.
+    Unsupported
+}
+
+/// Every operation the engine asks a host to perform. src/engine.zig states each one's payload and
+/// answers. The numbers are part of the ABI.
+@derive(Copy, Eq, Show)
+pub enum OpKind {
+    /// A model request: an HTTP/1.1 style head, then the body.
+    Fetch
+    /// Read up to `limit` bytes of the body of fetch `stream`.
+    Read
+    /// Release fetch `stream`.
+    Close
+    /// Run a tool call.
+    Tool
+    /// Ask whether a tool call may run.
+    Permit
+    /// Stop operation `stream`, whose answer the engine no longer waits for.
+    Cancel
+    /// Hold the turn, which would end.
+    Hold
+    /// Wait before the next attempt of a model call.
+    Wait
+    /// Append one journal record to the session's store.
+    Store
+    /// Run or resume a Code Mode cell.
+    Cell
+    /// Run the host's hooks for one event.
+    Hook
+    /// Attach the named hand for this turn.
+    SelectHand
+}
+
+pub fn OpKind.code(k: OpKind) -> u16 {
+    match k {
+        .Fetch => 1,
+        .Read => 2,
+        .Close => 3,
+        .Tool => 4,
+        .Permit => 5,
+        .Cancel => 6,
+        .Hold => 7,
+        .Wait => 8,
+        .Store => 9,
+        .Cell => 10,
+        .Hook => 11,
+        .SelectHand => 12,
+    }
+}
+
+/// The flag of a `tool` or `hook` operation for a Code Mode cell's nested call.
+pub const NESTED_FLAG: u16 = 1
+
+/// The flag of a `tool` operation for an `exec` or `wait` call that runs on the session's hand.
+pub const CELL_FLAG: u16 = 2
+
+/// The model of a session whose host names none.
+pub const DEFAULT_MODEL: str = "claude-opus-5-5"
+const DEFAULT_EFFORT: str = "medium"
+
+/// The bounds a host may set. Reaching one fails the run with a typed reason.
+@derive(Copy)
+pub struct Limits {
+    /// The SSE event the engine has room for at open. The buffer grows for a larger one, up to twice
+    /// `reply_bytes` more.
+    pub event_bytes: u32 = 65_536
+    /// The most bytes asked for per `read`.
+    pub read_bytes: u32 = 16_384
+    pub scratch_bytes: u32 = 65_536
+    /// The largest reply content, escaped.
+    pub reply_bytes: u32 = 1_048_576
+    /// The largest request body. Bounds history.
+    pub request_bytes: u32 = 33_554_432
+    /// The most tool calls in one reply.
+    pub tool_calls: u32 = 64
+    /// The most result bytes, escaped, across one reply's tool calls.
+    pub result_bytes: u32 = 8_388_608
+    /// The most requests waiting behind the running one, from 1 to 64 (specs/004-queue, Q7).
+    pub queue: u32 = 16
+    /// The most model calls in one turn, from 1 (specs/001-turn, L4).
+    pub model_calls: u32 = 500
+}
+
+/// Where the engine is between two calls of the host.
+@derive(Copy, Eq, Show)
+enum Phase {
+    Idle
+    /// The queue core started a request, which begins on the next `poll`.
+    Queued
+    Fetching
+    Streaming
+    Retrying
+    Holding
+    /// The run waits for a SessionStart, UserPromptSubmit or Stop hook operation.
+    Hooking
+    Selecting
+    Tools
+    /// A model call waits for its records to be stored, or replays a stored reply on the next `poll`.
+    Journaling
+    /// The run ended and waits for its finished record to be stored.
+    Closing
+}
+
+/// A stored outcome the engine takes up on the next `poll`, so a turn that replays many steps does
+/// not nest a call per step. `at` is an index of the resumed log.
+@derive(Copy)
+enum Deferred {
+    /// Drain a resumed cell's recorded answers before the next model request.
+    ResumeFetch
+    Model { at: u32 }
+    Tool { index: u16, at: u32 }
+    /// Tool call `index` was cut off by a crash.
+    Interrupted { index: u16 }
+    Compact { at: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Harness { Claude, Plain, Codex, Generic, Grok, Gemini }
+
+const HARNESSES: [(str, Harness); 6] = [
+    ("claude", .Claude),
+    ("plain", .Plain),
+    ("codex", .Codex),
+    ("generic", .Generic),
+    ("grok", .Grok),
+    ("gemini", .Gemini),
+]
+
+fn harness_named(name: [u8]) -> Harness fails { Error } {
+    for h in HARNESSES { if h.0.as_bytes() == name { return h.1 } }
+    fail Error.InvalidCommand
+}
+
+pub fn Harness.name(h: Harness) -> str {
+    match h {
+        .Claude => "claude",
+        .Plain => "plain",
+        .Codex => "codex",
+        .Generic => "generic",
+        .Grok => "grok",
+        .Gemini => "gemini",
+    }
+}
+
+/// Whether the harness speaks OpenAI Responses.
+fn Harness.responses(h: Harness) -> bool { h == .Codex || h == .Grok }
+
+/// Whether the harness takes hooks, cells and MCP tools in Claude Code's or Codex CLI's shape.
+fn Harness.runs_cells(h: Harness) -> bool { h == .Claude || h == .Codex }
+
+/// What `settings` set. A text is empty until a host names it.
+struct Settings {
+    harness: Harness = .Claude
+    model: Vec<u8> = b"claude-opus-5-5"
+    /// The host's id of the provider `model` runs on. With the model it names who wrote a Chat
+    /// Completions reply, whose reasoning and signatures go back to no one else.
+    provider: Vec<u8> = []
+    system: Vec<u8> = []
+    max_tokens: Option<u32> = .None
+    /// None sends the harness's own default.
+    effort: Option<Vec<u8>> = .None
+    session_id: Vec<u8> = b"root"
+    device_id: Vec<u8> = []
+    workdir: Vec<u8> = b"."
+    platform: Vec<u8> = b"linux"
+    /// The machine's architecture as Node names it.
+    arch: Vec<u8> = b"x64"
+    shell: Vec<u8> = b"bash"
+    os_version: Vec<u8> = []
+    date: Vec<u8> = []
+    timezone: Vec<u8> = b"Etc/UTC"
+    /// The rules of the user and the repository, and the skills they offer, in the harness's texts.
+    instructions: Vec<u8> = []
+    skills: Vec<u8> = []
+    default_hand: Vec<u8> = []
+    resource_id: Vec<u8> = []
+    /// The JSON Schema a turn's structured output follows, minified, or empty for none.
+    output_schema: Vec<u8> = []
+    is_git: bool = false
+    /// A Claude subscription authorizes the requests, so they take Claude Code's shape.
+    plan: bool = false
+    parallel_tools: bool = false
+    /// The session may have children, so its harness offers the agent tree's tools.
+    agents: bool = false
+    /// The agent tools take `"parent"` and a `relation` filter (specs/010-tree, D-7).
+    relative_addressing: bool = false
+    /// The harness gets the Code Mode catalog, `exec` and `wait`.
+    code_mode: bool = false
+    /// The harness offers its own tools. A host without a workspace turns it off.
+    harness_tools: bool = true
+    /// `assistant.delta` and `tool.input.delta` go out with seq 0 and take no seq.
+    live_deltas: bool = false
+    tool_input_deltas: bool = false
+    /// Each nested call of a cell that runs here sends `tool.call` and `tool.result`.
+    nested_events: bool = false
+    /// Asks the host for a permit before every call with an effect.
+    ask: bool = false
+    /// Every model call and tool call is a journal step.
+    journal: bool = false
+    /// A model call goes out beside its intent instead of after it.
+    eager_calls: bool = false
+    /// The retry jitter seed, which the host draws from its entropy (specs/003-retry, R3).
+    retry_seed: u32 = 0
+    window_tokens: Option<u64> = .None
+    compact_limit: Option<u64> = .None
+    /// None when the host does not know what the model costs.
+    price: Option<core.price.Price> = .None
+}
+
+/// The model that `switch` named, which the next run starts on.
+struct Switch {
+    model: Vec<u8>
+    provider: Option<Vec<u8>> = .None
+    /// 0 is an unknown window.
+    window: Option<u64> = .None
+    price: Option<core.price.Price> = .None
+}
+
+/// Where a request the session was sent stands.
+@derive(Copy, Eq, Show)
+enum Standing { Queued, Started, Steered, Dequeued }
+
+/// A request, at the index of its `core.queue.Id`.
+struct Request {
+    id: Vec<u8>
+    /// The resolved host alias. A restart must not substitute the new default.
+    hand: Vec<u8> = []
+    /// The prompt, while the request waits or runs. It is dropped once the request ends.
+    text: Vec<u8> = []
+    /// The prompt's files as `core.attachments` encodes them, dropped with `text`.
+    files: Vec<u8> = []
+    /// The host's metadata, a JSON object, which the model never reads.
+    meta: Vec<u8> = []
+    /// Why a dequeued request failed before its turn stored a record. Empty for a cancelled one.
+    failure: Vec<u8> = []
+    /// What the UserPromptSubmit hooks added to an unread steer, escaped.
+    context: Vec<u8> = []
+    /// The prompt's FNV-1a digest, which tells a resend from a conflict.
+    digest: u64
+    state: Standing = .Queued
+    /// A `queued` event went out, so its start sends `running`.
+    announced: bool = false
+    /// A `resume` restarts it from the stored records of its turn.
+    resumed: bool = false
+    /// Only a request still pending after the whole journal folds needs its original resource.
+    mismatched: bool = false
+}
+
+/// A `replace` applied to a queued request: the host's edit id and the new text's digest.
+struct Edit { request: u32, id: Vec<u8>, digest: u64 }
+
+/// A running summary call: what it summarizes and how it asks.
+@derive(Copy)
+struct Summarizing {
+    /// History segments before this index are summarized.
+    cut: u32
+    /// The request starts at this segment. It moves on when the provider refuses the request's size.
+    from: u32 = 0
+    mode: core.compaction.Mode
+    /// The current round stays after the summary, which says so.
+    kept: bool
+    /// The API summarizes. Otherwise the harness's prompt asks for it.
+    server: bool
+    /// The prompt asks again with `tool_choice` none after a reply that called tools.
+    force_text: bool = false
+    /// The attempt's reply held a `compaction` block, or called a tool.
+    block: bool = false
+    tools: bool = false
+    /// The attempt's Responses reply: its `compaction` items, and whether a message is open.
+    blocks: u8 = 0
+    in_message: bool = false
+    /// The round the events name: 0 before the turn's first call.
+    after: u32
+    /// Every attempt's usage, so the summary counts as any model call does.
+    usage: core.compaction.Usage = core.compaction.Usage {}
+}
+
+/// What compaction holds between its steps.
+struct Compacting {
+    state: core.compaction.State = core.compaction.State {}
+    running: Option<Summarizing> = .None
+    /// The API refused a summary, so later ones use the prompt.
+    refused: bool = false
+    /// A manual compaction runs in place of a turn, under the host's `request_id`.
+    manual: bool = false
+    manual_id: Vec<u8> = []
+    /// The resumed log holds an unfinished manual compaction, which starts again.
+    manual_resumed: bool = false
+    /// History starts with a server summary's `compaction` block.
+    compacted: bool = false
+    /// The model that owns the provider block at history's head, or empty when history starts with no
+    /// block or with one whose writer the journal did not record.
+    block_model: Vec<u8> = []
+    /// History segments that summaries removed. With history's length it numbers codex item ids.
+    dropped: u32 = 0
+    /// Steers read at the boundary where the running compaction started (C11).
+    held: Vec<u32> = []
+    round_reply: bool = false
+    /// The bytes of the last model request around its history, for the estimate after a compaction.
+    overhead: u32 = 0
+    /// The summary's text, or a server summary's content and its signature.
+    text: Vec<u8> = []
+    signature: Vec<u8> = []
+    /// The message that asks for the summary, after the history it covers.
+    ask: Vec<u8> = []
+}
+
+/// What a turn does with the steers it takes.
+@derive(Copy)
+enum Then {
+    /// They go into the next model call.
+    Call
+    /// They go into the call after a summary, which has its number already.
+    Boundary
+    /// They end a hold that has notices for the next call.
+    Held
+    /// They end a hold, and the turn holds again when none is left.
+    Hold
+}
+
+/// Steers whose UserPromptSubmit hooks answer before the turn reads them (K2). The first `at` passed,
+/// and the one there waits for its answer.
+struct Asked { steers: Vec<u32> = [], at: u64 = 0, then: Then = .Call }
+
+/// The end a run reports once its finished record is stored.
+enum End {
+    Completed
+    /// A manual compaction ended, which reports nothing.
+    Compacted
+    Cancelled
+    Failed { message: Vec<u8>, code: Option<str> }
+}
+
+/// The run of one request.
+struct Run {
+    /// The host's id of the request.
+    id: Vec<u8> = []
+    /// Steers the turn read so far.
+    steers: u32 = 0
+    turn: core.turn.State = core.turn.State {}
+    call_index: u32 = 0
+    /// The attempts of the current model call. The turn sees the call fail only when they end.
+    attempt: core.retry.State
+    stream: u64 = 0
+    /// The model, hold, wait or hook operation whose answer the run waits for, or 0.
+    waiting: u64 = 0
+    http_status: u16 = 0
+    usage: core.protocol.messages.Usage = core.protocol.messages.Usage {}
+    /// The turn's model calls so far at the model's price, in pico-dollars.
+    cost: u64 = 0
+    /// A failed response's body, and its retry headers as the fetch reported them.
+    error_body: Vec<u8> = []
+    error_head: Vec<u8> = []
+    /// The turn's structured output: the input of its last valid `StructuredOutput` call, or the codex
+    /// harness's last reply when it is JSON.
+    output: Vec<u8> = []
+    ending: Option<End> = .None
+    /// The record count once the cancelling record is stored. Until then the cancel makes no other
+    /// record, so the mark is the cancel's own commit point.
+    cancel_mark: Option<u32> = .None
+    /// The turn that the resumed session goes on with stopped its last `MAX_CRASHES` holders. It takes
+    /// the outcomes its log holds and then fails.
+    crashed_out: bool = false
+}
+
+/// One session.
+pub struct Engine {
+    limits: Limits
+    set: Settings = Settings {}
+    out: Outbox = Outbox {}
+    phase: Phase = .Idle
+    next: Option<Switch> = .None
+    /// A switch changed the model since the last prompt, so the next one names the new model.
+    model_switched: bool = false
+
+    host: HostTools = HostTools {}
+    /// The hand the turn runs on, and whether it runs the cells.
+    hand: Hand = Hand {}
+
+    /// The conversation: serialized messages, oldest first. A segment may hold several comma-joined
+    /// messages, such as the claude harness's first prompt.
+    history: Vec<Vec<u8>> = []
+    digest: HistoryDigest = HistoryDigest {}
+    prompts: u32 = 0
+    /// Turns this engine began, the turn number of the codex turn metadata.
+    turns: u32 = 0
+    /// History holds the current rules and skills, which a restored one may not.
+    rules_sent: bool = false
+
+    queue: core.queue.State
+    requests: Vec<Request> = []
+    /// Every `replace` applied, so a repeated edit answers by its receipt.
+    edits: Vec<Edit> = []
+    run: Run
+    asked: Asked = Asked {}
+    /// Background notices the host queued, for the next round's system message or the hold's answer.
+    notices: Vec<Vec<u8>> = []
+
+    stream: Stream
+    delta: Delta = Delta {}
+    /// The request every attempt of the current call sends. A turn's end drops it, so a large history
+    /// is not held twice between turns. `request_hint` is the capacity it had.
+    request: Vec<u8> = []
+    request_hint: u64 = 0
+
+    reply: engine.reply.Reply
+    /// One tool core call per tool call of the reply.
+    batch: core.tools.Reply
+    hooks: Hooks = Hooks {}
+    cells: Cells = Cells {}
+    comp: Compacting = Compacting {}
+    log: Journal
+
+    /// Set after a refusal or a failed store. Every later run fails with this text.
+    broken: Option<Vec<u8>> = .None
+    /// A store failed, or a yield ended the session here. `poll` returns 0, answers are dropped and
+    /// commands are refused.
+    stopped: bool = false
+    /// The host sent `yield`: the running turn stops at its next safe point.
+    yield_asked: bool = false
+    /// The engine stopped for a yield: every record it made is stored.
+    yielded: bool = false
+    /// The last turn whose prompt history holds was cancelled. The next prompt then says so, on every
+    /// harness but plain.
+    interrupted: bool = false
+    /// Whether the next prompt says that the running turn was cancelled, once it is.
+    cancel_note: bool = true
+}
