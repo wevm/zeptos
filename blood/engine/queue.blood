@@ -219,14 +219,12 @@ fn Engine.store_request(mut e: Engine, known: u32) {
         .Dequeued => 1,
         .Queued | .Started => 2,
     }
-    let frame: Vec<u8> = []
-    open_frame(mut frame, REQUEST_RECORD, code)
-    push_key(mut frame, e.requests[at], e.set.resource_id)
+    let frame = open_frame(REQUEST_RECORD, code)
+    push_key(mut frame, Key { id: e.requests[at].id, hand: e.requests[at].hand, scope: e.set.resource_id, meta: e.requests[at].meta })
     push_blob(mut frame, e.requests[at].text)
     // Files follow the text only when the prompt has some, so a record without them reads as before.
     if !e.requests[at].files.is_empty() { push_blob(mut frame, e.requests[at].files) }
-    let id = e.out.op(Op { kind: .Store }, frame)
-    e.log.stores.push(Store { id, what: .Request { ends: if state == .Queued { .None } else { .Some(known) } } })
+    let _ = e.append(move frame, .Request { ends: if state == .Queued { .None } else { .Some(known) } })
 }
 
 /// A request that ended outside a turn reports its `result`.

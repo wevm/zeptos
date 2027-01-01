@@ -420,7 +420,7 @@ pub struct Engine {
     /// The conversation: serialized messages, oldest first. A segment may hold several comma-joined
     /// messages, such as the claude harness's first prompt.
     history: Vec<Vec<u8>> = []
-    digest: HistoryDigest = HistoryDigest {}
+    digest: core.journal.Conversation = core.journal.Conversation.new()
     prompts: u32 = 0
     /// Turns this engine began, the turn number of the codex turn metadata.
     turns: u32 = 0

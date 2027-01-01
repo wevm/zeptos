@@ -185,8 +185,7 @@ fn Engine.overflow(mut e: Engine, head: str, detail: [u8]) {
     assert e.comp.running.is_none()
     e.close_stream()
     if e.set.journal {
-        let frame: Vec<u8> = []
-        open_frame(mut frame, 0, 0)
+        let frame = new_record()
         frame.push(2)
         e.store_result(e.log.state.batch, move frame)
     }
@@ -233,9 +232,10 @@ fn Engine.fail(mut e: Engine, message: [u8]) {
 fn Engine.end_capped(mut e: Engine) {
     assert e.run.turn.phase == .Failed
     if e.phase == .Closing { return }
-    let text = "the turn reached its model call limit (${e.limits.model_calls})"
-    e.end_run(.Failed { message: text.as_bytes().to_vec(), code: .Some("model_calls") })
+    e.end_run(.Failed { message: capped_text(e.limits.model_calls), code: .Some("model_calls") })
 }
+
+fn capped_text(calls: u32) -> Vec<u8> { "the turn reached its model call limit (${calls})".as_bytes().to_vec() }
 
 const CRASHED: str = "the turn stopped its process 6 times in a row, so it does not run again"
 

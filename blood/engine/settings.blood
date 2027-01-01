@@ -182,7 +182,7 @@ fn Engine.convert(mut e: Engine, to: Harness, move next: Switch, instructions: [
         // The transcript leads history as a summary does, and the new model reads it.
         let tokens = estimate_tokens(s)
         e.history.push(s.clone())
-        e.digest = HistoryDigest {}
+        e.digest = core.journal.Conversation.new()
         e.log.mark = 1
         e.comp.compacted = false
         e.comp.block_model.clear()

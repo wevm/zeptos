@@ -85,20 +85,12 @@ fn Engine.took_reply(mut e: Engine, reason: core.protocol.messages.StopReason, r
     if e.on_responses() && !e.set.output_schema.is_empty() { e.take_text_output() }
     // The round starts at the reply, which a compaction keeps.
     e.comp.round_reply = true
-    let message = if e.on(.Generic) { e.reply.has_chat_message() } else { !e.reply.is_empty() }
-    if message {
-        let segment: Vec<u8> = []
-        match e.set.harness.protocol() {
-            .Responses => e.reply.push_items(mut segment),
-            .Interactions => e.reply.push_steps(mut segment),
-            .Chat => e.reply.push_chat_message(mut segment),
-            .Messages => e.reply.push_message(mut segment),
-        }
-        e.push_segment(move segment)
-    }
+    let segment = e.reply_segment()
+    let message = segment.is_some()
+    if segment is .Some(written) { e.push_segment(written.clone()) }
     let count = e.reply.calls.len()
     // The estimate is the reply's tokens, and its results join it.
-    let tokens = apart.input.saturating_add(apart.cache_read).saturating_add(apart.cache_write).saturating_add(apart.output)
+    let tokens = e.context_tokens(usage)
     let _ = e.compact_step(.Reply { calls: std.math.min(count, 255).to_u8(), tokens, message })
     // The reply segment is in the model result's payload.
     e.log.mark = e.history.len()
@@ -123,6 +115,25 @@ fn Engine.took_reply(mut e: Engine, reason: core.protocol.messages.StopReason, r
         text.push_bytes(raw)
         e.fail(text)
     }
+}
+
+/// The reply as a history segment, or none for a reply that adds nothing to history.
+fn Engine.reply_segment(e: Engine) -> Option<Vec<u8>> {
+    if if e.on(.Generic) { !e.reply.has_chat_message() } else { e.reply.is_empty() } { return .None }
+    let segment: Vec<u8> = []
+    match e.set.harness.protocol() {
+        .Responses => e.reply.push_items(mut segment),
+        .Interactions => e.reply.push_steps(mut segment),
+        .Chat => e.reply.push_chat_message(mut segment),
+        .Messages => e.reply.push_message(mut segment),
+    }
+    .Some(move segment)
+}
+
+/// The tokens of the context that a model call read and wrote.
+fn Engine.context_tokens(e: Engine, usage: core.protocol.messages.Usage) -> u64 {
+    let apart = e.uncached(tokens_of(usage))
+    apart.input.saturating_add(apart.cache_read).saturating_add(apart.cache_write).saturating_add(apart.output)
 }
 
 /// A model call's tokens in the terms of `core.price` and the compaction core.
@@ -183,15 +194,15 @@ fn Engine.hold(mut e: Engine) {
 @derive(Copy, Eq)
 enum HeldAs { Held, Enforced, Blocked }
 
-fn Engine.held_as(e: Engine) -> HeldAs fails { core.journal.Corrupt } {
+fn Engine.held_as(e: Engine) -> HeldAs fails { Error } {
     let s = e.run.turn
     let lacks = s.schema && !s.output && !s.enforced
-    let at = e.log.state.cursor.to_u64()
-    while at < e.log.records.len() && e.log.records[at].step != e.log.state.step { at += 1 }
-    if at == e.log.records.len() || e.log.records[at].type != .Intent || !e.log.records[at].kind.is_call() { return .Held }
-    let reader = Reader.new(e.log.payloads[at])
-    while !reader.at_end() {
-        let segment = reader.blob()?
+    let .Some(at) = e.log.next_record() else { return .Held }
+    if e.log.records[at].tag != .Intent || !e.log.records[at].kind.is_call() { return .Held }
+    let stored = e.log.payloads[at]
+    let r = Reader {}
+    while !r.at_end(stored) {
+        let segment = r.blob(stored)?
         if lacks && e.on(.Claude) && harness.claude.is_enforcement(segment) { return .Enforced }
         if !lacks && s.continues < s.max_continues && e.is_stop_feedback(segment) { return .Blocked }
     }
@@ -200,7 +211,7 @@ fn Engine.held_as(e: Engine) -> HeldAs fails { core.journal.Corrupt } {
 
 /// Takes a hold of a resumed turn as the process before took it. The counts of L8 and L10 hold for the whole
 /// turn, so the core sees the enforcement or the blocked stop again. The hooks themselves do not run again.
-fn Engine.replay_hold(mut e: Engine) fails { core.journal.Corrupt } {
+fn Engine.replay_hold(mut e: Engine) fails { Error } {
     let how = e.held_as()?
     if how == .Held {
         e.on_held(true, [])
@@ -298,7 +309,8 @@ fn Engine.on_selected(mut e: Engine, status: u32, bytes: [u8]) {
     e.hand.cells = status == 2
     e.apply_hand(bytes)
     if !e.log.records.is_empty() {
-        let ours = match try read_key(e.log.payloads[0]) {
+        let r = Reader {}
+        let ours = match try read_key(mut r, e.log.payloads[0]) {
             .Ok(key) => key.scope == e.hand.scope,
             .Err(_) => false,
         }

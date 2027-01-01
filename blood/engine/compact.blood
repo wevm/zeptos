@@ -38,7 +38,7 @@ fn Engine.steer_tokens(e: Engine, steers: Vec<u32>) -> u64 {
 /// Whether the resumed log holds a model call or a summary call as the turn's next step.
 fn Engine.logged_choice(e: Engine) -> core.compaction.Logged {
     for r in e.log.records {
-        if r.type != .Intent || r.step != e.log.state.step || r.kind == .Nested { continue }
+        if r.tag != .Intent || r.step != e.log.state.step || r.kind == .Nested { continue }
         // Any other step here was stored for another turn's input, which `begin` refuses.
         return if r.kind == .Compact { .Compact } else { .Call }
     }
@@ -50,11 +50,11 @@ fn Engine.logged_choice(e: Engine) -> core.compaction.Logged {
 fn Engine.logged_server(e: Engine) -> bool {
     for i in 0..e.log.records.len() {
         let r = e.log.records[i]
-        if r.type != .Result || r.step != e.log.state.step || r.kind != .Compact { continue }
+        if r.tag != .Result || r.step != e.log.state.step || r.kind != .Compact { continue }
         return match try read_summary(e.log.payloads[i]) {
-            .Ok(.Some(stored)) => stored.server,
+            .Ok(stored) => stored.server,
             // The call ended without a reply.
-            _ => e.provider_compacts(),
+            .Err(_) => e.provider_compacts(),
         }
     }
     e.provider_compacts()
@@ -390,9 +390,8 @@ fn Engine.commit_summary(mut e: Engine) {
     }
     if e.set.journal {
         // J5: the step's result holds the cut and the summary message, so one stored record switches history.
-        let shrinks = core.compaction.shrinks(e.comp.state, e.summary_estimate(message))
-        let frame: Vec<u8> = []
-        open_frame(mut frame, 0, 0)
+        let shrinks = e.comp.state.shrinks(e.summary_estimate(message))
+        let frame = new_record()
         e.push_summary_result(mut frame, s, message, shrinks)
         e.store_result(e.log.state.batch, move frame)
     }
@@ -420,9 +419,8 @@ fn Engine.apply_summary(mut e: Engine, move message: Vec<u8>, writer: [u8]) {
     e.comp.block_model.clear()
     if s.server { e.comp.block_model.push_bytes(writer) }
     // C4: history changes here and nowhere before, in one swap.
-    e.history.drop_front(s.cut.to_u64() - 1)
-    e.history[0] = move message
-    e.digest = HistoryDigest {}
+    core.compaction.pack(mut e.history, s.cut, move message)
+    e.digest = core.journal.Conversation.new()
     e.comp.dropped += s.cut
     // The summary is in the step's result, and the kept segments were in earlier records.
     e.log.mark = e.history.len()

@@ -270,8 +270,7 @@ fn Engine.on_finished(mut e: Engine, reason: core.protocol.messages.StopReason, 
     }
     if e.set.journal {
         // The reply is the model step's result, which rides with the next record.
-        let frame: Vec<u8> = []
-        open_frame(mut frame, 0, 0)
+        let frame = new_record()
         push_reply(mut frame, e.reply, reason, raw, usage)
         // A model call is its batch's only step.
         e.store_result(e.log.state.batch, move frame)

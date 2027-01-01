@@ -64,6 +64,16 @@ fn Outbox.place(mut o: Outbox, op: Op, source: Source) -> u64 {
     id
 }
 
+/// Sends an operation under `id`, which the cells took from `next_op` when they planned it.
+fn Outbox.send(mut o: Outbox, id: u64, op: Op, payload: [u8]) {
+    assert id < o.next_op
+    let sent = op
+    sent.id = id
+    let from = o.bytes.len()
+    o.bytes.push_bytes(payload)
+    o.items.push(Item { op: .Some(sent), source: .Bytes { from, to: o.bytes.len() } })
+}
+
 /// Tells the host to stop operation `id`, whose answer the engine no longer waits for.
 fn Outbox.cancel(mut o: Outbox, id: u64) { let _ = o.op(Op { kind: .Cancel, stream: id }, b"") }
 

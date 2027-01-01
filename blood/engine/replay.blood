@@ -1,0 +1,309 @@
+// A resumed turn takes the outcomes its log holds, in order, until the log ends. Then it goes on as the process before it
+// would have. And the end of a finished turn, which a resumed session may report again, read back from its records.
+namespace engine
+
+/// The result of a tool call that a crash cut off.
+pub const CRASH: str = "The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again."
+const UNREPLIED: str = "the turn ended before this model call replied"
+const LOST: str = "the turn failed, and its reason was lost with the process that ran it"
+const UNREADABLE_REPLY: str = "the journal holds a reply the engine cannot read"
+const UNREADABLE_SUMMARY: str = "the journal holds a summary the engine cannot read"
+
+/// Takes up a stored outcome that `carry_journal` left for this `poll`.
+fn Engine.replay(mut e: Engine, deferred: Deferred) {
+    match deferred {
+        .ResumeFetch => e.first_attempt(),
+        .Model { at } => e.replay_model(at.to_u64()),
+        .Compact { at } => e.replay_summary(at.to_u64()),
+        .Tool { index, at } => e.replay_tool(index.to_u64(), at.to_u64()),
+        .Interrupted { index } => e.replay_cut(index.to_u64()),
+    }
+}
+
+fn Engine.replay_model(mut e: Engine, at: u64) {
+    let stored = e.log.payloads[at].clone()
+    if stored[0] == 0 {
+        e.end_unreplied()
+        return
+    }
+    if stored[0] == 2 {
+        e.replay_overflow("the provider refused this model call for its size", b"")
+        return
+    }
+    match try read_reply(mut e.reply, stored) {
+        .Ok(r) => e.took_reply(r.reason, r.raw, r.usage),
+        .Err(_) => e.fail(UNREADABLE_REPLY.as_bytes()),
+    }
+}
+
+fn Engine.replay_summary(mut e: Engine, at: u64) {
+    let bytes = e.log.payloads[at].clone()
+    if bytes[0] == 0 {
+        e.end_unreplied()
+        return
+    }
+    let s = e.comp.summary()
+    let .Ok(stored) = try read_summary(bytes) else {
+        e.fail(UNREADABLE_SUMMARY.as_bytes())
+        return
+    }
+    if stored.cut != s.cut {
+        e.fail(UNREADABLE_SUMMARY.as_bytes())
+        return
+    }
+    s.usage = stored.usage
+    s.server = stored.server
+    e.comp.running = .Some(s)
+    e.apply_summary(stored.message.to_vec(), stored.writer)
+}
+
+/// The run ended during this model call, and its finished record was lost after it. The turn ends now, cancelled when it holds
+/// a cancel (J12).
+fn Engine.end_unreplied(mut e: Engine) {
+    assert e.log.state.phase == .Running
+    if e.log.state.cancelling { e.cancel() } else { e.fail(UNREPLIED.as_bytes()) }
+}
+
+/// Takes the stored result of call `index`. Its PostToolUse hooks run again, as its PreToolUse hooks and permits did.
+fn Engine.replay_tool(mut e: Engine, index: u64, at: u64) {
+    let stored = e.log.payloads[at].clone()
+    let cell = e.is_cell_call(index)
+    let text = stored[1..]
+    if cell {
+        // The result is JSON, which holds no NUL, so one ends it, and the hook texts of the round's nested calls follow.
+        e.take_nest_parts(stored_parts(text))
+        text = text[..std.bytes.find_byte(text, 0, text.len(), 0)]
+    }
+    if SERVES_CELLS { e.drop_taken_thaw(index, text) }
+    // A valid structured output stored its acceptance, and its input is the output.
+    if stored[0] == 0 && e.is_output_tool(e.reply.tool_name(index)) { e.took_output(index) }
+    // An `exec` or `wait` call stored its output as the JSON value it sends.
+    e.finish_call(index, stored[0] == 0, text, Finish { raw: cell, emit: false })
+}
+
+/// Ends call `index`, which a crash cut off.
+fn Engine.replay_cut(mut e: Engine, index: u64) {
+    if e.is_output_tool(e.reply.tool_name(index)) {
+        e.answer_cut_output(index)
+        return
+    }
+    // The engine answers this call itself, so a crash cut nothing off.
+    if e.is_unoffered(index) {
+        let text = e.unoffered_text(index)
+        e.take_result(index, false, text, Finish {})
+        return
+    }
+    // J10: a cell call's text names the nested calls its lost cell made.
+    let text = if e.is_cell_call(index) { e.lost_cell_text(index) } else { CRASH.as_bytes().to_vec() }
+    if (try e.reply.set_result(index, text)).is_err() && !e.drop_result(index) { return }
+    e.emit_tool_result(index, "failed", text)
+    let plan = core.tools.step(mut e.batch, .Ran { index: index.to_u16(), ok: false })
+    e.carry_out(plan)
+}
+
+/// In a resumed turn, the model step's stored history replaces what this process wrote since the last record: the prompt as it was
+/// written then, and the notices and steers that came.
+fn Engine.restore_context(mut e: Engine) {
+    let .Some(at) = e.log.next_record() else { return }
+    let record = e.log.records[at]
+    if record.tag != .Intent || !record.kind.is_call() { return }
+    e.history.truncate(e.log.mark)
+    e.digest = core.journal.Conversation.new()
+    let bytes = e.log.payloads[at].clone()
+    let r = Reader {}
+    if record.step == 0 {
+        let _ = try read_key(mut r, bytes)
+        let _ = try r.blob(bytes)
+    }
+    while !r.at_end(bytes) {
+        // `check_payload` read them all.
+        let .Ok(segment) = try r.blob(bytes) else {
+            assert false
+            return
+        }
+        e.push_segment(segment.to_vec())
+    }
+    // The intent holds these segments, so a later record does not store them again.
+    e.log.mark = e.history.len()
+    // The stored segments replace this process's after the mark, and the round's head before it stays, so only the core's length
+    // moves (specs/005-compaction).
+    e.comp.state.len = e.history.len().to_u32()
+}
+
+/// The digest of the conversation, the input of a model step.
+fn Engine.history_digest(mut e: Engine) -> u64 {
+    while e.digest.count.to_u64() < e.history.len() { e.digest.push(e.history[e.digest.count.to_u64()]) }
+    e.digest.digest()
+}
+
+fn conversation_digest(segments: [Vec<u8>]) -> u64 {
+    let c = core.journal.Conversation.new()
+    for segment in segments { c.push(segment) }
+    c.digest()
+}
+
+/// How a turn failed, as its finished record's input holds it. An end before records held this has 0.
+@derive(Copy, Eq)
+enum Failure {
+    None
+    Failed
+    /// The turn reached its limit of model calls.
+    Capped
+    /// The turn stopped its process `MAX_CRASHES` times in a row. Its log holds a cancelling record too.
+    Crashed
+}
+
+fn Failure.code(f: Failure) -> u64 {
+    match f {
+        .None => 0,
+        .Failed => 1,
+        .Capped => 2,
+        .Crashed => 3,
+    }
+}
+
+fn Failure.of(end: End) -> Failure {
+    match end {
+        .Failed { code: .Some(code), .. } => if code == "crashes" { .Crashed } else if code == "model_calls" { .Capped } else { .Failed },
+        .Failed { .. } => .Failed,
+        .Completed | .Compacted | .Cancelled => .None,
+    }
+}
+
+/// How the last model call of a finished turn left it.
+@derive(Copy, Eq)
+enum Left { Completed, Tools, Stopped, Unreplied, Failed, Capped, Crashed }
+
+/// A structured output that a call of the last reply offered, and the call's step.
+struct Offered { step: u32, input: Vec<u8> }
+
+/// The end of a finished turn, read back from its records. The finished record holds only whether the turn failed, so a failure whose
+/// text no other record holds reads as `LOST`.
+struct StoredEnd {
+    known: u32
+    cancelled: bool
+    input_tokens: u64 = 0
+    output_tokens: u64 = 0
+    /// At the engine's price, in pico-dollars.
+    cost: u64 = 0
+    calls: u32 = 0
+    left: Left = .Unreplied
+    /// The failure that the last reply gave the turn, if it gave one.
+    message: Vec<u8> = []
+    output: Vec<u8> = []
+    offers: Vec<Offered> = []
+}
+
+/// Follows one record of the last finished turn, whose payload `check_payload` accepted.
+fn Engine.follow_end(mut e: Engine, record: core.journal.Record, bytes: [u8]) fails { Error } {
+    let .Some(end) = std.mem.take(mut e.log.last_end) else { return }
+    if record.tag == .Finished {
+        end.take_failure(record.input, e.limits.model_calls)
+    } else if record.tag == .Interrupted {
+        // The restart after the crash that cut a call off checked its input itself, as `answer_cut_output` does, and no record holds
+        // that answer.
+        if end.offers.find_index({ o => o.step == record.step }) is .Some(at) {
+            if e.output_errors(end.offers[at].input).is_empty() { end.take_output(at) }
+        }
+    } else if record.tag == .Result {
+        e.follow_result(mut end, record, bytes)?
+    }
+    e.log.last_end = .Some(move end)
+}
+
+fn Engine.follow_result(mut e: Engine, mut end: StoredEnd, record: core.journal.Record, bytes: [u8]) fails { Error } {
+    match record.kind {
+        .Model => {
+            end.left = .Unreplied
+            end.offers.clear()
+            if bytes[0] == 1 { e.follow_reply(mut end, record.step, bytes)? }
+        },
+        .Compact => {
+            end.left = .Unreplied
+            if bytes[0] == 0 { return }
+            let usage = read_summary(bytes)?.usage
+            end.input_tokens = end.input_tokens.saturating_add(usage.input)
+            end.output_tokens = end.output_tokens.saturating_add(usage.output)
+            end.cost = end.cost.saturating_add(e.cost_of(e.uncached(usage)))
+        },
+        .External | .Safe => if bytes[0] == 0 && end.offers.find_index({ o => o.step == record.step }) is .Some(at) { end.take_output(at) },
+        .Nested => {},
+    }
+}
+
+fn Engine.follow_reply(mut e: Engine, mut end: StoredEnd, step: u32, bytes: [u8]) fails { Error } {
+    let stored = read_reply(mut e.reply, bytes)?
+    end.input_tokens = end.input_tokens.saturating_add(stored.usage.input_tokens)
+    end.output_tokens = end.output_tokens.saturating_add(stored.usage.output_tokens)
+    end.cost = end.cost.saturating_add(e.cost_of(e.uncached(tokens_of(stored.usage))))
+    end.calls += 1
+    end.left = match stored.reason {
+        .Stop | .Other => .Completed,
+        .ToolCalls => if e.reply.calls.is_empty() { .Completed } else { .Tools },
+        .Length | .ContentFilter | .Pause => .Stopped,
+    }
+    end.message.clear()
+    if end.left == .Stopped {
+        end.message.push_bytes("model stopped with ")
+        end.message.push_bytes(stored.raw)
+    }
+    if e.on_responses() && !e.set.output_schema.is_empty() {
+        e.take_text_output()
+        end.output = std.mem.take(mut e.run.output)
+    }
+    if end.left != .Tools { return }
+    for i in 0..e.reply.calls.len() {
+        if !e.is_output_tool(e.reply.tool_name(i)) { continue }
+        end.offers.push(Offered { step: step + i.to_u32() + 1, input: e.output_input(i) })
+    }
+}
+
+/// L7: the round that brought the output is the turn's last.
+fn StoredEnd.take_output(mut end: StoredEnd, at: u64) {
+    end.output = end.offers[at].input.clone()
+    end.left = .Completed
+}
+
+fn StoredEnd.take_failure(mut end: StoredEnd, failure: u64, model_calls: u32) {
+    if failure == Failure.Crashed.code() {
+        end.left = .Crashed
+        return
+    }
+    // Older records do not name a limit that the turn's last tool calls reached.
+    if failure == Failure.Capped.code() || (failure == 0 && end.left == .Tools && end.calls >= model_calls) {
+        end.message = capped_text(end.calls)
+        end.left = .Capped
+    } else if failure != 0 && end.left == .Completed {
+        end.left = .Failed
+    }
+}
+
+/// Reports the end of request `id`, which the turn ran on `model`.
+fn StoredEnd.report(end: StoredEnd, mut out: Outbox, id: [u8], model: [u8], priced: bool) {
+    if end.cancelled {
+        out.event(id, .RunFailed(core.events.Failed { status: .Cancelled, model, message: b"cancelled" }))
+        return
+    }
+    let message: [u8] = match end.left {
+        .Completed => {
+            out.event(id, .RunCompleted {
+                model,
+                input_tokens: end.input_tokens,
+                output_tokens: end.output_tokens,
+                cost: if priced { .Some(end.cost) } else { .None },
+                output: end.output,
+            })
+            return
+        },
+        .Stopped | .Capped => end.message,
+        .Tools | .Unreplied => UNREPLIED.as_bytes(),
+        .Crashed => CRASHED.as_bytes(),
+        .Failed => LOST.as_bytes(),
+    }
+    let code: Option<str> = match end.left {
+        .Capped => .Some("model_calls"),
+        .Crashed => .Some("crashes"),
+        _ => .None,
+    }
+    out.event(id, .RunFailed(core.events.Failed { status: .Failed, model, message, code }))
+}

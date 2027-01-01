@@ -1,0 +1,183 @@
+// The Code Mode cells of a turn that run beside the brain. Package `cells` runs them and lists what it wants done, and this
+// carries the list out: operations go to the host, and results to the calls that wait for them. A cell's nested calls are in
+// nest.blood, and what a restart makes of a lost cell in thaw.blood.
+namespace engine
+
+/// What the engine keeps beside the cells themselves.
+struct Cells {
+    live: cells.Cells = cells.Cells {}
+    /// The step that started the cell in each slot, which the records of its nested calls name.
+    steps: [u32; 8] = [0; 8]
+    /// Counts the turns' ends, so what an ended turn still wanted done is dropped.
+    ends: u32 = 0
+    /// The nested calls whose intent is made, one for each nest slot of the journal.
+    nested: Vec<NestOp> = []
+    /// The nested calls that wait for a nest slot, oldest first.
+    held: Vec<HeldNest> = []
+    /// The bytes that the turn's nested intents carry for a thaw.
+    stored_bytes: u64 = 0
+    /// The cells that the restarted turn has yet to thaw.
+    thaws: Vec<Thaw> = []
+    /// The nested calls of thawed cells that the log answers, each on a `poll`.
+    replays: Vec<NestReplay> = []
+    /// The nested call whose events went out before the restart, while its answer is taken.
+    logged: u64 = 0
+}
+
+/// Whether any cell runs an operation of the host.
+fn Cells.any_busy(c: Cells) -> bool { c.live.state.slots.any({ slot => slot.id != 0 && slot.busy }) }
+
+/// New cells get ids above `top`.
+fn Cells.number_after(mut c: Cells, top: u32) { c.live.state.next_id = std.math.max(c.live.state.next_id, top + 1) }
+
+/// Whether the engine's cells or the hand's run call `index`. On the claude harness a top-level call to a nested tool, the
+/// host's included, gets its refusal there too. The codex harness runs one as a direct call.
+fn Engine.is_cell_call(e: Engine, index: u64) -> bool {
+    if !SERVES_CELLS || !e.set.code_mode || !e.set.harness.runs_cells() { return false }
+    let name = e.reply.tool_name(index)
+    if name == b"exec" || name == b"wait" { return true }
+    if !e.on(.Claude) { return false }
+    (e.set.harness_tools && harness.nested_tool(true, e.set.agents, name)) || e.host.tools.any({ t => t.name == name })
+}
+
+/// Whether call `index` runs on the session's hand. Its calls to the host's tools come back to the host as callbacks while it
+/// waits.
+fn Engine.on_hand(e: Engine, index: u64) -> bool {
+    if !e.hand.cells { return false }
+    let name = e.reply.tool_name(index)
+    name == b"exec" || name == b"wait"
+}
+
+/// The host's clock in the answer of a `wait`: milliseconds in decimal, or 0.
+fn clock_of(bytes: [u8]) -> u64 { core.json.plain_uint(bytes, std.u64.MAX) ?? 0 }
+
+/// Runs cell call `index`, which started at `now` on the host's clock.
+fn Engine.on_cell_call(mut e: Engine, index: u64, now: u64) {
+    let input: Vec<u8> = []
+    e.push_call_input(mut input, index)
+    e.configure_cells()
+    let acts: Vec<cells.Act> = []
+    e.cells.live.call(mut acts, mut e.out.next_op, index.to_u16(), e.reply.tool_name(index), e.reply.text(e.reply.calls[index].id), input, now)
+    e.carry_acts(move acts)
+}
+
+/// Gives the cells the session's settings before one starts.
+fn Engine.configure_cells(mut e: Engine) {
+    e.cells.live.hand = e.hand.scope.clone()
+    e.cells.live.claude = e.on(.Claude)
+    e.cells.live.agents = e.set.agents
+    e.cells.live.harness_tools = e.set.harness_tools
+    e.cells.live.host_names = e.host.tools.map({ t => t.name.clone() })
+    e.cells.live.host_servers = e.host.tools.map({ t => t.server.clone() })
+    e.cells.live.all_tools = if e.on(.Codex) { e.host.all_tools.clone() } else { [] }
+    // J10: a journaled cell's waits carry snapshots, which a restart thaws. A hand's cells live outside the journal.
+    e.cells.live.snapshots = e.set.journal && !e.hand.cells
+}
+
+/// Does what the cells asked for, in order. An act can end the turn, and with it every cell, so the rest is dropped.
+fn Engine.carry_acts(mut e: Engine, move acts: Vec<cells.Act>) {
+    let ends = e.cells.ends
+    for act in acts {
+        if e.stopped || e.cells.ends != ends { return }
+        match act {
+            .Cell { op, payload } => e.out.send(op, Op { kind: .Cell }, payload),
+            .Timer { op, ms } => e.send_wait(op, ms),
+            .Cancel { op } => e.cancel_cell_op(op),
+            .Tool { op, slot, payload, output } => e.on_nested_call(op, slot, payload, output),
+            .Started { slot, call } => if e.reply.calls[call.to_u64()].step is .Some(step) { e.cells.steps[slot.to_u64()] = step },
+            .Writes { entries } => e.store_values(entries),
+            .Ended { op, call_id, n, name, status, result } => e.on_nest_ended(op, call_id, n, name, status, result),
+            .Result { call, ok, out } => e.cell_result(call.to_u64(), ok, out),
+        }
+    }
+}
+
+fn Engine.send_wait(mut e: Engine, op: u64, ms: u64) {
+    let digits: Vec<u8> = []
+    core.json.push_uint(mut digits, ms)
+    e.out.send(op, Op { kind: .Wait }, digits)
+}
+
+/// The cells stop operation `op`: a cell's, a timer, or a nested call. The host hears of it only if it got the operation.
+fn Engine.cancel_cell_op(mut e: Engine, op: u64) {
+    if e.cancel_nest_hook(op) { return }
+    if e.journaling() && e.cancel_nest(op) { return }
+    e.out.cancel(op)
+}
+
+/// A cell can finish between observers, so its writes go into the journal when they settle, before any result or action that
+/// depends on them.
+fn Engine.store_values(mut e: Engine, entries: [cells.Stored]) {
+    if !e.journaling() { return }
+    assert !entries.is_empty()
+    let frame = open_frame(VALUES_RECORD, 0)
+    push_values(mut frame, entries)
+    let _ = e.append(move frame, .Request { ends: .None })
+}
+
+/// The result of cell call `index`, a JSON string or array. No hook is asked again about a nested call once its cell's result is
+/// stored, so the record also holds the hook texts of the round's nested calls, after a NUL, which JSON never holds.
+fn Engine.cell_result(mut e: Engine, index: u64, ok: bool, out: [u8]) {
+    if e.set.journal && e.reply.calls[index].step is .Some(step) {
+        let frame = new_record()
+        push_tool_result(mut frame, ok, out)
+        if !e.hooks.nest_parts.is_empty() {
+            frame.push(0)
+            frame.push_bytes(e.hooks.nest_parts)
+        }
+        e.store_result(step, move frame)
+    }
+    e.finish_call(index, ok, out, Finish { raw: true })
+}
+
+/// Takes the hook texts that `cell_result` stored. Each record holds the texts of the round so far, so the longest holds them all.
+fn Engine.take_nest_parts(mut e: Engine, parts: [u8]) {
+    if parts.len() > e.hooks.nest_parts.len() { e.hooks.nest_parts = parts.to_vec() }
+}
+
+/// A failed result of cell call `index` as text, a JSON string.
+fn Engine.text_result(mut e: Engine, index: u64, text: [u8]) {
+    let out: Vec<u8> = []
+    core.json.push_string(mut out, text)
+    e.cell_result(index, false, out)
+}
+
+/// The host answered operation `id`. Returns false when no live cell sent it.
+fn Engine.on_cell_op(mut e: Engine, id: u64, status: u32, bytes: [u8]) -> bool {
+    if !e.set.code_mode { return false }
+    if e.journaling() {
+        for slot in 0..e.cells.nested.len() {
+            if e.cells.nested[slot].op != id || e.log.state.nests[slot].phase != .Act { continue }
+            e.store_nest_result(slot, status, bytes)
+            return true
+        }
+    }
+    e.answer_nested(id, status, bytes)
+}
+
+/// Passes the answer of operation `id` to the cell that sent it. Returns false when none did.
+fn Engine.answer_cell(mut e: Engine, id: u64, status: u32, bytes: [u8]) -> bool {
+    let acts: Vec<cells.Act> = []
+    let taken = e.cells.live.answer(mut acts, mut e.out.next_op, id, status, bytes)
+    e.carry_acts(move acts)
+    taken
+}
+
+/// Every observed cell yields at once, and runs on.
+fn Engine.preempt_cells(mut e: Engine) {
+    let acts: Vec<cells.Act> = []
+    e.cells.live.preempt(mut acts, mut e.out.next_op)
+    e.carry_acts(move acts)
+}
+
+/// C7: the turn's end drops every cell.
+fn Engine.end_cells(mut e: Engine) {
+    let acts: Vec<cells.Act> = []
+    e.cells.live.end(mut acts, mut e.out.next_op)
+    e.cells.ends = e.cells.ends.wrapping_add(1)
+    e.carry_acts(move acts)
+    e.hooks.nests.clear()
+    e.hooks.nest_parts.clear()
+    e.cells.thaws.clear()
+    e.cells.replays.clear()
+}

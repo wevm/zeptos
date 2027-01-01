@@ -368,7 +368,7 @@ pub fn Engine.poll(mut e: Engine) -> u32 {
         let .Some(deferred) = e.log.deferred else { break }
         if deferred is .ResumeFetch {
             if !e.log.stores.is_empty() { break }
-            if e.cells.engine.any_busy() { return 1 }
+            if e.cells.any_busy() { return 1 }
         }
         e.log.deferred = .None
         e.replay(deferred)
