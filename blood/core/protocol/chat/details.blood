@@ -1,0 +1,190 @@
+// The `reasoning_details` of a reply, merged from the fragments that stream into the array it goes back
+// with. A fragment continues the open detail when `continues` says so, and else opens the next.
+namespace core.protocol.chat
+
+/// What a reply may still keep for later: the ids, names and arguments of its calls and its echo.
+struct Room {
+    left: u64
+}
+
+/// The bytes that each kept piece costs beside its own, as the log of src/core/protocol/openai_chat.zig
+/// counts them, so a reply reaches the host's limit at the same event.
+const PIECE_BYTES: u64 = 7
+
+fn Room.take(mut room: Room, bytes: u64) fails { Error } {
+    if bytes + PIECE_BYTES > room.left { fail .ArgumentsTooLarge }
+    room.left -= bytes + PIECE_BYTES
+}
+
+@derive(Copy, Eq)
+enum Streaming { None, Text, Summary }
+
+struct Details {
+    /// The array's objects as JSON, whose last one is open.
+    json: Vec<u8> = []
+    opened: bool = false
+    /// The open detail's `type`, `id` and `index`, which the next fragment is compared with.
+    kind: Vec<u8> = []
+    id: Vec<u8> = []
+    index: Option<u64> = .None
+    has_format: bool = false
+    has_text: bool = false
+    has_summary: bool = false
+    has_data: bool = false
+    has_signature: bool = false
+    /// The member whose string is open.
+    streaming: Streaming = .None
+    /// Members that arrived while that string was open, which follow it.
+    late_id: bool = false
+    late_format: Vec<u8> = []
+}
+
+fn Details.clear(mut d: Details) {
+    d.json.clear()
+    d.opened = false
+}
+
+/// Adds one fragment, whose texts are ranges of `texts`.
+fn Details.accept(mut d: Details, mut room: Room, part: Part, texts: [u8]) fails { Error } {
+    if !d.continues(part, texts) { d.open_next(mut room, part, texts)? }
+    let id = part.text(ID, texts)
+    if !id.is_empty() && d.id.is_empty() {
+        room.take(id.len())?
+        d.id.push_bytes(id)
+        // The text stays open for its next piece, so a member that arrives during it waits.
+        if d.streaming != .None { d.late_id = true } else { d.member(mut room, "id", id)? }
+    }
+    let format = part.text(FORMAT, texts)
+    if !format.is_empty() && !d.has_format {
+        d.has_format = true
+        if d.streaming != .None {
+            room.take(format.len())?
+            d.late_format.push_bytes(format)
+        } else {
+            d.member(mut room, "format", format)?
+        }
+    }
+    d.stream(mut room, .Text, part.text(TEXT, texts))?
+    d.stream(mut room, .Summary, part.text(SUMMARY, texts))?
+    let data = part.text(DATA, texts)
+    if !data.is_empty() {
+        d.has_data = true
+        d.member(mut room, "data", data)?
+    }
+    let signature = part.text(SIGNATURE, texts)
+    if !signature.is_empty() {
+        d.has_signature = true
+        d.member(mut room, "signature", signature)?
+    }
+}
+
+/// Whether the fragment adds to the open detail: the same `type` and `index`, no other `id`, and no member
+/// that the open detail has closed.
+fn Details.continues(d: Details, part: Part, texts: [u8]) -> bool {
+    if !d.opened || d.index != part.index || d.kind[..] != part.text(TYPE, texts) { return false }
+    let id = part.text(ID, texts)
+    if !id.is_empty() && !d.id.is_empty() && d.id[..] != id { return false }
+    let text = !part.text(TEXT, texts).is_empty()
+    if text && d.has_text && d.streaming != .Text { return false }
+    // The fragment's text goes first and closes an open summary.
+    if !part.text(SUMMARY, texts).is_empty() && d.has_summary && (d.streaming != .Summary || text) { return false }
+    if !part.text(DATA, texts).is_empty() && d.has_data { return false }
+    part.text(SIGNATURE, texts).is_empty() || !d.has_signature
+}
+
+fn Details.open_next(mut d: Details, mut room: Room, part: Part, texts: [u8]) fails { Error } {
+    if d.opened {
+        d.close_text(mut room)?
+        d.raw(mut room, "},")?
+    }
+    let kind = part.text(TYPE, texts)
+    room.take(kind.len())?
+    d.opened = true
+    d.kind.clear()
+    d.kind.push_bytes(kind)
+    d.id.clear()
+    d.index = part.index
+    d.has_format = false
+    d.has_text = false
+    d.has_summary = false
+    d.has_data = false
+    d.has_signature = false
+    d.streaming = .None
+    d.late_id = false
+    d.late_format.clear()
+    d.raw(mut room, "{\"type\":\"")?
+    d.escaped(mut room, kind)?
+    d.raw(mut room, "\"")?
+    if part.index is .Some(index) {
+        d.raw(mut room, ",\"index\":")?
+        let start = d.json.len()
+        core.json.push_uint(mut d.json, index)
+        room.take(d.json.len() - start)?
+    }
+}
+
+/// Appends to the detail's text or summary, which stream in pieces.
+fn Details.stream(mut d: Details, mut room: Room, member: Streaming, piece: [u8]) fails { Error } {
+    if piece.is_empty() { return }
+    if d.streaming != member {
+        d.close_text(mut room)?
+        d.raw(mut room, if member == .Text { ",\"text\":\"" } else { ",\"summary\":\"" })?
+        d.streaming = member
+        if member == .Text { d.has_text = true } else { d.has_summary = true }
+    }
+    d.escaped(mut room, piece)?
+}
+
+fn Details.close_text(mut d: Details, mut room: Room) fails { Error } {
+    if d.streaming == .None { return }
+    d.streaming = .None
+    d.raw(mut room, "\"")?
+    if d.late_id {
+        d.late_id = false
+        let id = d.id.clone()
+        d.member(mut room, "id", id)?
+    }
+    if !d.late_format.is_empty() {
+        let format = std.mem.take(mut d.late_format)
+        d.member(mut room, "format", format)?
+    }
+}
+
+fn Details.member(mut d: Details, mut room: Room, name: str, value: [u8]) fails { Error } {
+    d.close_text(mut room)?
+    // The name and its quotes are one piece.
+    room.take(name.len() + 5)?
+    d.json.push_bytes(",\"")
+    d.json.push_bytes(name)
+    d.json.push_bytes("\":\"")
+    d.escaped(mut room, value)?
+    d.raw(mut room, "\"")?
+}
+
+fn Details.raw(mut d: Details, mut room: Room, bytes: [u8]) fails { Error } {
+    room.take(bytes.len())?
+    d.json.push_bytes(bytes)
+}
+
+fn Details.escaped(mut d: Details, mut room: Room, bytes: [u8]) fails { Error } {
+    let start = d.json.len()
+    core.json.push_escaped(mut d.json, bytes)
+    room.take(d.json.len() - start)?
+}
+
+/// Appends the members that hold the merged details.
+fn Details.push(d: Details, mut out: Vec<u8>) {
+    out.push_bytes(",\"reasoning_details\":[")
+    out.push_bytes(d.json)
+    if d.streaming != .None { out.push('"') }
+    if d.late_id { push_member(mut out, "id", d.id) }
+    if !d.late_format.is_empty() { push_member(mut out, "format", d.late_format) }
+    out.push_bytes("}]")
+}
+
+fn push_member(mut out: Vec<u8>, name: str, value: [u8]) {
+    out.push_bytes(",\"")
+    out.push_bytes(name)
+    out.push_bytes("\":")
+    core.json.push_string(mut out, value)
+}

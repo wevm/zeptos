@@ -1,0 +1,50 @@
+[
+  {
+    "name": "raw-control-byte",
+    "file": "blood/core/protocol/messages/event.blood",
+    "find": "if core.json.find_escape(text, 0) != text.len() || !std.bytes.is_valid_utf8(text) { return .None }",
+    "replace": "if std.bytes.find_byte(text, 0, text.len(), '\\\\') != text.len() || !std.bytes.is_valid_utf8(text) { return .None }"
+  },
+  {
+    "name": "skipped-block-stays",
+    "file": "blood/core/protocol/messages/reducer.blood",
+    "find": "if r.skips(index) { r.skipped = .None } else { r.outputs.push(.BlockStop) }",
+    "replace": "if !r.skips(index) { r.outputs.push(.BlockStop) }"
+  },
+  {
+    "name": "message-ends-twice",
+    "file": "blood/core/protocol/responses/reducer.blood",
+    "find": "        r.ended = .Some(open.index)\n",
+    "replace": ""
+  },
+  {
+    "name": "latest-usage",
+    "file": "blood/core/protocol/chat/chunk.blood",
+    "find": "usage.output_tokens = std.num.max(usage.output_tokens, completion)\n",
+    "replace": "usage.output_tokens = completion\n"
+  },
+  {
+    "name": "late-format-lost",
+    "file": "blood/core/protocol/chat/details.blood",
+    "find": "        let format = std.mem.take(mut d.late_format)\n        d.member(mut room, \"format\", format)?\n",
+    "replace": "        d.late_format.clear()\n"
+  },
+  {
+    "name": "repeated-call-index",
+    "file": "blood/core/protocol/chat/reducer.blood",
+    "find": "if prior.index is .Some(index) && index == slot { fail .ConflictingIdentity }",
+    "replace": "if prior.index is .Some(index) && index == slot && f.index.is_none() { fail .ConflictingIdentity }"
+  },
+  {
+    "name": "cached-tokens-stay",
+    "file": "blood/core/protocol/interactions/reducer.blood",
+    "find": "input_tokens: input - std.num.min(input, cached),",
+    "replace": "input_tokens: input,"
+  },
+  {
+    "name": "shape-before-syntax",
+    "file": "blood/core/json/reader.blood",
+    "find": "'\"' => { let _ = if whole { string_end(s, r.at + 1)? } else { first_part(s, r.at + 1)? } },",
+    "replace": "'\"' => { let _ = whole },"
+  }
+]

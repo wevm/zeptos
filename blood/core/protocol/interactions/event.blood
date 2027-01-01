@@ -1,0 +1,99 @@
+// The events of an Interactions stream as their JSON.
+namespace core.protocol.interactions
+
+/// A step, a delta or a part of a step's content.
+@derive(Copy)
+struct Node {
+    texts: [core.text.Range; 5] = [core.text.Range {}; 5]
+    /// JSON, as ranges of the event.
+    arguments: core.text.Range = core.text.Range {}
+    content: core.text.Range = core.text.Range {}
+    summary: core.text.Range = core.text.Range {}
+}
+
+/// The texts of a node come first, in the order of `Node.texts`.
+const NODE: [str; 8] = ["type", "text", "signature", "id", "name", "arguments", "content", "summary"]
+const TYPE: u64 = 0
+const TEXT: u64 = 1
+const SIGNATURE: u64 = 2
+const ID: u64 = 3
+const NAME: u64 = 4
+
+/// The text of a member, empty when it is absent or `null`.
+@inline
+fn Node.text(n: Node, member: u64) -> core.text.Range { n.texts[member] }
+
+struct Event {
+    kind: core.text.Range = core.text.Range {}
+    index: Option<u32> = .None
+    step: Option<Node> = .None
+    delta: Option<Node> = .None
+    /// The status of `interaction`, empty when that object has none.
+    status: Option<core.text.Range> = .None
+    /// The counts of `USAGE`.
+    usage: [Option<u64>; 4] = [.None; 4]
+    /// The code and the message.
+    error: Option<(core.text.Range, core.text.Range)> = .None
+}
+
+const EVENT: [str; 6] = ["event_type", "index", "delta", "step", "interaction", "error"]
+const USAGE: [str; 4] = ["total_input_tokens", "total_cached_tokens", "total_output_tokens", "total_thought_tokens"]
+
+fn read_event(mut texts: Vec<u8>, data: [u8]) -> Event fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(data, 0)
+    let event = Event {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, EVENT, mut seen)? is .Some(n) {
+        match n {
+            0 => { event.kind = r.nullable_text(mut texts)? ?? core.text.Range {} },
+            1 => { event.index = r.nullable_uint(std.u32.MAX.to_u64())?.map({ move v => v.to_u32() }) },
+            2 => { if !r.null()? { event.delta = .Some(read_node(mut texts, mut r)?) } },
+            3 => { if !r.null()? { event.step = .Some(read_node(mut texts, mut r)?) } },
+            4 => { if !r.null()? { read_interaction(mut texts, mut r, mut event)? } },
+            _ => {
+                let found: [Option<core.text.Range>; 2] = [.None; 2]
+                if r.texts(mut texts, ["code", "message"], mut found)? {
+                    event.error = .Some((found[0] ?? core.text.Range {}, found[1] ?? core.text.Range {}))
+                }
+            },
+        }
+    }
+    r.end()?
+    event
+}
+
+fn read_interaction(mut texts: Vec<u8>, mut r: core.json.Reader, mut event: Event) fails { core.json.Malformed, core.json.Unexpected } {
+    event.status = .Some(core.text.Range {})
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, ["status", "usage"], mut seen)? is .Some(n) {
+        if n == 0 {
+            event.status = .Some(r.nullable_text(mut texts)? ?? core.text.Range {})
+        } else {
+            let _ = r.uints(mut texts, USAGE, mut event.usage, std.u64.MAX)?
+        }
+    }
+}
+
+fn read_node(mut texts: Vec<u8>, mut r: core.json.Reader) -> Node fails { core.json.Malformed, core.json.Unexpected } {
+    let node = Node {}
+    r.object()?
+    let seen: u32 = 0
+    while r.member(mut texts, NODE, mut seen)? is .Some(n) {
+        match n {
+            5 => { node.arguments = r.raw()? },
+            6 => { node.content = r.raw()? },
+            7 => { node.summary = r.raw()? },
+            _ => { node.texts[n] = r.nullable_text(mut texts)? ?? core.text.Range {} },
+        }
+    }
+    node
+}
+
+/// Appends the nodes of the list at `raw` in `data`.
+fn read_nodes(mut texts: Vec<u8>, data: [u8], raw: core.text.Range, mut nodes: Vec<Node>) fails { core.json.Malformed, core.json.Unexpected } {
+    let r = core.json.Reader.at(data, raw.start.to_u64())
+    r.array()?
+    while r.item()? { nodes.push(read_node(mut texts, mut r)?) }
+}

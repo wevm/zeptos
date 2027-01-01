@@ -1,0 +1,131 @@
+// The writers of a Responses request. Its members keep this order: `model`, `input`, `tools`,
+// `tool_choice`, `parallel_tool_calls`, `reasoning`, `store`, `stream`, `include`, `prompt_cache_key`,
+// `text`, `client_metadata`.
+namespace core.protocol.responses
+
+/// The request after its tools. `model` and `effort` repeat in the turn metadata.
+pub struct Tail {
+    pub model: [u8]
+    pub parallel_tool_calls: bool
+    /// The reasoning effort. Empty omits `reasoning`.
+    pub effort: [u8]
+    /// The session, which is also the thread and the prompt cache key. Empty omits `prompt_cache_key`,
+    /// `text` and `client_metadata`.
+    pub session_id: [u8] = b""
+    /// The turn number in the turn metadata's `turn_id`.
+    pub turn: u32 = 1
+    /// The Responses lite shape of a known Codex model, whose tools travel in an input item:
+    /// `reasoning` gains `"context":"all_turns"`, and the text has a low verbosity.
+    pub lite: bool = false
+    /// Whether `reasoning` asks for a summary.
+    pub summary: bool = true
+    /// The prompt cache key, when it is not the session.
+    pub cache_key: [u8] = b""
+    /// A JSON schema that the final message must follow, which Codex CLI's `--output-schema` sends as a
+    /// strict `text.format` named `codex_output_schema`. Empty sends no format.
+    pub output_schema: [u8] = b""
+    /// The request is the summary call of a compaction: the turn metadata names the request kind
+    /// `compaction`, and holds this object in place of the model and the effort.
+    pub compaction: Option<Compaction> = .None
+}
+
+/// The `compaction` object of Codex's turn metadata. Its strategy is always `memento`.
+@derive(Copy)
+pub struct Compaction {
+    pub trigger: [u8]
+    pub reason: [u8]
+    pub implementation: [u8]
+    pub phase: [u8]
+}
+
+/// Appends the request up to its first input item. The caller appends the items, joined with commas, then
+/// `],"tools":[` and its tools unless the shape is lite, and `push_tail`.
+pub fn push_head(mut out: Vec<u8>, model: [u8]) {
+    out.push_bytes("{\"model\":")
+    core.json.push_string(mut out, model)
+    out.push_bytes(",\"input\":[")
+}
+
+/// Closes the last list, and appends the rest of the request. `store` is false, so each request carries
+/// the whole conversation and asks for encrypted reasoning to send back.
+pub fn push_tail(mut out: Vec<u8>, tail: Tail) {
+    out.push_bytes("],\"tool_choice\":\"auto\",\"parallel_tool_calls\":")
+    out.push_bytes(if tail.parallel_tool_calls { "true" } else { "false" })
+    if !tail.effort.is_empty() {
+        out.push_bytes(",\"reasoning\":{\"effort\":")
+        core.json.push_string(mut out, tail.effort)
+        if tail.summary { out.push_bytes(",\"summary\":\"auto\"") }
+        if tail.lite { out.push_bytes(",\"context\":\"all_turns\"") }
+        out.push('}')
+    }
+    out.push_bytes(",\"store\":false,\"stream\":true,\"include\":[\"reasoning.encrypted_content\"]")
+    if !tail.session_id.is_empty() {
+        out.push_bytes(",\"prompt_cache_key\":")
+        core.json.push_string(mut out, if tail.cache_key.is_empty() { tail.session_id } else { tail.cache_key })
+        push_text_options(mut out, tail)
+        push_metadata(mut out, tail)
+    }
+    out.push('}')
+}
+
+fn push_text_options(mut out: Vec<u8>, tail: Tail) {
+    if !tail.lite && tail.output_schema.is_empty() { return }
+    out.push_bytes(",\"text\":{")
+    if tail.lite { out.push_bytes("\"verbosity\":\"low\"") }
+    if !tail.output_schema.is_empty() {
+        if tail.lite { out.push(',') }
+        out.push_bytes("\"format\":{\"type\":\"json_schema\",\"strict\":true,\"schema\":")
+        out.push_bytes(tail.output_schema)
+        out.push_bytes(",\"name\":\"codex_output_schema\"}")
+    }
+    out.push('}')
+}
+
+/// Appends `client_metadata`: the session, the thread and the turn metadata, which is an object inside a
+/// JSON string.
+fn push_metadata(mut out: Vec<u8>, tail: Tail) {
+    let id = tail.session_id
+    out.push_bytes(",\"client_metadata\":{\"session_id\":")
+    core.json.push_string(mut out, id)
+    out.push_bytes(",\"thread_id\":")
+    core.json.push_string(mut out, id)
+    out.push_bytes(",\"x-codex-turn-metadata\":\"{\\\"session_id\\\":\\\"")
+    push_escaped_twice(mut out, id)
+    out.push_bytes("\\\",\\\"thread_id\\\":\\\"")
+    push_escaped_twice(mut out, id)
+    out.push_bytes("\\\",\\\"turn_id\\\":\\\"")
+    push_escaped_twice(mut out, id)
+    out.push(':')
+    core.json.push_uint(mut out, tail.turn.to_u64())
+    out.push_bytes("\\\",\\\"request_kind\\\":\\\"")
+    if tail.compaction is .Some(c) {
+        out.push_bytes("compaction\\\",\\\"compaction\\\":{")
+        push_member(mut out, "trigger", c.trigger)
+        push_member(mut out, "reason", c.reason)
+        push_member(mut out, "implementation", c.implementation)
+        push_member(mut out, "phase", c.phase)
+        out.push_bytes("\\\"strategy\\\":\\\"memento\\\"}}\"}")
+        return
+    }
+    out.push_bytes("turn\\\",\\\"model\\\":\\\"")
+    push_escaped_twice(mut out, tail.model)
+    out.push_bytes("\\\",\\\"reasoning_effort\\\":\\\"")
+    push_escaped_twice(mut out, tail.effort)
+    out.push_bytes("\\\"}\"}")
+}
+
+/// Appends a member and its comma inside a JSON string.
+fn push_member(mut out: Vec<u8>, name: str, value: [u8]) {
+    out.push_bytes("\\\"")
+    out.push_bytes(name)
+    out.push_bytes("\\\":\\\"")
+    push_escaped_twice(mut out, value)
+    out.push_bytes("\\\",")
+}
+
+/// Appends a string inside a JSON string, so each escape is escaped again.
+fn push_escaped_twice(mut out: Vec<u8>, text: [u8]) {
+    let once: Vec<u8> = []
+    core.json.push_escaped(mut once, text)
+    core.json.push_escaped(mut out, once)
+}
