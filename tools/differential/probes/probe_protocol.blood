@@ -1,0 +1,322 @@
+// Test-only exports of the provider protocols (probe_protocol.c), for the differential calls.
+namespace capi
+
+struct Reducers {
+    messages: core.protocol.messages.Reducer = core.protocol.messages.Reducer {}
+    responses: core.protocol.responses.Reducer = core.protocol.responses.Reducer {}
+    chat: core.protocol.chat.Reducer
+    interactions: core.protocol.interactions.Reducer = core.protocol.interactions.Reducer {}
+}
+
+fn push_field(mut out: Vec<u8>, text: [u8]) {
+    core.json.push_uint(mut out, text.len())
+    out.push(':')
+    out.push_bytes(text)
+    out.push(' ')
+}
+
+fn reason_number(reason: core.protocol.StopReason) -> u64 {
+    match reason {
+        .Stop => 0,
+        .ToolCalls => 1,
+        .Length => 2,
+        .ContentFilter => 3,
+        .Pause => 4,
+        .Other => 5,
+    }
+}
+
+fn push_finished(mut out: Vec<u8>, reason: core.protocol.StopReason, raw: [u8], usage: core.protocol.Usage) {
+    out.push_bytes("finished ")
+    for n in [reason_number(reason), usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens] {
+        core.json.push_uint(mut out, n)
+        out.push(' ')
+    }
+    push_field(mut out, raw)
+}
+
+fn push_outputs(mut out: Vec<u8>, outputs: [core.protocol.Output], texts: [u8]) {
+    for output in outputs {
+        let (name, a, b): (str, Option<core.text.Range>, Option<core.text.Range>) = match output {
+            .Text(t) => ("text ", .Some(t), .None),
+            .Thinking(t) => ("thinking ", .Some(t), .None),
+            .Signature(t) => ("signature ", .Some(t), .None),
+            .RedactedThinking(t) => ("redacted ", .Some(t), .None),
+            .ToolStart { id, name } => ("start ", .Some(id), .Some(name)),
+            .ToolInput(t) => ("input ", .Some(t), .None),
+            .Compaction { content, signature } => ("compaction ", .Some(content), .Some(signature)),
+            .BlockStop => ("stop", .None, .None),
+            .Finished { reason, raw, usage } => {
+                push_finished(mut out, reason, raw.of(texts), usage)
+                ("", .None, .None)
+            },
+            .Failed { raw, message } => ("failed ", .Some(raw), .Some(message)),
+        }
+        out.push_bytes(name)
+        if a is .Some(t) { push_field(mut out, t.of(texts)) }
+        if b is .Some(t) { push_field(mut out, t.of(texts)) }
+        out.push('\n')
+    }
+}
+
+fn push_item_outputs(mut out: Vec<u8>, r: core.protocol.responses.Reducer) {
+    for output in r.outputs {
+        match output {
+            .ItemStart { kind, id, call_id, name, scope } => {
+                out.push_bytes(match kind {
+                    .Message => "start 0 ",
+                    .FunctionCall => "start 1 ",
+                    .CustomToolCall => "start 2 ",
+                })
+                for t in [id, call_id, name, scope] { push_field(mut out, t.of(r.texts)) }
+            },
+            .Text(t) => {
+                out.push_bytes("text ")
+                push_field(mut out, t.of(r.texts))
+            },
+            .Arguments(t) => {
+                out.push_bytes("arguments ")
+                push_field(mut out, t.of(r.texts))
+            },
+            .ItemDone(t) => {
+                out.push_bytes("done ")
+                push_field(mut out, t.of(r.texts))
+            },
+            .Reasoning { id, encrypted } => {
+                out.push_bytes("reasoning ")
+                push_field(mut out, id.of(r.texts))
+                for t in r.reasoning.summary { push_field(mut out, t.of(r.texts)) }
+                out.push_bytes("/ ")
+                for t in r.reasoning.content { push_field(mut out, t.of(r.texts)) }
+                match encrypted {
+                    .Some(t) => push_field(mut out, t.of(r.texts)),
+                    .None => { out.push_bytes("none") },
+                }
+            },
+            .Compaction { id, encrypted } => {
+                out.push_bytes("compaction ")
+                push_field(mut out, id.of(r.texts))
+                push_field(mut out, encrypted.of(r.texts))
+            },
+            .Finished { reason, raw, usage } => push_finished(mut out, reason, raw.of(r.texts), usage),
+            .Failed { code, event } => {
+                out.push_bytes("failed ")
+                push_field(mut out, code.of(r.texts))
+                push_field(mut out, event.of(r.texts))
+            },
+        }
+        out.push('\n')
+    }
+}
+
+/// Reduces one event, and returns whether the stream goes on. Messages and Responses stop at an error,
+/// since the engine closes the stream there.
+fn Reducers.accept(mut r: Reducers, mut out: Vec<u8>, protocol: u32, data: [u8]) -> bool {
+    match protocol {
+        0 => {
+            r.messages.accept(data) catch { e => {
+                out.push_bytes("${e}")
+                return false
+            } }
+            push_outputs(mut out, r.messages.outputs, r.messages.texts)
+        },
+        1 => {
+            r.responses.accept(data) catch { e => {
+                out.push_bytes("${e}")
+                return false
+            } }
+            push_item_outputs(mut out, r.responses)
+        },
+        2 => {
+            match try r.chat.accept(data) {
+                .Ok(_) => push_outputs(mut out, r.chat.outputs, r.chat.texts),
+                .Err(e) => { out.push_bytes("${e}") },
+            }
+            out.push_bytes(if r.chat.is_finished() { "F;" } else { ";" })
+        },
+        _ => {
+            match try r.interactions.accept(data) {
+                .Ok(_) => push_outputs(mut out, r.interactions.outputs, r.interactions.texts),
+                .Err(e) => { out.push_bytes("${e}") },
+            }
+        },
+    }
+    true
+}
+
+/// Frames `part` and reduces its events until one fails.
+fn Reducers.feed(mut r: Reducers, mut out: Vec<u8>, mut framer: core.sse.Framer, protocol: u32, part: [u8]) -> bool fails { core.sse.EventTooLarge } {
+    framer.push(part)?
+    while framer.next()? is .Some(event) { if !r.accept(mut out, protocol, event.data) { return false } }
+    true
+}
+
+/// Reduces `body`, which arrives in two parts, after a first part that `reset` must forget.
+fn stream(mut out: Vec<u8>, protocol: u32, split: u64, max_calls: u64, max_bytes: u64, body: [u8]) fails { core.sse.EventTooLarge } {
+    let r = Reducers { chat: core.protocol.chat.Reducer.new(max_calls, max_bytes) }
+    let before = core.sse.Framer.new(1 << 20)
+    let _ = try r.feed(mut out, mut before, protocol, body[..split])
+    r.messages.reset()
+    r.responses.reset()
+    r.chat.reset()
+    r.interactions.reset()
+    out.clear()
+    let framer = core.sse.Framer.new(1 << 20)
+    if !r.feed(mut out, mut framer, protocol, body[..split])? { return }
+    if !r.feed(mut out, mut framer, protocol, body[split..])? { return }
+    match protocol {
+        0 => { r.messages.end() catch { e => { out.push_bytes("${e}") } } },
+        1 => { r.responses.end() catch { e => { out.push_bytes("${e}") } } },
+        2 => {
+            let finished = false
+            for output in r.chat.outputs { if output is .Finished { .. } { finished = true } }
+            if finished && r.chat.has_echo() { r.chat.push_echo(mut out, core.protocol.chat.tag_of(b"p", b"m")) }
+        },
+        _ => {},
+    }
+}
+
+@export("zeptos_blood_probe_stream")
+pub fn probe_stream(reply: u64, protocol: u32, split: u32, max_calls: u32, max_bytes: u32, body: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    stream(mut out, protocol, std.num.min(split.to_u64(), body.len()), max_calls.to_u64(), max_bytes.to_u64(), body) catch {
+        core.sse.EventTooLarge { .. } => { out.push_bytes("too large") },
+    }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_bench")
+pub fn probe_bench(protocol: u32, rounds: u32, body: [u8]) -> u32 {
+    let r = Reducers { chat: core.protocol.chat.Reducer.new(256, 1 << 20) }
+    let total: u64 = 0
+    for _ in 0..rounds {
+        r.messages.reset()
+        r.responses.reset()
+        r.chat.reset()
+        r.interactions.reset()
+        let framer = core.sse.Framer.new(1 << 20)
+        total += bench_round(mut r, mut framer, protocol, body) catch { core.sse.EventTooLarge { .. } => 0 }
+    }
+    total.to_u32()
+}
+
+fn bench_round(mut r: Reducers, mut framer: core.sse.Framer, protocol: u32, body: [u8]) -> u64 fails { core.sse.EventTooLarge } {
+    let total: u64 = 0
+    framer.push(body)?
+    while framer.next()? is .Some(event) {
+        match protocol {
+            0 => {
+                let _ = try r.messages.accept(event.data)
+                total += text_bytes(r.messages.outputs)
+            },
+            1 => {
+                let _ = try r.responses.accept(event.data)
+                for output in r.responses.outputs { if output is .Text(t) { total += (t.end - t.start).to_u64() } }
+                for output in r.responses.outputs { if output is .Arguments(t) { total += (t.end - t.start).to_u64() } }
+            },
+            2 => {
+                let _ = try r.chat.accept(event.data)
+                total += text_bytes(r.chat.outputs)
+            },
+            _ => {
+                let _ = try r.interactions.accept(event.data)
+                total += text_bytes(r.interactions.outputs)
+            },
+        }
+    }
+    total
+}
+
+fn text_bytes(outputs: [core.protocol.Output]) -> u64 {
+    let total: u64 = 0
+    for output in outputs {
+        match output {
+            .Text(t) | .ToolInput(t) => { total += (t.end - t.start).to_u64() },
+            _ => {},
+        }
+    }
+    total
+}
+
+@export("zeptos_blood_probe_write")
+pub fn probe_write(reply: u64, kind: u32, flags: u32, n: u32, a: [u8], b: [u8], c: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = []
+    match kind {
+        0 => {
+            let history: Vec<Vec<u8>> = if flags & 1 == 0 { [] } else { [a.to_vec(), b.to_vec()] }
+            core.protocol.messages.push_request(mut out, a, n, b, history, if flags & 2 == 0 { c[..0] } else { c })
+        },
+        1 => core.protocol.messages.push_text_message(mut out, if flags & 1 == 0 { .User } else { .Assistant }, a),
+        2 => core.protocol.chat.push_head(mut out, a),
+        3 => core.protocol.chat.push_tool(mut out, a, b, c),
+        4 => core.protocol.chat.push_limits(mut out, if flags & 1 == 0 { .None } else { .Some(n) }, a),
+        5 => core.protocol.chat.push_text_message(mut out, match flags % 3 {
+            0 => .System,
+            1 => .User,
+            _ => .Assistant,
+        }, a),
+        6 => core.protocol.responses.push_head(mut out, a),
+        7 => {
+            let lite = flags & 2 != 0
+            if !lite { out.push_bytes("],\"tools\":[") }
+            let compaction = core.protocol.responses.Compaction { trigger: a, reason: b, implementation: b"x", phase: b"y" }
+            core.protocol.responses.push_tail(mut out, core.protocol.responses.Tail {
+                model: a,
+                effort: b,
+                session_id: c,
+                turn: n,
+                parallel_tool_calls: flags & 1 != 0,
+                lite,
+                summary: flags & 4 != 0,
+                output_schema: if flags & 8 != 0 { b"{\"type\":\"object\"}" } else { b"" },
+                cache_key: if flags & 16 != 0 { b"key\"" } else { b"" },
+                compaction: if flags & 32 != 0 { .Some(compaction) } else { .None },
+            })
+        },
+        8 => core.protocol.interactions.push_user_input(mut out, a),
+        _ => {
+            let sha256: [u8; 32] = [0; 32]
+            let files: [core.attachments.Attachment; 2] = [
+                core.attachments.Attachment { kind: .Png, data: b"AAAA", name: b"", sha256 },
+                core.attachments.Attachment { kind: .Pdf, data: b"AAA=", name: c, sha256 },
+            ]
+            core.protocol.messages.push_user(mut out, a, files[..std.num.min((flags & 3).to_u64(), 2)])
+        },
+    }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_echo")
+pub fn probe_echo(reply: u64, content: [u8]) -> u32 needs { Shim } {
+    let .Some(echo) = core.protocol.chat.read_echo(content) else { return 0 }
+    let out: Vec<u8> = []
+    core.json.push_uint(mut out, match echo.field {
+        .None => 48,
+        .Reasoning => 49,
+        .ReasoningContent => 50,
+        .Content => 51,
+    })
+    out.push(' ')
+    push_field(mut out, echo.tag)
+    push_field(mut out, echo.message)
+    let groups = echo.calls
+    for _ in 0..4 {
+        let (group, rest) = core.protocol.chat.next_group(groups)
+        push_field(mut out, group)
+        groups = rest
+    }
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_segment")
+pub fn probe_segment(reply: u64, provider: [u8], segment: [u8]) -> u32 needs { Shim } {
+    let tag = core.protocol.chat.tag_of(provider, b"m")
+    let out: Vec<u8> = []
+    core.protocol.chat.push_segment(mut out, segment, if provider.is_empty() { .None } else { .Some(tag[..]) })
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_probe_tag")
+pub fn probe_tag(reply: u64, provider: [u8], model: [u8]) -> u32 needs { Shim } {
+    Shim.give(reply, core.protocol.chat.tag_of(provider, model))
+}

@@ -1,13 +1,23 @@
 #!/bin/sh
-# tools/differential/oracle/build.sh PROBE OUT - build the Zig side of a probe, such as probe_claude.
-# ZEPTOS_OPTIMIZE selects the mode: safe by default, so a broken assertion shows as a trap, or `small`
-# for a measurement.
+# tools/differential/oracle/build.sh PROBE OUT [MODE] - build the Zig side of a probe, such as probe_cells.
+#
+# MODE is ReleaseSafe, where an assertion that fails shows as a trap, or ReleaseSmall, as the package's Wasm
+# modules are built, for a measurement or where the Zig's own checks differ from what it ships.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,4s/^# \{0,1\}//p' "$0" >&2; exit 1; }
-here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-src=${here%/tools/differential/oracle}/src
-case ${ZEPTOS_OPTIMIZE:-safe} in safe) mode=ReleaseSafe ;; *) mode=ReleaseSmall ;; esac
-zig build-exe -target wasm32-freestanding "-O$mode" -fno-entry -rdynamic -fstrip -fsingle-threaded \
-  --stack 262144 --cache-dir "${ZIG_GLOBAL_CACHE_DIR:-${TMPDIR:-/tmp}/zeptos-zig}/probe" \
-  --dep core --dep cells --dep wasm_heap "-Mroot=$here/$1.zig" "-Mcore=$src/core/core.zig" \
-  --dep core "-Mcells=$src/cells/cells.zig" "-Mwasm_heap=$src/wasm_heap.zig" "-femit-bin=$2"
+[ $# -ge 2 ] || { sed -n '2,5s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
+cd "$(dirname "$0")/../../.."
+flags="-target wasm32-freestanding -O${3:-ReleaseSafe}"
+families=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-oracle.XXXXXX")
+trap 'rm -rf "$families"' EXIT
+echo 'pub const anthropic = true; pub const openai = true; pub const chat = true; pub const gemini = true;' >"$families/families.zig"
+# Zig compiles only the modules that the probe imports.
+# shellcheck disable=SC2086
+zig build-exe $flags -fsingle-threaded -fstrip -fno-unwind-tables -fno-entry -rdynamic --stack 1048576 \
+  --cache-dir "${ZIG_GLOBAL_CACHE_DIR:-${TMPDIR:-/tmp}/zeptos-zig}/oracle" \
+  --dep cells --dep core --dep reply --dep schema --dep summary --dep transcript --dep wasm_heap \
+  "-Mroot=tools/differential/oracle/$1.zig" \
+  $flags --dep core -Mcells=src/cells/cells.zig $flags -Mcore=src/core/core.zig \
+  $flags --dep core --dep families -Mreply=src/reply.zig $flags "-Mfamilies=$families/families.zig" \
+  $flags -Mschema=src/schema.zig $flags --dep core -Msummary=src/summary.zig \
+  $flags --dep core -Mtranscript=src/transcript.zig $flags -Mwasm_heap=src/wasm_heap.zig "-femit-bin=$out"

@@ -1,0 +1,110 @@
+// The text of a history that a session carries across a switch of harness: the prompts, the assistant's
+// text, each call with its input and result, and the readable summary of an earlier compaction, oldest
+// first. No model reads another protocol's shape, so a switch replaces the history with this text. Ports
+// src/transcript.zig at 1ae7751b.
+//
+// The text leaves out:
+//
+// - Reasoning and thinking, with their signatures and encrypted content.
+// - Images, and a Responses `compaction` item, whose summary is encrypted.
+// - The harness's own context: system messages, developer items, and the prompts that start with one of
+//   its tags. The new harness writes its own before the text.
+// - What the host's hooks added. The SessionStart hooks run again after a switch.
+//
+// A result keeps its first and last `RESULT_BYTES`. The text keeps the newest entries within a budget and
+// states how many older ones it left out, so a long session fits a model with a smaller window.
+namespace reply
+
+/// The bytes of a result's head and of its tail that a transcript keeps.
+const RESULT_BYTES: u64 = 2000
+
+const INTRO: str = "This session continues a conversation that another model began. Its transcript follows, oldest first. Reasoning, images, and the earlier harness's own context are left out, and tool calls name the tools of that harness, which may differ from the tools offered now."
+
+/// The entries so far, oldest first.
+struct Entries {
+    bytes: Vec<u8> = []
+    ends: Vec<u64> = []
+}
+
+/// The transcript of `history`, whose segments have the shape of `protocol`. Its entries take at most `most`
+/// bytes, except that the newest one always stays.
+pub fn transcript(protocol: core.protocol.Protocol, history: [Vec<u8>], most: u64) -> Vec<u8> fails { Corrupt } {
+    let entries = Entries {}
+    // The segment that is read now, as a JSON array.
+    let list: Vec<u8> = []
+    for i in 0..history.len() {
+        list.clear()
+        list.push('[')
+        core.protocol.chat.push_segment(mut list, history[i], .None)
+        list.push(']')
+        entries.read(protocol, list) catch {
+            core.json.Malformed { .. } => { fail Corrupt {} },
+            core.json.Unexpected { .. } => { fail Corrupt {} },
+        }
+    }
+    let count = entries.ends.len()
+    let first = count
+    let bytes: u64 = 0
+    while first > 0 {
+        let size = entries.entry(first - 1).len() + 2
+        if first < count && bytes + size > most { break }
+        bytes += size
+        first -= 1
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(INTRO)
+    if first > 0 {
+        out.push_bytes(" The ")
+        core.json.push_uint(mut out, first)
+        out.push_bytes(" oldest entries are left out to fit the context.")
+    }
+    out.push_bytes("\n\n<transcript>\n")
+    for i in first..count {
+        out.push_bytes(entries.entry(i))
+        out.push_bytes("\n\n")
+    }
+    out.push_bytes("</transcript>")
+    out
+}
+
+fn Entries.entry(e: Entries, i: u64) -> [u8] { e.bytes[if i == 0 { 0 } else { e.ends[i - 1] }..e.ends[i]] }
+
+/// Adds an entry unless its text is blank.
+fn Entries.add(mut e: Entries, label: str, text: [u8]) {
+    let body = core.text.trim(text, b" \n")
+    if body.is_empty() { return }
+    e.bytes.push_bytes(label)
+    e.bytes.push_bytes(": ")
+    e.bytes.push_bytes(body)
+    e.ends.push(e.bytes.len())
+}
+
+fn Entries.add_call(mut e: Entries, name: [u8], input: [u8]) {
+    e.bytes.push_bytes("Tool call ")
+    e.bytes.push_bytes(name)
+    e.bytes.push_bytes(": ")
+    e.bytes.push_bytes(input)
+    e.ends.push(e.bytes.len())
+}
+
+/// Adds a result, cut to its first and last `RESULT_BYTES`.
+fn Entries.add_result(mut e: Entries, failed: bool, text: [u8]) {
+    e.bytes.push_bytes(if failed { "Tool error: " } else { "Tool result: " })
+    let to = text.len()
+    while to > 0 && (text[to - 1] == ' ' || text[to - 1] == '\n') { to -= 1 }
+    if to <= 2 * RESULT_BYTES {
+        e.bytes.push_bytes(text[..to])
+    } else {
+        // Each cut falls between two characters.
+        let head = RESULT_BYTES
+        let tail = to - RESULT_BYTES
+        while head > 0 && text[head] & 0xC0 == 0x80 { head -= 1 }
+        while tail < to && text[tail] & 0xC0 == 0x80 { tail += 1 }
+        e.bytes.push_bytes(text[..head])
+        e.bytes.push_bytes("\n[")
+        core.json.push_uint(mut e.bytes, tail - head)
+        e.bytes.push_bytes(" bytes left out]\n")
+        e.bytes.push_bytes(text[tail..to])
+    }
+    e.ends.push(e.bytes.len())
+}

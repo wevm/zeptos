@@ -12,6 +12,8 @@ Package {
         Dep { name: "inbox" },
         Dep { name: "mcp" },
         Dep { name: "remote" },
+        Dep { name: "reply" },
+        Dep { name: "schema" },
         Dep { name: "voice" },
     ]
     ffi: Ffi {

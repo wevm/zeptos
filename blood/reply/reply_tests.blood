@@ -1,0 +1,78 @@
+// Laws of a reply for any stored bytes and any stream: a damaged payload is refused or safe to write again,
+// and a warm reply takes tokens without the heap. The differential calls of
+// tools/differential/probe_reply.ts compare the bytes themselves.
+namespace reply
+
+const TAG: [u8; 16] = ['7'; 16]
+const PROTOCOLS: [core.protocol.Protocol; 4] = [.Messages, .Responses, .Chat, .Interactions]
+
+/// A payload that holds one text and one call, whose words may be damaged.
+fn payload(mut t: std.Tape) -> Vec<u8> {
+    let content: str = "{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"tool_use\",\"id\":\"i\",\"name\":\"n\",\"input\":{}}"
+    let out: Vec<u8> = []
+    for word in [2u32, 1, 24, 25, 1, 53, 54, 64, 65, 75, 77] {
+        out.push_u32_le(match t.pick(12) {
+            0 => t.pick(content.len() + 2).to_u32(),
+            1 => t.draw<u32>(),
+            _ => word,
+        })
+    }
+    out.push_bytes(content)
+    if t.pick(4) == 0 { out[t.pick(out.len())] = t.draw<u8>() }
+    if t.pick(4) == 0 { out.truncate(t.pick(out.len())) }
+    out
+}
+
+/// Writes all that a reply can become, and returns the bytes of its payload.
+fn write_all(r: Reply) -> Vec<u8> {
+    let out: Vec<u8> = []
+    r.push_message(mut out)
+    r.push_results(mut out)
+    r.push_items(mut out)
+    r.push_outputs(mut out, "s", 1)
+    r.push_tool_messages(mut out)
+    if r.has_chat_message() { r.push_chat_message(mut out) }
+    if !r.is_empty() { r.push_steps(mut out) }
+    if !r.calls.is_empty() { r.push_step_results(mut out) }
+    for i in 0..r.calls.len() {
+        out.push_bytes(r.namespace(i))
+        out.push_bytes(r.tool_name(i))
+        if (try r.push_input(mut out, i)).is_err() || r.is_freeform(i) { out.push(' ') }
+    }
+    out.clear()
+    r.push_stored(mut out)
+    out
+}
+
+test "fuzz: a damaged payload is refused, or writes back as it was" (seed: u64) {
+    verify.property(seed: seed, trials: 5000) { mut t =>
+        let bytes = payload(mut t)
+        let r = Reply.new(1000, 1000, 4)
+        r.reset(PROTOCOLS[t.pick(4)], TAG)
+        if (try r.read_stored(bytes)).is_err() { return r.is_empty() && r.calls.is_empty() && r.texts.is_empty() }
+        write_all(r) == bytes
+    }
+}
+
+fn take(mut r: Reply, outputs: [core.protocol.Output], texts: [u8]) fails { Error } { for output in outputs { r.accept(output, texts)? } }
+
+@budget(max_heap_allocs: 0)
+fn take_without_heap(mut r: Reply, outputs: [core.protocol.Output], texts: [u8]) fails { Error } { take(mut r, outputs, texts)? }
+
+test "a warm reply takes tokens without the heap" {
+    let texts = b"a \"token\"\n{\"a\":1}"
+    let text = core.text.Range { start: 0, end: 10 }
+    let input = core.text.Range { start: 10, end: 17 }
+    let outputs: [core.protocol.Output; 4] = [.Text(text), .Text(text), .ToolStart { id: text, name: text }, .ToolInput(input)]
+    let r = Reply.new(1000, 1000, 4)
+    for n in [0u64, 2] {
+        let protocol = PROTOCOLS[n]
+        r.reset(protocol, TAG)
+        take(mut r, outputs, texts)?
+        r.close()?
+        r.reset(protocol, TAG)
+        take_without_heap(mut r, outputs, texts)?
+        r.close()?
+        assert r.text(r.calls[0].input) == b"{\"a\":1}"
+    }
+}

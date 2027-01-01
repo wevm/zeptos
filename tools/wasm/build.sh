@@ -1,8 +1,9 @@
 #!/bin/sh
 # tools/wasm/build.sh MODULE OUT - build one WebAssembly module of the JavaScript package.
 #
-# MODULE names a file of blood/capi, such as `mcp`, whose C half exports the module's functions. Run it
-# from anywhere. It needs the pinned `blood` (tools/toolchain.sh), `zig`, Clang 22 in BLOOD_CC,
+# MODULE names a file of blood/capi, such as `mcp`, whose C half exports the module's functions, or a
+# probe of tools/differential/probes, such as `probe_cores`, which no shipped module holds. Run it from
+# anywhere. It needs the pinned `blood` (tools/toolchain.sh), `zig`, Clang 22 in BLOOD_CC,
 # wasm-opt 133, and LLVM's tools in ZEPTOS_LLVM_BIN (/usr/lib/llvm-22/bin). ZEPTOS_RAW names a file that
 # receives the linked module with its symbol names.
 #
@@ -10,11 +11,13 @@
 # Blood compiles nothing for another module. The copy only hints at each inline that the native
 # build forces.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=${tools%/tools/wasm}
 module=$1
-[ -f "$root/blood/capi/$module.c" ] || { echo "build: no module $module" >&2; exit 1; }
+from=$root/blood/capi
+[ -f "$from/$module.c" ] || from=$root/tools/differential/probes
+[ -f "$from/$module.c" ] || { echo "build: no module $module" >&2; exit 1; }
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 unset BLOOD_CPU
 
@@ -26,13 +29,16 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 trap 'exit 130' INT TERM
 cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$tree"
+[ "$from" = "$root/blood/capi" ] || cp "$from"/* "$tree/blood/capi"
+# A file belongs to the longest module that its name starts with, so `hand` leaves `hand_server` out.
+# The probes share `probe.blood` and those that no probe owns.
 for file in "$tree"/blood/capi/*.blood; do
-  name=${file##*/}
-  case ${name%.blood} in
-    "$module" | "$module"_* | package | shim) ;;
-    probe | probe_harness) case $module in probe_*) ;; *) rm "$file" ;; esac ;;
-    *) rm "$file" ;;
-  esac
+  owner=${file##*/}
+  owner=${owner%.blood}
+  while [ ! -f "$tree/blood/capi/$owner.c" ]; do
+    case $owner in *_*) owner=${owner%_*} ;; *) break ;; esac
+  done
+  case $owner in "$module" | package | probe | shim) ;; *) rm "$file" ;; esac
 done
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
@@ -40,11 +46,11 @@ grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file;
 done
 
 # Every function that the module's C file exports, and those of the macros it uses.
-"${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -E "$root/blood/capi/$module.c" |
+"${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -E "$tree/blood/capi/$module.c" |
   grep -oE 'export_name\("[a-z_]+"\)' | sed 's/.*"\(.*\)".*/\1/' | sort -u >"$work/exports"
 for file in shim "$module"; do
   "${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -Oz -Wall -flto=full -mbulk-memory \
-    -c "$root/blood/capi/$file.c" -o "$work/$file.bc"
+    -c "$tree/blood/capi/$file.c" -o "$work/$file.bc"
   echo "$work/$file.bc" >>"$work/extra"
 done
 

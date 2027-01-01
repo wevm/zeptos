@@ -1,0 +1,162 @@
+// What a reply and its results are in the histories of Messages and of Chat Completions.
+namespace reply
+
+/// The result of a call that failed without a text. The Messages API answers 400 to an empty error, on
+/// every later request of the session too.
+const EMPTY_ERROR: str = "This tool call ended with an error and no message. Check what it did before you run it again."
+
+/// Appends the reply as an assistant message of content blocks.
+pub fn Reply.push_message(r: Reply, mut out: Vec<u8>) {
+    out.push_bytes("{\"role\":\"assistant\",\"content\":[")
+    out.push_bytes(r.content)
+    out.push_bytes("]}")
+}
+
+/// Appends a user message with one `tool_result` block for each call. `is_error` is there on an error and
+/// on every Bash result.
+pub fn Reply.push_results(r: Reply, mut out: Vec<u8>) {
+    out.push_bytes("{\"role\":\"user\",\"content\":[")
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        let result = call.result.of(r.results)
+        out.push_bytes(if i > 0 { ",{\"type\":\"tool_result\",\"tool_use_id\":\"" } else { "{\"type\":\"tool_result\",\"tool_use_id\":\"" })
+        out.push_bytes(call.id.of(r.content))
+        out.push_bytes(if call.raw { "\",\"content\":" } else { "\",\"content\":\"" })
+        if call.is_error && is_blank(if call.raw { core.text.trim(result, b"\"[]") } else { result }) {
+            if call.raw { out.push('"') }
+            out.push_bytes(EMPTY_ERROR)
+            out.push_bytes("\",\"is_error\":true}")
+            continue
+        }
+        out.push_bytes(result)
+        if !call.raw { out.push('"') }
+        if call.is_error {
+            out.push_bytes(",\"is_error\":true}")
+        } else if !call.raw && call.name.of(r.content).eq("Bash") {
+            out.push_bytes(",\"is_error\":false}")
+        } else {
+            out.push('}')
+        }
+    }
+    out.push_bytes("]}")
+}
+
+/// Whether the reply has text or calls, which an assistant message of Chat Completions needs.
+pub fn Reply.has_chat_message(r: Reply) -> bool { !r.texts.is_empty() || !r.calls.is_empty() }
+
+/// Keeps what the provider of a Chat Completions reply wants back beside its text and its calls, after the
+/// content of the closed reply. `tag` names the provider and the model.
+pub fn Reply.set_echo(mut r: Reply, reducer: core.protocol.chat.Reducer, tag: [u8; 16]) fails { Error } {
+    assert r.block == .None
+    let start = r.content.len()
+    reducer.push_echo(mut r.content, tag)
+    if r.content.len() > r.max_bytes {
+        r.content.truncate(start)
+        fail .TooLarge
+    }
+}
+
+/// Appends the reply as an assistant message of Chat Completions: `content` is its text, or `null`, and
+/// each call's `arguments` is its input as a string. Reasoning and signatures go back to the provider and
+/// the model that wrote them, in the fields they came in.
+pub fn Reply.push_chat_message(r: Reply, mut out: Vec<u8>) {
+    assert r.has_chat_message()
+    let echo = core.protocol.chat.read_echo(r.content)
+    if echo.is_some() { out.push(core.protocol.chat.ECHO_MARK) }
+    out.push_bytes("{\"role\":\"assistant\",\"content\":")
+    let parts = false
+    if echo is .Some(e) && e.field == .Content {
+        parts = true
+        r.push_thinking(mut out, e.tag, "[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"", "\"}]},{\"type\":\"text\",\"text\":")
+    }
+    if r.texts.is_empty() {
+        out.push_bytes(if parts { "\"\"" } else { "null" })
+    } else {
+        out.push('"')
+        for text in r.texts { out.push_bytes(text.of(r.content)) }
+        out.push('"')
+    }
+    if echo is .Some(e) {
+        match e.field {
+            .None => {},
+            .Content => push_own(mut out, e.tag, "}]"),
+            .Reasoning => r.push_thinking(mut out, e.tag, ",\"reasoning\":\"", "\""),
+            .ReasoningContent => r.push_thinking(mut out, e.tag, ",\"reasoning_content\":\"", "\""),
+        }
+        push_own(mut out, e.tag, e.message)
+        r.push_chat_calls(mut out, e.tag, e.calls)
+    } else {
+        r.push_chat_calls(mut out, b"", b"")
+    }
+    out.push('}')
+}
+
+/// Appends the calls, each with its group of the echo's `groups`.
+fn Reply.push_chat_calls(r: Reply, mut out: Vec<u8>, tag: [u8], groups: [u8]) {
+    if r.calls.is_empty() { return }
+    out.push_bytes(",\"tool_calls\":[")
+    let rest = groups
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        out.push_bytes(if i > 0 { ",{\"id\":\"" } else { "{\"id\":\"" })
+        out.push_bytes(call.id.of(r.content))
+        out.push_bytes("\",\"type\":\"function\",\"function\":{\"name\":\"")
+        out.push_bytes(call.name.of(r.content))
+        out.push_bytes("\",\"arguments\":")
+        core.json.push_string(mut out, call.input.of(r.content))
+        out.push('}')
+        let (group, after) = core.protocol.chat.next_group(rest)
+        push_own(mut out, tag, group)
+        rest = after
+        out.push('}')
+    }
+    out.push(']')
+}
+
+/// Appends `bytes` for the provider and the model of `tag` alone, unless they are empty.
+fn push_own(mut out: Vec<u8>, tag: [u8], bytes: [u8]) {
+    if bytes.is_empty() { return }
+    core.protocol.chat.push_only(mut out, tag)
+    out.push_bytes(bytes)
+    out.push(core.protocol.chat.ONLY_END)
+}
+
+/// Appends `head`, the text of the reply's thinking blocks, and `tail` for the provider and the model of
+/// `tag` alone.
+fn Reply.push_thinking(r: Reply, mut out: Vec<u8>, tag: [u8], head: str, tail: str) {
+    // Every call follows the text, and a call's input is JSON that could spell a block, as a member of the
+    // echo is. So the search ends at the first call, or at the echo.
+    let end = if r.calls.is_empty() {
+        std.bytes.rfind_byte(r.content, core.protocol.chat.ECHO_MARK) ?? r.content.len()
+    } else {
+        r.calls[0].id.start.to_u64()
+    }
+    let block_head: str = "{\"type\":\"thinking\",\"thinking\":\""
+    let block_tail: str = "\",\"signature\":\""
+    core.protocol.chat.push_only(mut out, tag)
+    out.push_bytes(head)
+    let at: u64 = 0
+    // A string inside a block has its quotes escaped, so neither marker lies in one.
+    while true {
+        let found = std.bytes.find(r.content, at, end, block_head)
+        if found == end { break }
+        let from = found + block_head.len()
+        at = std.bytes.find(r.content, from, end, block_tail)
+        if at == end { break }
+        out.push_bytes(r.content[from..at])
+    }
+    out.push_bytes(tail)
+    out.push(core.protocol.chat.ONLY_END)
+}
+
+/// Appends one `tool` message of Chat Completions for each call, joined with commas.
+pub fn Reply.push_tool_messages(r: Reply, mut out: Vec<u8>) {
+    for i in 0..r.calls.len() {
+        let call = r.calls[i]
+        out.push_bytes(if i > 0 { ",{\"role\":\"tool\",\"content\":\"" } else { "{\"role\":\"tool\",\"content\":\"" })
+        out.push_bytes(call.result.of(r.results))
+        out.push_bytes("\",\"tool_call_id\":\"")
+        out.push_bytes(call.id.of(r.content))
+        out.push_bytes("\"}")
+    }
+}
