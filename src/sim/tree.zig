@@ -71,6 +71,8 @@ const max_nodes = 25;
 const max_concurrent = 16;
 /// Tool calls in a world before it drains.
 const call_budget = 80;
+/// The most crashes in a world.
+const max_crashes = 6;
 /// Nested actions inside one stop before the sim calls it hung.
 const stop_limit = 20_000;
 /// Stops nested deeper than this let only the stopping node act.
@@ -83,6 +85,9 @@ const Type = core.journal.Type;
 
 /// The type byte of the engine's checkpoint record.
 const checkpoint_record = 6;
+
+/// A record's head and the length of the request id after it.
+const head_bytes = 20;
 
 /// The moments at which the engine stores a record that a restore reads.
 const Stored = enum {
@@ -110,7 +115,8 @@ const Session = struct {
     request: ?[]u8 = null,
     /// Sends the engine holds behind the running turn, oldest first.
     queued: std.ArrayList([]u8) = .empty,
-    /// The engine's records, which survive a crash: a 16-byte head, then the request id it names.
+    /// The engine's records, which survive a crash: a 16-byte head, then the request id it names as
+    /// a field, its length and its bytes.
     journal: std.ArrayList([]u8) = .empty,
     /// The last journaled turn has not ended.
     open_turn: bool = false,
@@ -145,9 +151,10 @@ const Session = struct {
 
     /// Appends the record that `Engine` stores at this point, with the bytes that a reader needs.
     fn store(s: *Session, gpa: std.mem.Allocator, record: Stored, request: []const u8) !void {
-        const bytes = try gpa.alloc(u8, 16 + request.len);
+        const bytes = try gpa.alloc(u8, head_bytes + request.len);
         errdefer gpa.free(bytes);
         @memset(bytes[0..16], 0);
+        std.mem.writeInt(u32, bytes[16..20], @intCast(request.len), .little);
         bytes[12], bytes[13] = switch (record) {
             .start, .read => .{ @backingInt(Type.intent), @backingInt(core.journal.Kind.model) },
             .steer => .{ core.journal.request_record, 0 },
@@ -156,27 +163,33 @@ const Session = struct {
             .checkpoint => .{ checkpoint_record, 1 },
         };
         bytes[8] = @intFromBool(record == .read);
-        @memcpy(bytes[16..], request);
+        @memcpy(bytes[head_bytes..], request);
         try s.journal.append(gpa, bytes);
     }
 
     /// Whether the journal names `request`, whose resend the engine ignores.
     fn knows(s: *const Session, request: []const u8) bool {
         for (s.journal.items) |entry| {
-            var ids = std.mem.splitScalar(u8, entry[16..], ' ');
-            while (ids.next()) |id| if (std.mem.eql(u8, id, request)) return true;
+            var rest = entry[16..];
+            while (rest.len > 0) {
+                const len = std.mem.readInt(u32, rest[0..4], .little);
+                if (std.mem.eql(u8, rest[4..][0..len], request)) return true;
+                rest = rest[4 + len ..];
+            }
         }
         return false;
     }
 
     /// Replaces the journal with a checkpoint that names every request in it.
     fn checkpoint(s: *Session, gpa: std.mem.Allocator) !void {
-        var ids: std.ArrayList(u8) = .empty;
-        defer ids.deinit(gpa);
-        for (s.journal.items) |entry| try ids.print(gpa, "{s} ", .{entry[16..]});
+        try s.store(gpa, .checkpoint, "");
+        var all: std.ArrayList(u8) = .empty;
+        errdefer all.deinit(gpa);
+        try all.appendSlice(gpa, s.journal.items[s.journal.items.len - 1][0..16]);
+        for (s.journal.items) |entry| try all.appendSlice(gpa, entry[16..]);
         for (s.journal.items) |entry| gpa.free(entry);
         s.journal.clearRetainingCapacity();
-        try s.store(gpa, .checkpoint, ids.items);
+        s.journal.appendAssumeCapacity(try all.toOwnedSlice(gpa));
     }
 
     /// Takes up what the journal holds after a crash, as `Engine.restore` does: the open turn, the
@@ -184,7 +197,7 @@ const Session = struct {
     fn reload(s: *Session, gpa: std.mem.Allocator) !void {
         assert(s.request == null);
         for (s.journal.items) |entry| {
-            const request = entry[16..];
+            const request = if (entry[12] == checkpoint_record) "" else entry[head_bytes..];
             switch (entry[12]) {
                 @backingInt(Type.intent), @backingInt(Type.finished) => {
                     for (s.steers.items) |q| gpa.free(q);
@@ -407,7 +420,7 @@ const World = struct {
             return;
         }
         if (w.count() > 1) try out.append(w.gpa, .{ .kind = .host_close, .id = 0 });
-        if (w.crashes < 3) try out.append(w.gpa, .{ .kind = .crash, .id = 0 });
+        if (w.crashes < max_crashes) try out.append(w.gpa, .{ .kind = .crash, .id = 0 });
         if (w.prompts < 4 and w.sessions[0].busy == 0) try out.append(
             w.gpa,
             .{ .kind = .prompt, .id = 0 },
@@ -530,11 +543,19 @@ const World = struct {
             }
             if (s.phase != .idle) {
                 // A turn that was sent its cancel takes no more steers, so the send queues, as
-                // the engine's queue core refuses a steer once the turn stops accepting.
-                if (parsed.value.steer and !s.cancel) {
+                // the engine's queue core refuses a steer once the turn stops accepting. A turn that
+                // took its last steer or is about to end does the same, which the table cannot see.
+                if (parsed.value.steer and !s.cancel and w.rand().uintLessThan(u8, 8) != 0) {
                     w.note("{d} steers {s} into its turn", .{ id, parsed.value.request_id });
                     try s.steers.append(w.gpa, try w.gpa.dupe(u8, parsed.value.request_id));
                     try s.store(w.gpa, .steer, parsed.value.request_id);
+                    w.onRun(
+                        id,
+                        parsed.value.request_id,
+                        "{{\"request_id\":\"{s}\",\"seq\":1,\"type\":\"result\",\"payload\":{{\"" ++
+                            "status\":\"cancelled\",\"cancelled\":true,\"steered\":true}}}}",
+                        .{},
+                    );
                 } else try w.queue(s, parsed.value.request_id);
                 continue;
             }
@@ -548,7 +569,7 @@ const World = struct {
 
     /// Whether the process stops between two effects of one action, once in `odds`.
     fn stopsHere(w: *World, odds: u8) error{OutOfMemory}!bool {
-        if (w.depth > 0 or w.draining or w.restoring or w.crashes == 3) return false;
+        if (w.depth > 0 or w.draining or w.restoring or w.crashes == max_crashes) return false;
         if (w.rand().uintLessThan(u8, odds) != 0) return false;
         try w.crash();
         return true;
@@ -1013,8 +1034,8 @@ const World = struct {
     }
 
     fn crash(w: *World) error{OutOfMemory}!void {
-        // The scheduler offers at most three crashes, and none inside a stop.
-        assert(w.crashes < 3);
+        // The scheduler offers at most `max_crashes`, and none inside a stop.
+        assert(w.crashes < max_crashes);
         assert(w.depth == 0);
         w.crashes += 1;
         w.restoring = true;

@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, restore_within_limit refuses a tree that a completion woke past its limit, and the last seven lose or repeat a message or a completion around a restart. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
+  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, restore_within_limit refuses a tree that a completion woke past its limit, the next seven lose or repeat a message or a completion around a restart, and assume_steer sends a message again that the engine still holds. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
   "file": "src/tree/tree.zig",
   "code": [
     {
@@ -95,7 +95,7 @@
     {
       "id": "dropped_message_lost",
       "breaks": "E2 arrives after a failed turn",
-      "find": "                    t.postUnread(u) catch {};\n",
+      "find": "                    t.postUnread(u, false) catch {};\n",
       "replace": ""
     },
     {
@@ -125,8 +125,14 @@
     {
       "id": "forget_at_start",
       "breaks": "E2 arrives after a start that the journal lost",
-      "find": "        t.agents[at.holder].unread.items[at.index].state = .read;\n",
-      "replace": "        t.gpa.free(t.agents[at.holder].unread.orderedRemove(at.index).prompt);\n        t.save(at.holder);\n"
+      "find": "                    u.state = .read;\n",
+      "replace": "                {\n                    const at = t.unreadAt(id, u.id).?;\n                    t.gpa.free(t.agents[at.holder].unread.orderedRemove(at.index).prompt);\n                    t.save(at.holder);\n                }\n"
+    },
+    {
+      "id": "assume_steer",
+      "breaks": "E2 at most once when a turn queues a steer",
+      "find": "                _ = tree.step(&t.state, .{ .read = .{ .node = 0, .pending = &.{msg.id} } });\n",
+      "replace": "                _ = tree.step(&t.state, .{ .read = .{ .node = 0, .pending = &.{msg.id} } });\n                if (!idle) t.agents[t.unreadAt(0, msg.id).?.holder].unread.items[t.unreadAt(0, msg.id).?.index].state = .steered;\n"
     }
   ]
 }

@@ -393,7 +393,7 @@ const encoder = new TextEncoder()
 /** An event of a run's start or end. `type` precedes `payload` in the wire order. */
 const started = /^\{[^{]*"type":"run\.started"/
 const ended = /^\{[^{]*"type":"run\.(?:completed|failed)"/
-const steered = /^\{[^{]*"type":"run\.steered"/
+const steered = /^\{[^{]*"type":"(?:run\.steered|result)"/
 const assistant = /^\{[^{]*"type":"assistant\.message"/
 
 /** Compiles the `zeptos-tree.wasm` shipped beside this file, which `pnpm build:wasm` writes. */
@@ -1018,7 +1018,7 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     },
     emit(node, json) {
       if (closed) return
-      // A steer acknowledges delivery and a child message supplies report text. Neither ends a turn.
+      // A steer's events acknowledge it and a child message supplies report text. None ends a turn.
       const observe = steered.test(json) || (node !== 0 && assistant.test(json))
       if (!observe) {
         if (started.test(json)) busy.add(node)
