@@ -147,6 +147,8 @@ export type Scenario = {
   servers?: readonly { instructions?: string | undefined; name: string }[] | undefined
   /** The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`. */
   rules?: boolean | undefined
+  /** The workspace plugin's `sharedSkills`. */
+  sharedSkills?: boolean | undefined
   /**
    * The store refuses `times` appends to scopes that start with `prefix` once `after` such appends
    * succeeded, or with `rows` once they wrote `after` rows, as a store that went away does.
@@ -467,7 +469,13 @@ export async function run(scenario: Scenario): Promise<unknown> {
         : []),
       // A hand serves the workspace itself, so the root's files reach it through the hand.
       ...(scenario.workspace && !scenario.hand
-        ? [workspace({ root: workdir, rules: scenario.rules })]
+        ? [
+            workspace({
+              root: workdir,
+              rules: scenario.rules,
+              sharedSkills: scenario.sharedSkills,
+            }),
+          ]
         : []),
       ...(scenario.mcp ? [mcp({ servers: mcpServers.map((entry) => entry.server) })] : []),
       ...(scenario.trajectory ? [trajectory()] : []),

@@ -116,12 +116,14 @@ pub const Workspace = struct {
         self.* = undefined;
     }
 
-    /// The rules and skills of the user and of `root`, as `harness` sends them, in `arena`. The
+    /// The rules and skills of the user and of `root`, as `harness` sends them, in `arena`. With
+    /// `shared_skills`, the skills are the list that every harness shares. The
     /// home directories come from `environ`, and without it only the project's files are read.
     pub fn loadRules(
         self: *Workspace,
         arena: Allocator,
         harness: rules.Harness,
+        shared_skills: bool,
     ) error{OutOfMemory}!rules.Rules {
         std.debug.assert(std.fs.path.isAbsolute(self.root));
         const home = self.homeOf("HOME");
@@ -134,6 +136,7 @@ pub const Workspace = struct {
             .home = home,
             .codex_home = self.homeOf("CODEX_HOME"),
             .harness = harness,
+            .shared_skills = shared_skills,
         });
         return .{
             .instructions = try arena.dupe(u8, found.instructions),

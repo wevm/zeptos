@@ -1335,7 +1335,7 @@ fn exec(
     const rules_harness: ?host_mod.workspace.rules.Harness =
         if (codex) .codex else if (generic or grok or gemini) .generic else if (plain) null else .claude;
     const rules: host_mod.workspace.rules.Rules = if (rules_harness != null and options.rules and
-        hand == null) try workspace.loadRules(init.arena.allocator(), rules_harness.?) else .{};
+        hand == null) try workspace.loadRules(init.arena.allocator(), rules_harness.?, false) else .{};
     try std.json.Stringify.value(.{
         .type = "settings",
         .harness = harness,

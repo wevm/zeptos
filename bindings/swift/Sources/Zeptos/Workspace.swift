@@ -11,14 +11,20 @@ public enum Workspace {
     /// directories above it, and of the user's home directory. The `plain` harness takes none.
     /// @default false
     public var rules: Bool
+    /// Whether `rules` lists the same skills with their descriptions on every harness: those in
+    /// the `skills` directories of `.agents`, `.claude`, and `.codex`. By default, each harness
+    /// lists those its own client does. Without `rules`, it does nothing.
+    /// @default false
+    public var sharedSkills: Bool
     /// Draw counted task ids, as the TypeScript tests pass the counted workspace module. Only
     /// tests set it, since a counted id repeats across processes.
     var counted = false
 
     /// Creates the options.
-    public init(root: String, rules: Bool = false) {
+    public init(root: String, rules: Bool = false, sharedSkills: Bool = false) {
       self.root = root
       self.rules = rules
+      self.sharedSkills = sharedSkills
     }
   }
 
@@ -81,6 +87,7 @@ public func workspace(_ options: Workspace.Options) throws -> Plugin {
   free(resolved)
   let environment = Workspace.environment(root)
   let counted = options.counted
+  let sharedSkills = options.sharedSkills
   // One workspace serves every session of the plugin, opened by the first tool call. No task
   // runs before it opens, so the background calls answer for an empty workspace until then.
   final class Opened: @unchecked Sendable { var host: WorkspaceHost? }
@@ -92,7 +99,7 @@ public func workspace(_ options: Workspace.Options) throws -> Plugin {
     return host
   }
   var read: (@ZeptosActor @Sendable (String) async throws -> Plugin.Workspace.Rules)?
-  if options.rules { read = { harness in try open().rules(harness) } }
+  if options.rules { read = { harness in try open().rules(harness, sharedSkills: sharedSkills) } }
   return Plugin.from(
     id: "workspace",
     config: { _ in
