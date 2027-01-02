@@ -392,6 +392,9 @@ Each one cost a run. None is a compiler bug.
 - **`verify` has no implicit stuttering.** Add a `Rest` action that is always enabled, or liveness misses a system that stops.
 - **Plain `blood test` runs 8 cases of a fuzz test.** Pass `--fuzz 4s` for more.
 - **Rare states need tens of thousands of cases.** Three defects of the engine first showed after 1,500 to 11,700 cases. Run `blood test src/engine -k 'fuzz:' --release --seeds START:COUNT` with 40,000 after a change to a resume or a record.
+- **A Mac looks up each function that a program names before it starts, at 1.8 us each.** Blood's runtime names 38 that Zig's code does not, which took 7% of a start. `tools/link/late.S` finds the rare ones at their first call. After a compiler or Zembed bump, compare `dyld_info -fixups` with the last release.
+- **Apple's linker loses a shared C string whose name starts with `l`.** It merges strings by content, so another object finds no such symbol. Zig's linker accepts it. `tools/library.sh` leaves the 22 of `__TEXT,__cstring` out. Run `swift test` on a Mac after a change to it.
+- **The shared examples can hang at their end in a Debug build on a Mac.** The allocator swallows a cancel. Under load, `shared_files` hung in 93 of 400 runs on the Zig engine, in 75 on Blood, and in none of 400 release runs.
 - **Zig's linker for macOS misreads `segment$start$__TEXT`.** The program links, and no Mac starts it. `tools/library.sh` renames the symbol, as Zembed does. Start a program on a Mac after a compiler bump.
 
 ### Blood performance

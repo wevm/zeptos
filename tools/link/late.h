@@ -1,5 +1,5 @@
-// What late.S and bindings/zig/cli/late.S share: `late NAME` defines an entry that finds a system function at its first
-// call, and `entry NAME` starts one that answers by itself. LATE(NAME) is the symbol that an entry defines.
+// What late.S and bindings/zig/cli/late.S share: `late NAME` defines an entry, LATE(NAME), that finds a system function
+// at its first call.
 //
 // A Mac looks up every function that a program names before the program starts, at 1.8 us for each, also one that no run
 // calls. A late entry jumps to the function that an earlier call found, or finds it, and leaves every argument in place.
@@ -62,10 +62,3 @@ l_late_find:
 2:
   brk #1
 
-.macro entry symbol
-  .text
-  .p2align 2
-  .globl LATE(_\symbol)
-  .private_extern LATE(_\symbol)
-LATE(_\symbol):
-.endm

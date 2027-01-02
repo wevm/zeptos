@@ -127,7 +127,11 @@ else
   # A linker leaves a name that starts with `l` out of the program. Zig's keeps every other name of an archive, also in a
   # stripped program, and the 29,000 of this library and Zembed's took 1.1 MB of `zeptos`.
   "$bin/llvm-nm" "$work"/objects/* --defined-only --just-symbol-name 2>/dev/null | sed '/:$/d; /^$/d; /^[lL]/d' | sort -u >"$work/all"
-  comm -23 "$work/all" "$work/kept" | sed 's/.*/& l_zeptoscore.&/' >"$work/names"
+  comm -23 "$work/all" "$work/kept" >"$work/renamed"
+  # Apple's linker drops such a name from a section of texts, also when another object takes it.
+  "$bin/llvm-nm" -m "$work"/objects/* 2>/dev/null | sed -n '/non-external/d; s/.*(__TEXT,__cstring) .*external //p' | sort -u >"$work/texts"
+  comm -23 "$work/renamed" "$work/texts" | sed 's/.*/& l_zeptoscore.&/' >"$work/names"
+  comm -12 "$work/renamed" "$work/texts" | sed 's/.*/& zeptoscore.&/' >>"$work/names"
 fi
 # Blood's crash report finds the program at the start of its `__TEXT`. For that symbol, Zig 0.17.1's linker adds a
 # second `__TEXT` segment, and no Mac starts the program. Both linkers place this one at the same address.
@@ -148,7 +152,7 @@ if [ -n "${ZEPTOS_ALLOCATOR:-}" ]; then
 fi
 if [ $target = macos-arm64 ]; then
   compile "$@" -c "$tools/link/late.S" -o "$work/late.o"
-  sed -En 's/^(late|entry) (.*)/_\2 l_zeptoscore.late._\2/p' "$tools/link/late.S" >>"$work/names"
+  sed -n 's/^late \(.*\)/_\1 l_zeptoscore.late._\1/p' "$tools/link/late.S" >>"$work/names"
 fi
 strip=--strip-debug
 [ -z "${ZEPTOS_SYMBOLS:-}" ] || strip=--enable-deterministic-archives
