@@ -261,8 +261,17 @@ const Step = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const gpa = init.gpa;
-    const io = init.io;
+    // A stack trace in a Debug build on macOS can swallow a cancelation, and the canceled turn then
+    // waits for its command without end.
+    var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{ .stack_trace_frames = 0 });
+    defer _ = safe.deinit();
+    const gpa = safe.allocator();
+    var threaded: std.Io.Threaded = .init(gpa, .{
+        .argv0 = .init(init.minimal.args),
+        .environ = init.minimal.environ,
+    });
+    defer threaded.deinit();
+    const io = threaded.io();
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 4) {
