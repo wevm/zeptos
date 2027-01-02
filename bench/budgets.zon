@@ -278,7 +278,9 @@
     // 16 KiB (2026-12-30, hook listeners).
     // Scripts on the hand: 16,923,344 bytes on CI at d0cc582e, +31,232 against main, plus 16 KiB
     // (2026-12-31, scripts on a hand).
-    .zeptos_bytes = 16_939_728,
+    // Host tools that agents call: 16,944,208 bytes on an orb, +5,376 against main, plus 16 KiB
+    // (2027-01-02, agents' host tools).
+    .zeptos_bytes = 16_960_592,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -783,7 +785,9 @@
     // 16 KiB (2026-12-30, lead providers).
     // Hooks on every harness: 16,091,344 bytes on CI at 5d699251, +24,192 against main, plus
     // 16 KiB (2026-12-30, hook listeners).
-    .zeptos_anthropic_bytes = 16_107_728,
+    // Host tools that agents call, as zeptos_bytes above: 16,115,152 bytes, +8,960 against main, plus
+    // 16 KiB. This family linked no calls beside the loop before.
+    .zeptos_anthropic_bytes = 16_131_536,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -968,7 +972,9 @@
     // 16 KiB (2026-12-30, hook listeners).
     // Scripts on the hand, as zeptos_bytes above: 16,387,792 bytes on CI at d0cc582e, +30,592
     // against main, plus 16 KiB (2026-12-31, scripts on a hand).
-    .zeptos_openai_bytes = 16_404_176,
+    // Host tools that agents call, as zeptos_bytes above: 16,408,144 bytes, +5,504 against main, plus
+    // 16 KiB.
+    .zeptos_openai_bytes = 16_424_528,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

@@ -3294,8 +3294,8 @@ pub const Session = struct {
             client.options.plugins,
             client.options.defaults,
         }) |list| for (list) |p| for (p.servers) |server| {
-            if (callers == .agents) for (p.tools) |tool| {
-                if (tool.agents and std.mem.eql(u8, tool.server, server.name)) break;
+            if (callers == .agents) for (client.routes.items) |r| {
+                if (r.tool.agents and std.mem.eql(u8, r.tool.server, server.name)) break;
             } else continue;
             try w.writeAll(if (servers) "," else ",\"servers\":[");
             servers = true;

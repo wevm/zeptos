@@ -245,9 +245,7 @@ pub const Queue = struct {
                 }
                 if (try self.timers.fireDue(e, net.io)) continue;
                 if (self.remote.busy()) {
-                    // A host tool runs beside the workspace's calls.
-                    if (self.calls.len > 0 and try self.calls.finishEnded(e, workspace.?)) continue;
-                    try self.remote.finish(e, callDeadline(net.io, &self.timers, self.listens()));
+                    try self.awaitRemote(e, net.io, workspace);
                     continue;
                 }
                 if (self.held) |id| {
@@ -279,6 +277,12 @@ pub const Queue = struct {
             }
             if (self.listens() and !self.model.ready(net, &self.items, self.head)) continue;
             const op = self.items.items[self.head];
+            if (try self.full(op)) {
+                // The call keeps its place, and the loop goes on reading mail and cancels.
+                if (!try self.timers.fireDue(e, net.io))
+                    try self.awaitRemote(e, net.io, workspace);
+                continue;
+            }
             self.head += 1;
             defer op.free(self.gpa);
             switch (op.header.kind) {
@@ -315,7 +319,7 @@ pub const Queue = struct {
                         try e.complete(op.header.id, @intFromBool(reply.err), reply.text);
                         continue;
                     };
-                    if (self.host_tools) |tools| if (try self.hostCall(e, tools, op)) continue;
+                    if (self.host_tools) |tools| if (try self.hostCall(tools, op)) continue;
                     if (comptime engine.serves_mcp) if (self.mcp) |m| if (try self.mcpCall(
                         e,
                         m,
@@ -395,22 +399,49 @@ pub const Queue = struct {
         self.head = 0;
     }
 
-    /// Starts tool operation `op` beside the loop when it calls one of `tools`, and returns whether
-    /// it did.
-    fn hostCall(
+    /// Answers the calls of `remote` and `calls` that ended, or waits for one of `remote`, for the
+    /// earliest timer, or for the next look at the mail.
+    fn awaitRemote(
         self: *Queue,
         e: *engine.Engine,
-        tools: HostTools,
-        op: Pending,
-    ) engine.Error!bool {
+        io: std.Io,
+        workspace: ?*Workspace,
+    ) engine.Error!void {
+        // A host tool runs beside the workspace's calls.
+        if (self.calls.len > 0 and try self.calls.finishEnded(e, workspace.?)) return;
+        try self.remote.finish(e, callDeadline(io, &self.timers, self.listens()));
+    }
+
+    /// Whether `op`, the next operation, calls a hand or a host tool while `remote` has no room.
+    fn full(self: *Queue, op: Pending) error{OutOfMemory}!bool {
+        if (op.header.kind != .tool or self.remote.calls() < max_running) return false;
+        if (cancelled(self.items.items[self.head + 1 ..], op.header.id)) return false;
+        if (self.agent != null and agentTool(op.payload)) return false;
+        if (self.hand != null) return true;
+        const tools = self.host_tools orelse return false;
+        return self.offers(tools, op);
+    }
+
+    /// Whether `op` calls one of `tools`.
+    fn offers(self: *Queue, tools: HostTools, op: Pending) error{OutOfMemory}!bool {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const call = parseCall(arena.allocator(), op.payload) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => false,
         };
-        if (!tools.offers(tools.ctx, call.name)) return false;
-        while (self.remote.calls() >= max_running) try self.remote.finish(e, null);
+        return tools.offers(tools.ctx, call.name);
+    }
+
+    /// Starts tool operation `op` beside the loop when it calls one of `tools`, and returns whether
+    /// it did. `full` left room.
+    fn hostCall(
+        self: *Queue,
+        tools: HostTools,
+        op: Pending,
+    ) engine.Error!bool {
+        if (!try self.offers(tools, op)) return false;
+        std.debug.assert(self.remote.calls() < max_running);
         try self.remote.launch(.{ .host = tools }, self.hand_context, op.header.id, op.payload, .{});
         return true;
     }

@@ -320,4 +320,5 @@ The `generic-` scripts follow the chunk shapes of the OpenAI Chat Completions st
 - `hand-grok-timeout.json`: the first two replies of `spare/grok-exec-echo.json`. The command writes a 420,000-byte file and runs `tail -f /dev/null` with a `timeout` of 300 ms, and a `read_file` of that file follows it. The grok harness's hand scenario of the same name reads how the command ended, and why the read failed.
 - `agents-host-tool.json`: for each of Messages, Responses as `acme-gpt` and as `grok-4.7`, Chat Completions, and Gemini interactions, a `weather` call for the prompt `Ask on <harness>.`, then `submit_result` with `Told <harness>.`. Built in Python in the event shapes of the `*-agents-interrupt.json` files.
 - `agents-host-tool-cell.json`: an `exec` whose script starts `weather`, awaits two Bash calls, and then awaits `weather` and submits both, then `Told.`. Built as the one above.
-- `agents-host-tool-spawn.json`: the root's `spawn_agent`, the agent's `weather` call and its `submit_result`, then `Waiting.` and `Done.` from the root. Built as the two above.
+- `agents-host-tool-many.json`: 17 `weather` calls in one message, then `Told.`. Built as the two above.
+- `agents-host-tool-spawn.json`: the root's `spawn_agent`, the agent's `weather` call and its `submit_result`, then `Waiting.` and `Done.` from the root. Built as the three above.

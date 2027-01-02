@@ -11916,14 +11916,14 @@ test "a host tool that waits stops with the script that started it" {
     try testing.expect(answered);
 }
 
-/// A host tool for agents. It notes who called, and holds each call until `together` calls run.
+/// A host tool for agents. It notes who called, and holds each call until `together` calls started,
+/// for at most 30 s.
 const AgentTool = struct {
     together: u32 = 1,
     /// Each call then waits for this file of `dir` too.
     after: ?[]const u8 = null,
     dir: std.Io.Dir = .cwd(),
     mutex: std.Io.Mutex = .init,
-    arrived: std.Io.Condition = .init,
     running: u32 = 0,
     /// Each call as `<session id> <input>`.
     calls: std.ArrayList([]const u8) = .empty,
@@ -11941,14 +11941,22 @@ const AgentTool = struct {
             const line = try self.arena.print("{s} {s}", .{ call.session_id, call.input });
             try self.calls.append(self.arena, line);
             self.running += 1;
-            self.arrived.broadcast(io);
-            while (self.running < self.together) try self.arrived.wait(io, &self.mutex);
         }
+        for (0..3000) |_| {
+            if (try self.count() >= self.together) break;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.TestTimeout;
         if (self.after) |name| for (0..1000) |_| {
             if (self.dir.access(io, name, .{})) break else |_| {}
             try io.sleep(.fromMilliseconds(10), .awake);
         } else return error.TestTimeout;
         return .{ .text = "Sunny, 21C" };
+    }
+
+    fn count(self: *AgentTool) std.Io.Cancelable!u32 {
+        try self.mutex.lock(io);
+        defer self.mutex.unlock(io);
+        return self.running;
     }
 
     fn plugin(self: *AgentTool) zeptos.Plugin {
@@ -11981,6 +11989,12 @@ test "agents on every harness call a marked host tool at once, each as its own s
     var hidden = own.plugin();
     hidden.id = "root_only";
     hidden.tool.?.name = "root_only";
+    // An agent whose settings name a tool without its server does not start.
+    var docs = shared.plugin();
+    docs.id = "docs";
+    docs.servers = &.{.{ .name = "docs" }};
+    docs.tool.?.name = "mcp__docs__find";
+    docs.tool.?.server = "docs";
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{
             zeptos.providers.anthropic(.{ .api_key = "k", .base_url = url }),
@@ -11994,7 +12008,12 @@ test "agents on every harness call a marked host tool at once, each as its own s
                 .protocol = .@"openai-chat-completions",
             }),
         },
-        .plugins = &.{ zeptos.plugins.workspace(.{ .root = work }), shared.plugin(), hidden },
+        .plugins = &.{
+            zeptos.plugins.workspace(.{ .root = work }),
+            shared.plugin(),
+            docs,
+            hidden,
+        },
     });
     defer client.deinit();
     // The google provider names no `gemini` harness, so its agent takes the session's.
@@ -12025,6 +12044,11 @@ test "agents on every harness call a marked host tool at once, each as its own s
         });
         try testing.expectEqual(row.harness, node.harness);
     }
+    // `next` would wait without end for an agent that never starts.
+    for (0..3000) |_| {
+        if (try shared.count() == 5) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
     while (try session.next()) |_| {}
     try testing.expectEqual(5, shared.calls.items.len);
     const nodes = try child.list(arena, .{});
@@ -12127,4 +12151,42 @@ test "a close stops an agent while it waits for a marked host tool" {
     try session.child().close(1);
     try testing.expect(stopped.untilNow(io, .awake).toMilliseconds() < 10_000);
     try testing.expect(tool.cancelled);
+}
+
+test "a close stops an agent that asked for more host calls than run at once" {
+    // `agents-host-tool-many.json`: one message with 17 calls of `weather`.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-tool-many.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    // No call ends by itself, since a seventeenth would have to run first.
+    var tool: AgentTool = .{ .arena = arena, .together = 17 };
+    var plugin = tool.plugin();
+    plugin.tool.?.effect = .none;
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{ zeptos.plugins.workspace(.{ .root = work }), plugin },
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .model = "custom-claude",
+        .max_depth = 1,
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    _ = try session.child().create(arena, .{ .prompt = "Ask.", .completion = .host });
+    for (0..1000) |_| {
+        if (try tool.count() == 16) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+    // The loop now holds the last call.
+    try io.sleep(.fromMilliseconds(200), .awake);
+    const stopped: std.Io.Timestamp = .now(io, .awake);
+    try session.child().close(1);
+    try testing.expect(stopped.untilNow(io, .awake).toMilliseconds() < 10_000);
+    try testing.expectEqual(16, tool.running);
 }
