@@ -14,7 +14,8 @@
 //!
 //! `ZEPTOS_LINK_EXPORTS` names a file with one export a line. The module exports those functions and
 //! no other, so the optimizer drops what only Blood's own exports reach. `ZEPTOS_LINK_EXTRA` names the
-//! bitcode of the C files, one a line. `link --self-test` runs each edit on a small module.
+//! bitcode of the C files, one a line. `ZEPTOS_LINK_HEAP` is the heap a module starts with, in bytes.
+//! `link --self-test` runs each edit on a small module.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -23,9 +24,6 @@ const Writer = std.Io.Writer;
 
 const features = "+simd128,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint";
 const stack = "stack-size=1048576";
-/// The heap a module starts with, which a turn of each fits. JavaScriptCore takes about 1 ms to return
-/// the memory after it grew, and Blood's allocator grows it by a page at a time.
-const heap = "--initial-heap=1572864";
 const passes = "-passes=default<Oz>,mergefunc";
 
 const Tools = struct {
@@ -115,7 +113,10 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
         } else try rest.append(tools.arena, arg);
     }
     const out = output orelse return error.NoOutput;
-    try rest.appendSlice(tools.arena, &.{ "-z", stack, heap, "-o", out });
+    try rest.appendSlice(tools.arena, &.{ "-z", stack, "-o", out });
+    if (tools.init.environ_map.get("ZEPTOS_LINK_HEAP")) |bytes| {
+        try rest.append(tools.arena, try tools.arena.print("--initial-heap={s}", .{bytes}));
+    }
     const listed = tools.init.environ_map.get("ZEPTOS_LINK_EXPORTS") orelse return error.MissingExports;
     var names = std.mem.tokenizeScalar(u8, try tools.read(listed), '\n');
     while (names.next()) |name| try rest.append(tools.arena, try tools.arena.print("--export={s}", .{name}));

@@ -83,6 +83,11 @@ done
 
 export BLOOD_WASM_LD="$tree/wasm-ld" ZEPTOS_LINK_DIR="${ZEPTOS_LINK_DIR:-$work}"
 export ZEPTOS_LINK_EXPORTS="$work/exports" ZEPTOS_LINK_EXTRA="$work/extra"
+# The heap a module starts with, which its part of a turn fits. JavaScriptCore takes about 1 ms to return
+# the memory after it grew, and Blood's allocator grows it by a page at a time. Its garbage collector counts
+# the whole memory, so a heap that stays empty only brings the next collection, of 2 ms, sooner.
+case $1 in engine*) heap=1048576 ;; *) heap=131072 ;; esac
+export ZEPTOS_LINK_HEAP=$heap
 # One compiled linker serves every copy of the tree that holds the same source.
 linker=/tmp/zeptos-link-$(sha256sum "$tools/link.zig" | cut -c1-16)
 if [ ! -x "$linker" ]; then
