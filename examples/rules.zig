@@ -1,5 +1,6 @@
 //! A session that follows a repository's own rules: `.rules = true` reads its `AGENTS.md`,
-//! `CLAUDE.md`, and skills, and the user's, as `zeptos exec` does.
+//! `CLAUDE.md`, and skills, and the user's, as `zeptos exec` does. `.shared_skills = true` lists the
+//! same skills for every model.
 //!
 //! rules PROMPT DIRECTORY
 //!
@@ -15,6 +16,7 @@ pub fn main(init: std.process.Init) !void {
         .plugins = &.{zeptos.plugins.workspace(.{
             .root = if (args.len > 2) args[2] else ".",
             .rules = true,
+            .shared_skills = true,
         })},
         .providers = &.{zeptos.providers.anthropic(.{
             .api_key = env.get("ZEPTOS_ANTHROPIC_API_KEY"),

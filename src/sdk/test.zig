@@ -2647,6 +2647,100 @@ test "a harness switch reads the rules again in the new harness's form" {
     try testing.expectEqual(1, found);
 }
 
+test "shared skills reach each harness as one list, with every skill in it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "work/.git");
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    var want: std.ArrayList(u8) = .empty;
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ ".agents/skills/lint", "description: Fix lint reports", "lint: Fix lint reports" },
+        .{ ".agents/skills/web/deploy", "description: Deploy it", "deploy: Deploy it" },
+        .{ ".claude/skills/lint", "description: The second of its name", "" },
+        .{ ".claude/skills/review", "description: Review a change", "review: Review a change" },
+        .{ ".claude/skills/secret", "disable-model-invocation: true", "" },
+        .{ ".codex/skills/notes", "description: Take notes", "notes: Take notes" },
+    }) |skill| {
+        const path = try arena.print("work/{s}", .{skill[0]});
+        try tmp.dir.createDirPath(io, path);
+        try tmp.dir.writeFile(io, .{
+            .sub_path = try arena.print("{s}/SKILL.md", .{path}),
+            .data = try arena.print("---\n{s}\n---\nDo it.\n", .{skill[1]}),
+        });
+        if (skill[2].len > 0) try want.print(
+            arena,
+            "\\n- {s} (file: {s}/{s}/SKILL.md)",
+            .{ skill[2], work, skill[0] },
+        );
+    }
+    for ([_]zeptos.Session.Harness{ .claude, .codex, .generic }) |harness| {
+        const sent = try sentSkills(arena, &tmp, harness, work);
+        try testing.expect(std.mem.indexOf(u8, sent, want.items) != null);
+        try testing.expect(std.mem.indexOf(u8, sent, "The second of its name") == null);
+        try testing.expect(std.mem.indexOf(u8, sent, "skills/secret") == null);
+    }
+
+    // 20 more skills take 10,000 bytes with whole descriptions, and a list holds 8,000. Shorter
+    // descriptions keep each skill in it.
+    const long: [400]u8 = @splat('x');
+    for (0..20) |i| {
+        const path = try arena.print("work/.claude/skills/many-{d}", .{i});
+        try tmp.dir.createDirPath(io, path);
+        try tmp.dir.writeFile(io, .{
+            .sub_path = try arena.print("{s}/SKILL.md", .{path}),
+            .data = try arena.print("---\ndescription: {s}\n---\n", .{&long}),
+        });
+    }
+    const sent = try sentSkills(arena, &tmp, .codex, work);
+    for (0..20) |i| {
+        const line = try arena.print("\\n- many-{d}: xxx", .{i});
+        try testing.expect(std.mem.indexOf(u8, sent, line) != null);
+    }
+    try testing.expect(std.mem.indexOf(u8, sent, &long) == null);
+    try testing.expect(std.mem.indexOf(u8, sent, "omitted from this bounded") == null);
+}
+
+/// The first request of a session on `harness` with shared skills, as JSON.
+fn sentSkills(
+    arena: std.mem.Allocator,
+    tmp: *testing.TmpDir,
+    harness: zeptos.Session.Harness,
+    work: []const u8,
+) ![]const u8 {
+    const name = try arena.print("record-{t}", .{harness});
+    try tmp.dir.deleteTree(io, name);
+    try tmp.dir.createDirPath(io, name);
+    const record = try tmp.dir.realPathFileAlloc(io, name, arena);
+    {
+        var mock: Mock = try .start(switch (harness) {
+            .claude => "anthropic/hello.json",
+            .codex => "zeptos/codex-ping.json",
+            else => "zeptos/generic-ping.json",
+        }, record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{switch (harness) {
+                .claude => zeptos.providers.anthropic(.{ .base_url = mock.url() }),
+                .codex => zeptos.providers.openai(.{ .base_url = mock.url() }),
+                else => zeptos.providers.openaiCompatible(.{ .base_url = mock.url() }),
+            }},
+            .plugins = &.{zeptos.plugins.workspace(.{
+                .root = work,
+                .rules = true,
+                .shared_skills = true,
+            })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .harness = harness, .model = "custom-model" });
+        defer session.deinit();
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    }
+    return std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 0), .{});
+}
+
 test "a session opens on more rules than one load reads, and skips the files past the bound" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

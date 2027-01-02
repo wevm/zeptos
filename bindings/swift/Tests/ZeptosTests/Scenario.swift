@@ -355,7 +355,10 @@ enum Scenario {
         plugins.append(try hand(.init(cells: cells, command: command, root: workdir)))
       }
     } else if scenario["workspace"] != nil {
-      plugins.append(try workspace(.init(root: workdir, rules: rules)))
+      plugins.append(
+        try workspace(
+          .init(
+            root: workdir, rules: rules, sharedSkills: scenario["sharedSkills"]?.bool == true)))
     }
     // Each MCP server is `zeptos-mock mcp` on a recorded fixture, over stdio or Streamable HTTP.
     var mcpMocks: [Mock] = []

@@ -430,8 +430,9 @@ import Foundation
   }
 
   /// Reads the rules and skills of the root and of the user's home directory, as `harness` sends
-  /// them. `HOME` and `CODEX_HOME` name the user's files.
-  func rules(_ harness: String) throws -> Plugin.Workspace.Rules {
+  /// them. With `sharedSkills`, the skills are the list that every harness shares. `HOME` and
+  /// `CODEX_HOME` name the user's files.
+  func rules(_ harness: String, sharedSkills: Bool) throws -> Plugin.Workspace.Rules {
     let env = ProcessInfo.processInfo.environment
     // The grok harness reads the files the generic one does.
     let harnesses: [String: UInt32] = ["claude": 0, "codex": 1, "generic": 2, "grok": 2]
@@ -439,7 +440,7 @@ import Foundation
     let text = try Self.reply(
       Self.withBytes(Array((env["HOME"] ?? "").utf8)) { homePtr, homeLen in
         Self.withBytes(Array((env["CODEX_HOME"] ?? "").utf8)) {
-          zw_rules(handle, kind, homePtr, homeLen, $0, $1)
+          zw_rules(handle, kind, sharedSkills ? 1 : 0, homePtr, homeLen, $0, $1)
         }
       }
     ).text

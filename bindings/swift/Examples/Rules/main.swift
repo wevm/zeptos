@@ -7,7 +7,10 @@ let environment = ProcessInfo.processInfo.environment
 let arguments = CommandLine.arguments
 let client = try await Client.create(
   .init(
-    plugins: [try workspace(.init(root: arguments.count > 2 ? arguments[2] : ".", rules: true))],
+    plugins: [
+      try workspace(
+        .init(root: arguments.count > 2 ? arguments[2] : ".", rules: true, sharedSkills: true))
+    ],
     providers: [
       anthropic(
         .init(

@@ -154,6 +154,8 @@ const Scenario = struct {
     workspace: ?std.json.ArrayHashMap([]const u8) = null,
     /// The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`.
     rules: bool = false,
+    /// The workspace plugin's `sharedSkills`.
+    sharedSkills: bool = false,
     /// The `hand` plugin on a native `zeptos hand` named `h1` whose workspace is the root, over its
     /// stdin and stdout (`stdio`), where it runs cells, or a WebSocket to `zeptos hand --listen`
     /// (`listen`). The hand serves the workspace, so `workspace` then only writes the root's files.
@@ -942,7 +944,11 @@ fn run(
     // A hand serves the workspace itself, so the root's files reach it through the hand.
     if (scenario.workspace != null and scenario.hand == null) try plugins.append(
         arena,
-        zeptos.plugins.workspace(.{ .root = root, .rules = scenario.rules }),
+        zeptos.plugins.workspace(.{
+            .root = root,
+            .rules = scenario.rules,
+            .shared_skills = scenario.sharedSkills,
+        }),
     );
     if (scenario.codeMode) {
         var options: zeptos.plugin.Sandbox = .{};

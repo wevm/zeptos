@@ -1509,12 +1509,12 @@ import { workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 
 const client = Client.create({
-  plugins: [workspace({ root: process.argv[3] ?? '.', rules: true })],
+  plugins: [workspace({ root: process.argv[3] ?? '.', rules: true, sharedSkills: true })],
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
 })
 ```
 
-The model reads a skill's file when a task needs it. Examples: [`rules.ts`](./bindings/ts/examples/rules.ts), [`rules.zig`](./examples/rules.zig), and the [Swift example](./bindings/swift/Examples/Rules/main.swift).
+The model reads a skill's file when a task needs it. Claude Code and Codex CLI look for skills in different directories. With `sharedSkills`, every model gets one list of the skills in `.agents`, `.claude`, and `.codex`, with their descriptions. Examples: [`rules.ts`](./bindings/ts/examples/rules.ts), [`rules.zig`](./examples/rules.zig), and the [Swift example](./bindings/swift/Examples/Rules/main.swift).
 
 ### Parallel tools
 

@@ -29,6 +29,10 @@
 //! The `grok` harness is zeptos's own, and the hosts read the same files for it. Grok Build also
 //! reads `CLAUDE.md` and rules directories, which zeptos leaves to the `claude` harness.
 //!
+//! `Options.shared_skills` replaces the list of each harness with one that is the same for all: the
+//! skills of `.agents`, `.claude`, and `.codex`, at any level, with their descriptions. Neither
+//! upstream sends such a list.
+//!
 //! Differences from the upstreams, each zeptos's choice:
 //! - Claude Code loads a skill with its `Skill` tool, which substitutes arguments. zeptos has no
 //!   such tool, so the list names each `SKILL.md` and the model reads it. Commands
@@ -60,6 +64,8 @@ pub const Options = struct {
     /// `$CODEX_HOME`, or empty for `~/.codex`.
     codex_home: []const u8 = "",
     harness: Harness,
+    /// Lists the same skills with their descriptions on every harness, in place of its own list.
+    shared_skills: bool = false,
 };
 
 /// The two texts, empty when there is nothing to say. Both live in the caller's arena.
@@ -148,20 +154,22 @@ pub fn load(arena: Allocator, files: Fs, options: Options) Allocator.Error!Rules
     };
     reader.directories = try ancestors(arena, options.root);
     reader.repository = try reader.gitRoot();
-    return switch (options.harness) {
+    var found: Rules = switch (options.harness) {
         .claude => .{
             .instructions = try claudeInstructions(&reader),
-            .skills = try claudeSkills(&reader),
+            .skills = if (options.shared_skills) "" else try claudeSkills(&reader),
         },
         .codex => .{
             .instructions = try codexInstructions(&reader),
-            .skills = try codexSkills(&reader),
+            .skills = if (options.shared_skills) "" else try codexSkills(&reader),
         },
         .generic => .{
             .instructions = try genericInstructions(&reader),
-            .skills = try codexSkills(&reader),
+            .skills = if (options.shared_skills) "" else try codexSkills(&reader),
         },
     };
+    if (options.shared_skills) found.skills = try sharedSkills(&reader);
+    return found;
 }
 
 /// `root` and the directories above it, nearest first.
@@ -732,10 +740,11 @@ fn claudeSkills(r: *Reader) Allocator.Error![]const u8 {
             r,
             &skills,
             try r.join(&.{ r.options.home, vendor, "skills" }),
+            .skills,
         );
         const count = r.repository orelse r.directories.len;
         for (r.directories[0..count]) |dir|
-            try claudeRoot(r, &skills, try r.join(&.{ dir, vendor, "skills" }));
+            try claudeRoot(r, &skills, try r.join(&.{ dir, vendor, "skills" }), .skills);
     }
     if (skills.items.len == 0) return "";
     var out: std.ArrayList(u8) = .empty;
@@ -755,6 +764,52 @@ fn claudeSkills(r: *Reader) Allocator.Error![]const u8 {
     return out.items;
 }
 
+/// The characters of a description in the shared list. Each length is tried until every skill fits.
+const shared_descriptions = [_]u32{ max_description, 500, 200, 80, 0 };
+
+/// One list for every harness. The user's skills come first, as in `claudeSkills`, and the first of
+/// a name wins.
+fn sharedSkills(r: *Reader) Allocator.Error![]const u8 {
+    // A file that gave a rule can be a skill too, so the bound on rule files does not count here.
+    r.left = max_read;
+    r.names_left = max_names;
+    var skills: std.ArrayList(Skill) = .empty;
+    for ([_][]const u8{ ".agents", ".claude", ".codex" }) |vendor| {
+        const codex = std.mem.eql(u8, vendor, ".codex");
+        const user = if (codex) try codexHome(r) else if (r.options.home.len > 0)
+            try r.join(&.{ r.options.home, vendor })
+        else
+            null;
+        if (user) |dir| try claudeRoot(r, &skills, try r.join(&.{ dir, "skills" }), .nested_skills);
+        for (r.directories[0 .. r.repository orelse r.directories.len]) |dir|
+            try claudeRoot(
+                r,
+                &skills,
+                try r.join(&.{ dir, vendor, "skills" }),
+                .nested_skills,
+            );
+    }
+    if (skills.items.len == 0) return "";
+    var out: std.ArrayList(u8) = .empty;
+    for (shared_descriptions) |length| {
+        out.clearRetainingCapacity();
+        try out.appendSlice(r.arena, claude_skills);
+        for (skills.items, 0..) |skill, i| {
+            const about = if (length == 0) "" else try shorten(r.arena, skill.description, length);
+            const line = try r.arena.print("\n- {s}{s}{s} (file: {s})", .{
+                skill.name, if (about.len > 0) ": " else "", about, skill.path,
+            });
+            if (out.items.len + line.len > max_listing) {
+                try omitted(r.arena, &out, skills.items.len - i);
+                break;
+            }
+            try out.appendSlice(r.arena, line);
+        } else break;
+    }
+    assert(out.items.len > claude_skills.len);
+    return out.items;
+}
+
 /// Codex's last line of a list that is cut.
 fn omitted(arena: Allocator, out: *std.ArrayList(u8), count: usize) Allocator.Error!void {
     assert(count > 0);
@@ -765,14 +820,15 @@ fn omitted(arena: Allocator, out: *std.ArrayList(u8), count: usize) Allocator.Er
     );
 }
 
-/// Adds the skills of one directory, each named by its own directory.
+/// Adds the skills that `keep` finds below `root`, each named by its own directory.
 fn claudeRoot(
     r: *Reader,
     skills: *std.ArrayList(Skill),
     root: []const u8,
+    keep: Scan,
 ) Allocator.Error!void {
-    next: for (try r.scan(root, .skills)) |relative| {
-        const name = path_ops.parentOf(relative) orelse continue;
+    next: for (try r.scan(root, keep)) |relative| {
+        const name = path_ops.basename(path_ops.parentOf(relative) orelse continue);
         assert(name.len > 0);
         for (skills.items) |known| if (std.mem.eql(u8, known.name, name)) continue :next;
         if (skills.items.len >= max_skills) return;
@@ -789,7 +845,7 @@ fn claudeRoot(
         };
         try skills.append(r.arena, .{
             .name = name,
-            .description = try shorten(r.arena, description),
+            .description = try shorten(r.arena, description, max_description),
             .path = path,
         });
     }
@@ -805,8 +861,8 @@ fn firstLine(body: []const u8) []const u8 {
     return "";
 }
 
-/// A description within `max_description` characters, cut before an ellipsis.
-fn shorten(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+/// A description within `limit` characters, cut before an ellipsis.
+fn shorten(arena: Allocator, text: []const u8, limit: u32) Allocator.Error![]const u8 {
     assert(std.unicode.utf8ValidateSlice(text));
     var view = (std.unicode.Utf8View.initUnchecked(text)).iterator();
     var count: u32 = 0;
@@ -814,9 +870,9 @@ fn shorten(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     // Each step takes a character, so the loop ends with the text.
     while (view.nextCodepointSlice()) |_| {
         count += 1;
-        if (count == max_description - 1) end = view.i;
+        if (count == limit - 1) end = view.i;
     }
-    if (count <= max_description) return text;
+    if (count <= limit) return text;
     assert(end > 0);
     return arena.print("{s}\u{2026}", .{text[0..end]});
 }
@@ -1104,10 +1160,14 @@ fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
 /// Loads `bytes` as every file, for each harness.
 fn expectLoad(bytes: []const u8) !void {
     var file: OneFile = .{ .bytes = bytes };
-    for (std.enums.values(Harness)) |harness| {
+    for (std.enums.values(Harness)) |harness| for ([_]bool{ false, true }) |shared| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        const found = try load(arena.allocator(), file.fake(), .{ .root = "/w", .harness = harness });
+        const found = try load(arena.allocator(), file.fake(), .{
+            .root = "/w",
+            .harness = harness,
+            .shared_skills = shared,
+        });
         try testing.expect(std.unicode.utf8ValidateSlice(found.instructions));
         try testing.expect(std.unicode.utf8ValidateSlice(found.skills));
         try testing.expect(found.skills.len <= max_listing + 1024);
@@ -1120,7 +1180,7 @@ fn expectLoad(bytes: []const u8) !void {
             std.mem.indexOf(u8, bytes, "<!--") == null and
             std.mem.indexOfScalar(u8, bytes, 0) == null;
         if (plain) try testing.expect(std.mem.indexOf(u8, found.instructions, text) != null);
-    }
+    };
 }
 
 /// The bytes a load of one 4 KiB file may take, which counts as up to `max_files` files. The files

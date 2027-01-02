@@ -88,6 +88,8 @@ pub const Session = struct {
     workspace: ?host.workspace.Workspace,
     /// The session reads the rules and skills of the workspace and the user.
     rules: bool = false,
+    /// Every harness of the session lists the same skills.
+    shared_skills: bool = false,
     /// Request ids, results, and the environment facts. Grows by one entry per request.
     data: std.heap.ArenaAllocator,
     requests: std.StringArrayHashMapUnmanaged(Request) = .empty,
@@ -1352,6 +1354,7 @@ pub const Session = struct {
             self.workspace.?.session = self.id;
             self.workspace.?.background = options.harness != .grok;
             self.rules = client.workspace.?.workspace.?.rules;
+            self.shared_skills = client.workspace.?.workspace.?.shared_skills;
             const codex = offersCodex(options.harness orelse .claude);
             self.workspace.?.codex = codex;
             if (codex) self.workspace.?.model = try data.dupe(u8, options.model orelse "");
@@ -3169,7 +3172,7 @@ pub const Session = struct {
             // The grok and gemini harnesses' texts are zeptos's own, so they read the same files.
             .generic, .grok, .gemini => .generic,
             .plain => return .{},
-        });
+        }, self.shared_skills);
     }
 
     /// Sends the session's settings, and returns those an agent's session shares: without the

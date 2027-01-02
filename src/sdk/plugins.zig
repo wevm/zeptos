@@ -11,6 +11,10 @@ pub const WorkspaceOptions = struct {
     /// and of the user's home directory, as `HOME` and `CODEX_HOME` of the client's `environ_map`
     /// name it. The `plain` harness takes none.
     rules: bool = false,
+    /// Whether `rules` lists the same skills with their descriptions on every harness: those in
+    /// the `skills` directories of `.agents`, `.claude`, and `.codex`. By default, each harness
+    /// lists those its own client does. Without `rules`, it does nothing.
+    shared_skills: bool = false,
 };
 
 /// Returns a plugin that runs the harness's Read, Write, Edit, and Bash tools in `root`
@@ -21,6 +25,7 @@ pub fn workspace(options: WorkspaceOptions) plugin.Plugin {
     return .{ .id = "workspace", .workspace = .{
         .root = options.root,
         .rules = options.rules,
+        .shared_skills = options.shared_skills,
     } };
 }
 

@@ -157,6 +157,8 @@ pub const Workspace = struct {
     root: []const u8,
     /// Whether a session reads the rules and skills of `root` and of the user.
     rules: bool = false,
+    /// Whether `rules` lists the same skills on every harness.
+    shared_skills: bool = false,
     /// The hand that runs the calls in place of `root`, as `zeptos exec --runner-connect` or `--hand`.
     hand: ?Hand = null,
 };
