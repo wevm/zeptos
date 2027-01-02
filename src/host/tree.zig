@@ -1338,7 +1338,7 @@ const ChildHost = struct {
         }
         // Routed turns need the final assistant text, not the streamed tokens.
         if (!std.mem.startsWith(u8, kind, "run.") and !std.mem.startsWith(u8, kind, "result\"") and
-            !std.mem.startsWith(u8, kind, "assistant.message\"")) return;
+            !std.mem.startsWith(u8, kind, "input.blocked\"") and !std.mem.startsWith(u8, kind, "assistant.message\"")) return;
         const t = self.tree;
         t.mutex.lockUncancelable(t.io);
         defer t.mutex.unlock(t.io);
@@ -1410,10 +1410,12 @@ pub const Handle = struct {
         return @intCast(mail.commands.items.len + @intFromBool(mail.cancel));
     }
 
-    /// The root's run events, and the `result` of each steer its turn took. Child sinks call onRun.
+    /// The root's run events, the `result` of each steer its turn took, and each steer that a hook
+    /// blocked. Child sinks call onRun.
     pub fn event(h: Handle, bytes: []const u8) void {
         const kind = eventTypeStart(bytes);
-        if (!std.mem.startsWith(u8, kind, "run.") and !std.mem.startsWith(u8, kind, "result\"")) return;
+        if (!std.mem.startsWith(u8, kind, "run.") and !std.mem.startsWith(u8, kind, "result\"") and
+            !std.mem.startsWith(u8, kind, "input.blocked\"")) return;
         const t = h.tree;
         t.mutex.lockUncancelable(t.io);
         defer t.mutex.unlock(t.io);

@@ -506,8 +506,11 @@ const World = struct {
             },
             .prompt => {
                 w.prompts += 1;
-                var buf: [32]u8 = undefined;
-                const request = std.fmt.bufPrint(&buf, "user-{d}", .{w.prompts}) catch unreachable;
+                // A host picks the id, and a batch of completions has one as long as this.
+                var buf: [400]u8 = undefined;
+                const long: []const u8 = if (w.prompts % 2 == 0) &@as([300]u8, @splat('x')) else "";
+                const request = std.fmt.bufPrint(&buf, "user-{d}{s}", .{ w.prompts, long }) catch
+                    unreachable;
                 w.note("user prompt {s} to the root", .{request});
                 if (s.phase == .idle) try w.startTurn(
                     0,
@@ -674,7 +677,7 @@ const World = struct {
     fn onRun(w: *World, id: Id, request: []const u8, comptime fmt: []const u8, args: anytype) void {
         assert(id < w.count());
         assert(request.len > 0);
-        var buf: [512]u8 = undefined;
+        var buf: [1024]u8 = undefined;
         const event = std.fmt.bufPrint(&buf, fmt, .{request} ++ args) catch unreachable;
         if (id == 0) w.table.onTurn(0, event) else w.table.onRun(id, event);
     }
@@ -689,9 +692,16 @@ const World = struct {
         // The next model call reads every steer the turn holds, which a failure may still beat.
         if (s.steers.items.len > 0 and w.rand().uintLessThan(u8, 3) != 0) {
             for (s.steers.items) |request| {
-                w.onRun(
+                // A hook may block a steer, which settles it as the model's read does.
+                if (w.rand().uintLessThan(u8, 8) == 0) w.onRun(
                     id,
-                    request,
+                    s.request.?,
+                    "{{\"request_id\":\"{s}\",\"seq\":3,\"type\":\"input.blocked\",\"payload\":{{" ++
+                        "\"request_id\":\"{s}\",\"reason\":\"no\"}}}}",
+                    .{request},
+                ) else w.onRun(
+                    id,
+                    s.request.?,
                     "{{\"request_id\":\"{s}\",\"seq\":3,\"type\":\"run.steered\",\"payload\":{{" ++
                         "\"steer_index\":1,\"instruction_bytes\":1,\"message_id\":\"{s}\"}}}}",
                     .{request},

@@ -1,5 +1,6 @@
 {
   "servicePorts": {
-    "pg": 32318
+    "pg": 32318,
+    "ship-checks": 32554
   }
 }

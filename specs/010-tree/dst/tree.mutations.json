@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, restore_within_limit refuses a tree that a completion woke past its limit, the next seven lose or repeat a message or a completion around a restart, assume_steer sends a message again that the engine still holds, and the last three break how a message waits or is found after a restart. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
+  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, restore_within_limit refuses a tree that a completion woke past its limit, the next seven lose or repeat a message or a completion around a restart, assume_steer sends a message again that the engine still holds, the next three break how a message waits or is found after a restart, and the last two miss an event that settles a steer. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
   "file": "src/tree/tree.zig",
   "code": [
     {
@@ -151,6 +151,18 @@
       "breaks": "E2 arrives when a prompt names the message",
       "find": "            if (start >= 4 and std.mem.readInt(u32, entry[start - 4 ..][0..4], .little) == key.request.len)\n                return true;\n",
       "replace": "            if (start >= 4) return true;\n"
+    },
+    {
+      "id": "short_head",
+      "breaks": "E2 at most once in a turn with a long request id",
+      "find": "    const start = (std.mem.indexOf(u8, event, marker) orelse return \"\") + marker.len;\n",
+      "replace": "    const start = (std.mem.indexOf(u8, event[0..@min(event.len, 256)], marker) orelse return \"\") + marker.len;\n"
+    },
+    {
+      "id": "retry_blocked",
+      "breaks": "E2 at most once when a hook blocks a steer",
+      "find": " or std.mem.eql(u8, kind, \"input.blocked\");",
+      "replace": ";"
     }
   ]
 }

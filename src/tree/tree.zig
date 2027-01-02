@@ -1409,9 +1409,10 @@ pub const Table = struct {
         t.reportEvent(id, event) catch {};
         // The type follows the request id and the seq, and only a run's start and end matter.
         const head = event[0..@min(event.len, 512)];
-        const started = std.mem.indexOf(u8, head, "\"type\":\"run.started\"") != null;
-        const completed = std.mem.indexOf(u8, head, "\"type\":\"run.completed\"") != null;
-        const failed = std.mem.indexOf(u8, head, "\"type\":\"run.failed\"") != null;
+        const kind = eventKind(event);
+        const started = std.mem.eql(u8, kind, "run.started");
+        const completed = std.mem.eql(u8, kind, "run.completed");
+        const failed = std.mem.eql(u8, kind, "run.failed");
         if (!started and !completed and !failed) return;
         defer t.resumeReports();
         const a = &t.agents[id];
@@ -1497,8 +1498,11 @@ pub const Table = struct {
         if (id == 0) t.resumeReports();
         const a = &t.agents[id];
         const head = event[0..@min(event.len, 256)];
+        const kind = eventKind(event);
+        const completed = std.mem.eql(u8, kind, "run.completed");
+        const failed = std.mem.eql(u8, kind, "run.failed");
         const prefix = "\"request_id\":\"" ++ report_prefix;
-        if (std.mem.indexOf(u8, head, "\"type\":\"run.started\"") != null) {
+        if (std.mem.eql(u8, kind, "run.started")) {
             if (std.mem.indexOf(u8, head, prefix)) |start| {
                 const key = head[start + prefix.len - report_prefix.len ..];
                 t.acknowledge(id, key[0 .. std.mem.indexOfScalar(u8, key, '"') orelse return]);
@@ -1510,24 +1514,26 @@ pub const Table = struct {
                     u.state = .read;
             }
         }
-        if (std.mem.indexOf(u8, head, "\"type\":\"run.failed\"") != null or
-            std.mem.indexOf(u8, head, "\"type\":\"run.completed\"") != null) t.endMessages(id);
+        if (completed or failed) t.endMessages(id);
         // A turn that takes no more steers queues the request instead, which then has no `result`.
-        if (std.mem.indexOf(u8, event, "\"type\":\"result\",") != null) {
+        if (std.mem.eql(u8, kind, "result")) {
             if (std.mem.indexOf(u8, event, "\"steered\":true") == null) return;
             const key = "\"request_id\":\"";
             const start = (std.mem.indexOf(u8, event, key) orelse return) + key.len;
             const end = std.mem.indexOfScalarPos(u8, event, start, '"') orelse return;
             return t.takeSteer(id, event[start..end]);
         }
-        const steered_event = std.mem.indexOf(u8, head, "\"type\":\"run.steered\"") != null;
-        if (a.steered.items.len == 0 and !steered_event) return;
-        if (steered_event) {
+        // A hook that blocks a steer settles it as a read does, so it never goes out again.
+        const settled = std.mem.eql(u8, kind, "run.steered") or std.mem.eql(u8, kind, "input.blocked");
+        if (a.steered.items.len == 0 and !settled) return;
+        if (settled) {
             var scratch: [1024]u8 = undefined;
             var fba: std.heap.FixedBufferAllocator = .init(&scratch);
-            const Steered = struct { payload: struct { message_id: core.json.String } };
+            const String = core.json.String;
+            const Steered = struct { payload: struct { message_id: ?String = null, request_id: ?String = null } };
             const steered = core.json.parse(Steered, fba.allocator(), event) catch return;
-            const request = steered.payload.message_id.value;
+            const prompt_id: String = steered.payload.message_id orelse (steered.payload.request_id orelse return);
+            const request = prompt_id.value;
             if (t.unreadOf(id, request)) |u| u.state = .read;
             // The steers the turn has not read move down over the ones it read.
             const before = a.steered.items.len;
@@ -1541,12 +1547,8 @@ pub const Table = struct {
             assert(a.steered.items.len <= before);
             return;
         }
-        if (std.mem.indexOf(
-            u8,
-            head,
-            "\"type\":\"run.completed\"",
-        ) != null) return a.steered.clearRetainingCapacity();
-        if (std.mem.indexOf(u8, head, "\"type\":\"run.failed\"") == null) return;
+        if (completed) return a.steered.clearRetainingCapacity();
+        if (!failed) return;
         t.retries += 1;
         // A child that finished again since went to the mail then, with its latest result.
         for (a.steered.items) |key| if (t.nodes[key[0]].revision == key[1]) {
@@ -2764,6 +2766,14 @@ fn refusalText(r: tree.Refusal) []const u8 {
         .self => "an agent cannot message or manage itself",
         .busy => "the agent is busy",
     };
+}
+
+/// The type of an event. It follows the request id, which names each child of a batch and has no
+/// bound.
+fn eventKind(event: []const u8) []const u8 {
+    const marker = ",\"type\":\"";
+    const start = (std.mem.indexOf(u8, event, marker) orelse return "") + marker.len;
+    return event[start .. std.mem.indexOfScalarPos(u8, event, start, '"') orelse return ""];
 }
 
 /// What a node's journal says of a prompt that the tree sent to the node.

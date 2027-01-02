@@ -393,7 +393,7 @@ const encoder = new TextEncoder()
 /** An event of a run's start or end. `type` precedes `payload` in the wire order. */
 const started = /^\{[^{]*"type":"run\.started"/
 const ended = /^\{[^{]*"type":"run\.(?:completed|failed)"/
-const steered = /^\{[^{]*"type":"(?:run\.steered|result)"/
+const steered = /^\{[^{]*"type":"(?:run\.steered|result|input\.blocked)"/
 const assistant = /^\{[^{]*"type":"assistant\.message"/
 
 /** Compiles the `zeptos-tree.wasm` shipped beside this file, which `pnpm build:wasm` writes. */
