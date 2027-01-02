@@ -264,6 +264,9 @@ pub fn main(init: std.process.Init) !void {
         // A yielded turn is open, neither completed nor failed, and `--resume` continues it.
         if (yielded) std.process.exit(3);
         if (!ok) std.process.exit(1);
+        // The turn's store is closed, so the idle threads need no wake and no join. A Debug build still
+        // frees everything, and reports what leaked.
+        std.process.cleanExit(init.io);
     } else if (engine.serves(.codex) and std.mem.eql(u8, command, "hand")) {
         const ok = try serveHand(init, out, args[2..]);
         try out.flush();
