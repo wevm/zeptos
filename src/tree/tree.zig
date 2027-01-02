@@ -958,7 +958,7 @@ pub const Table = struct {
         var waiting: std.ArrayList(Unread) = .empty;
         defer waiting.deinit(gpa);
         for (t.agents[1..t.state.count]) |a| try waiting.appendSlice(gpa, a.unread.items);
-        std.mem.sort(Unread, waiting.items, {}, struct {
+        std.sort.insertion(Unread, waiting.items, {}, struct {
             fn before(_: void, a: Unread, b: Unread) bool {
                 return if (a.to == b.to) a.id < b.id else a.to < b.to;
             }
