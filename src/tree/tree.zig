@@ -711,6 +711,12 @@ pub const Table = struct {
             a.unread.items.len = kept;
             if (changed) t.save(@intCast(holder));
         }
+        // E2: each sender's row holds its own messages to the root, so they came back by sender, and
+        // behind a later message that waits.
+        const mail = t.agents[to].mail.items;
+        for (mail, 1..) |*m, next| if (m.* == .message) for (mail[next..]) |*n| {
+            if (n.* == .message and n.message.id < m.message.id) std.mem.swap(Mail, m, n);
+        };
     }
 
     /// Puts a message that its target has not read into the target's mail. With `joins` it goes into
@@ -3298,58 +3304,6 @@ test "a restore routes again only the completions whose keys the parent's journa
         try std.testing.expectEqual(0, t.agents[2].mail.items.len);
         try std.testing.expectEqual(4, t.state.count);
         try std.testing.expectEqual(2, t.nodes[3].depth);
-    }
-}
-
-test "a restore sends an urgent message into the running turn unless the journal holds its request" {
-    const gpa = std.testing.allocator;
-    const rows = [_][]const u8{
-        "{\"node\":1,\"parent\":0,\"status\":\"running\",\"messages\":1,\"session\":\"00000000" ++
-            "000000000000000000000001\",\"unread\":[{\"id\":1,\"to\":1,\"prompt\":\"stop\"," ++
-            "\"peer\":true,\"urgent\":true,\"tries\":0}]}",
-    };
-    // A queued request's record: the type byte 4, its kind 2, then its id and its text as fields.
-    const head = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x04\x02\x00\x00";
-    const cases = [_]struct { entry: []const u8, sent: bool }{
-        .{ .entry = head ++ "\x0f\x00\x00\x00agent-message-1\x04\x00\x00\x00stop", .sent = false },
-        // A longer id, and a prompt that names the message.
-        .{ .entry = head ++ "\x10\x00\x00\x00agent-message-11\x04\x00\x00\x00stop", .sent = true },
-        .{ .entry = head ++ "\x02\x00\x00\x00r1\x13\x00\x00\x00see agent-message-1", .sent = true },
-    };
-    const Host = struct {
-        fn post(_: ?*anyopaque, _: Id) bool {
-            return true;
-        }
-        fn none(_: ?*anyopaque, _: Id) void {}
-        fn save(_: ?*anyopaque, _: []const u8) void {}
-        fn journal(entry: []const u8, _: Id, entries: *std.ArrayList([]u8)) void {
-            entries.append(
-                std.testing.allocator,
-                std.testing.allocator.dupe(u8, entry) catch unreachable,
-            ) catch unreachable;
-        }
-    };
-    for (cases) |case| {
-        var t: Table = try .init(
-            gpa,
-            .{ .max_depth = 2 },
-            .{
-                .ctx = null,
-                .post = Host.post,
-                .kick = Host.none,
-                .stop = Host.none,
-                .save = Host.save,
-            },
-        );
-        defer t.deinit();
-        try t.restore(&rows, case.entry, Host.journal);
-        var mail = try t.serve(1, false);
-        defer mail.deinit(gpa);
-        try std.testing.expectEqual(@intFromBool(case.sent), mail.commands.items.len);
-        for (mail.commands.items) |command| {
-            try std.testing.expect(std.mem.indexOf(u8, command, "\"agent-message-1\"") != null);
-            try std.testing.expect(std.mem.indexOf(u8, command, "\"steer\":true") != null);
-        }
     }
 }
 

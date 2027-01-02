@@ -31,7 +31,8 @@
 //!   parent, status, revision, usage, and result.
 //! - **Delivery (E2) and authority (E4).** A message the table admits by id found its target
 //!   started, not closing, and under `unread`, which each world draws from 1 to 3, and no node
-//!   holds more unread messages than that.
+//!   holds more unread messages than that. Deferred messages wait in the order they were sent, and
+//!   after a crash an urgent one still joins the turn of a running node.
 //! - **Management authority (E4).** A close, an interrupt, or a delegate message goes through
 //!   exactly when the target hangs below a node that the policy lets the caller act for, found by
 //!   walking the parents, not by the relation the table computes.
@@ -115,8 +116,8 @@ const Session = struct {
     request: ?[]u8 = null,
     /// Sends the engine holds behind the running turn, oldest first.
     queued: std.ArrayList([]u8) = .empty,
-    /// The engine's records, which survive a crash: a 16-byte head, then the request id it names as
-    /// a field, its length and its bytes.
+    /// The engine's records, which survive a crash: a 16-byte head, then the request id it names and
+    /// its prompt as fields, each its length and its bytes.
     journal: std.ArrayList([]u8) = .empty,
     /// The last journaled turn has not ended.
     open_turn: bool = false,
@@ -151,7 +152,14 @@ const Session = struct {
 
     /// Appends the record that `Engine` stores at this point, with the bytes that a reader needs.
     fn store(s: *Session, gpa: std.mem.Allocator, record: Stored, request: []const u8) !void {
-        const bytes = try gpa.alloc(u8, head_bytes + request.len);
+        // The prompt names a message, as a model's text can. It is not that message's record.
+        var buf: [40]u8 = undefined;
+        const text = if (request.len == 0) "" else std.fmt.bufPrint(
+            &buf,
+            "see agent-message-{d}",
+            .{s.journal.items.len % 8 + 1},
+        ) catch unreachable;
+        const bytes = try gpa.alloc(u8, head_bytes + request.len + 4 + text.len);
         errdefer gpa.free(bytes);
         @memset(bytes[0..16], 0);
         std.mem.writeInt(u32, bytes[16..20], @intCast(request.len), .little);
@@ -163,7 +171,9 @@ const Session = struct {
             .checkpoint => .{ checkpoint_record, 1 },
         };
         bytes[8] = @intFromBool(record == .read);
-        @memcpy(bytes[head_bytes..], request);
+        @memcpy(bytes[head_bytes..][0..request.len], request);
+        std.mem.writeInt(u32, bytes[head_bytes + request.len ..][0..4], @intCast(text.len), .little);
+        @memcpy(bytes[head_bytes + request.len + 4 ..], text);
         try s.journal.append(gpa, bytes);
     }
 
@@ -197,7 +207,7 @@ const Session = struct {
     fn reload(s: *Session, gpa: std.mem.Allocator) !void {
         assert(s.request == null);
         for (s.journal.items) |entry| {
-            const request = if (entry[12] == checkpoint_record) "" else entry[head_bytes..];
+            const request = entry[head_bytes..][0..std.mem.readInt(u32, entry[16..20], .little)];
             switch (entry[12]) {
                 @backingInt(Type.intent), @backingInt(Type.finished) => {
                     for (s.steers.items) |q| gpa.free(q);
@@ -247,8 +257,8 @@ const World = struct {
     frozen: [max_nodes]?Usage = @splat(null),
     /// Deliveries of each completion `(node, revision)` to the parent's model.
     deliveries: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    /// The target of each message the table admitted, by message id.
-    admitted: std.AutoHashMapUnmanaged(u64, Id) = .empty,
+    /// The target of each message the table admitted, by message id, and whether it is urgent.
+    admitted: std.AutoHashMapUnmanaged(u64, struct { to: Id, urgent: bool }) = .empty,
     /// The messages that reached their target's model.
     read: std.AutoHashMapUnmanaged(u64, void) = .empty,
     calls: u32 = 0,
@@ -914,7 +924,10 @@ const World = struct {
                         answer.text,
                         .{ .ignore_unknown_fields = true },
                     ) catch return w.fail("a message's receipt is not JSON", .{});
-                    try w.admitted.put(w.gpa, sent.message_id, sent.to_agent_id);
+                    try w.admitted.put(w.gpa, sent.message_id, .{
+                        .to = sent.to_agent_id,
+                        .urgent = std.mem.indexOf(u8, input, "\"urgent\"") != null,
+                    });
                 }
                 if (tool == .spawn_agent and !answer.err) switch (spawner.status) {
                     .pending, .closing, .closed => w.fail(
@@ -1081,6 +1094,15 @@ const World = struct {
         w.table.deinit();
         w.table = next;
         restored = true;
+        for (w.table.nodes[1..w.count()], w.table.agents[1..w.count()], 1..) |node, a, i| {
+            if (node.status != .running) continue;
+            for (a.mail.items) |m| if (m == .message) if (w.admitted.get(m.message.id)) |sent| {
+                if (sent.urgent) return w.fail(
+                    "urgent message {d} waits for the running turn of node {d} to end (E2)",
+                    .{ m.message.id, i },
+                );
+            };
+        }
         for (&w.sessions, 0..) |*s, i| {
             s.clearVolatile(w.gpa);
             if (i >= w.count()) continue;
@@ -1168,6 +1190,16 @@ const World = struct {
             );
         }
         full = @max(full, places[1], places[2]);
+        for (w.table.agents[0..n], 0..) |a, i| {
+            var last: u64 = 0;
+            for (a.mail.items) |m| if (m == .message) {
+                if (m.message.id < last) return w.fail(
+                    "message {d} waits at node {d} behind a later one (E2)",
+                    .{ m.message.id, i },
+                );
+                last = m.message.id;
+            };
+        }
         for (0..n) |i| if (w.table.nodes[i].live != live[i]) return w.fail(
             "node {d} counts {d} live children, not {d}",
             .{ i, w.table.nodes[i].live, live[i] },
@@ -1186,10 +1218,10 @@ const World = struct {
         if (w.failure != null) return;
         var sent = w.admitted.iterator();
         while (sent.next()) |message| {
-            const status = w.table.nodes[message.value_ptr.*].status;
+            const status = w.table.nodes[message.value_ptr.to].status;
             if (status != .closed and !w.read.contains(message.key_ptr.*)) return w.fail(
                 "message {d} never reached open node {d} (E2)",
-                .{ message.key_ptr.*, message.value_ptr.* },
+                .{ message.key_ptr.*, message.value_ptr.to },
             );
         }
         for (0..w.count()) |i| {

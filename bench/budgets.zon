@@ -522,9 +522,9 @@
     // 147,995 bytes on an orb, plus 100 (2026-12-30, lead providers).
     // The label of each agent, in its row and the snapshot: 149,273 bytes on an orb, from 147,995,
     // plus 100 (2026-12-31, agent labels).
-    // Unread messages in the rows, and what a journal says of each: 155,778 bytes on an orb, from
+    // Unread messages in the rows, and what a journal says of each: 156,030 bytes on an orb, from
     // 149,273, plus 100 (2027-01-02, messages that outlive a restart).
-    .tree_wasm_bytes = 155_878,
+    .tree_wasm_bytes = 156_130,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).

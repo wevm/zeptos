@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, restore_within_limit refuses a tree that a completion woke past its limit, the next seven lose or repeat a message or a completion around a restart, and assume_steer sends a message again that the engine still holds. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
+  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, restore_within_limit refuses a tree that a completion woke past its limit, the next seven lose or repeat a message or a completion around a restart, assume_steer sends a message again that the engine still holds, and the last three break how a message waits or is found after a restart. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
   "file": "src/tree/tree.zig",
   "code": [
     {
@@ -133,6 +133,24 @@
       "breaks": "E2 at most once when a turn queues a steer",
       "find": "                _ = tree.step(&t.state, .{ .read = .{ .node = 0, .pending = &.{msg.id} } });\n",
       "replace": "                _ = tree.step(&t.state, .{ .read = .{ .node = 0, .pending = &.{msg.id} } });\n                if (!idle) t.agents[t.unreadAt(0, msg.id).?.holder].unread.items[t.unreadAt(0, msg.id).?.index].state = .steered;\n"
+    },
+    {
+      "id": "defer_urgent",
+      "breaks": "E2 an urgent message joins the turn after a restore",
+      "find": "            const joins = u.urgent and u.to != 0 and t.nodes[u.to].status == .running;\n",
+      "replace": "            const joins = false;\n"
+    },
+    {
+      "id": "return_by_sender",
+      "breaks": "E2 order after a failed turn",
+      "find": "            if (n.* == .message and n.message.id < m.message.id) std.mem.swap(Mail, m, n);\n",
+      "replace": "            _ = n;\n"
+    },
+    {
+      "id": "match_prompt",
+      "breaks": "E2 arrives when a prompt names the message",
+      "find": "            if (start >= 4 and std.mem.readInt(u32, entry[start - 4 ..][0..4], .little) == key.request.len)\n                return true;\n",
+      "replace": "            if (start >= 4) return true;\n"
     }
   ]
 }
