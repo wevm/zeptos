@@ -18,6 +18,8 @@ extern service HostFiles {
 
 /// The room of a first answer, which holds any failure's text. A longer answer takes a second call.
 const FIRST_ROOM: u64 = 4096
+/// Room for a path, a failure's text, or the 24 bytes of a stat. Each byte is cleared first.
+const SHORT_ROOM: u64 = 1024
 const MAX_ATTEMPTS: u64 = 3
 
 fn other(text: str) -> workspace.fs.Problem { .Other(std.bytes.of_str(text)) }
@@ -45,7 +47,7 @@ enum Ask {
 
 /// Asks the host, and asks again with more room when the answer does not fit.
 fn ask(host: u64, a: Ask, path: [u8]) -> Vec<u8> needs { HostFiles } fails { workspace.fs.Problem } {
-    let room = FIRST_ROOM
+    let room = if a is .List { FIRST_ROOM } else { SHORT_ROOM }
     for _ in 0..MAX_ATTEMPTS {
         let out: Vec<u8> = std.Vec.zeroed_u8(room)
         let status = match a {

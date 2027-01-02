@@ -225,10 +225,13 @@ pub fn Doc.next(d: Doc, holder: u32, n: u32) -> Option<u32> {
 pub fn Doc.get(d: Doc, n: u32, key: [u8]) -> Option<u32> {
     if d.kind(n) != .Object { return .None }
     let found: Option<u32> = .None
-    let m = d.first(n)
-    while m is .Some(at) {
-        if d.key(at) == key { found = .Some(at) }
-        m = d.next(n, at)
+    let end = d.nodes[n.to_u64()].end
+    let at = n + 1
+    // The length rules most names out before a byte is read.
+    while at < end {
+        let name = d.nodes[at.to_u64()].key
+        if name.len.to_u64() == key.len() && d.span(name) == key { found = .Some(at) }
+        at = d.nodes[at.to_u64()].end
     }
     found
 }

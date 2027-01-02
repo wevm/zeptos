@@ -66,25 +66,24 @@ fn Engine.read_entries(e: Engine, doc: core.json.Doc, list: u32) -> Entries fail
             if record.tag == .Finished || record.tag == .Cancelling || (record.tag == .Intent && record.kind == .Model && record.step != 0) {
                 out.unread = out.lone.len()
             }
-            frame.drop_front(core.journal.FRAME_BYTES)
-            out.rows.push(Row { record, payload: move frame })
+            out.rows.push(Row { record, payload: frame[core.journal.FRAME_BYTES..].to_vec() })
             continue
         }
         let type = frame[12]
         let code = frame[13]
         for j in 0..core.journal.FRAME_BYTES { if j != 12 && j != 13 && frame[j] != 0 { fail Error.Corrupt } }
-        frame.drop_front(core.journal.FRAME_BYTES)
+        let payload = frame[core.journal.FRAME_BYTES..]
         match type {
             CHECKPOINT_RECORD => {
                 if i != first || code == 0 { fail Error.Corrupt }
                 if code > CHECKPOINT_VERSION { fail Error.Unsupported }
-                out.checkpoint = .Some((code, move frame))
+                out.checkpoint = .Some((code, payload.to_vec()))
             },
             VALUES_RECORD => {
                 if code != 0 { fail Error.Corrupt }
-                out.values.push(move frame)
+                out.values.push(payload.to_vec())
             },
-            REQUEST_RECORD => out.lone.push(e.read_lone(frame, code)?),
+            REQUEST_RECORD => out.lone.push(e.read_lone(payload, code)?),
             _ => fail Error.Corrupt,
         }
     }

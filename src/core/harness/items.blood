@@ -94,9 +94,19 @@ pub fn estimate_tokens(text: [u8]) -> u64 {
     tokens + (units + units_of(text[from..]) + 3) / 4
 }
 
+/// The UTF-16 units of `text`: one for each byte that starts a character, and one more for a byte that starts
+/// a surrogate pair. An estimate reads the whole history, so it takes 32 bytes at once.
 fn units_of(text: [u8]) -> u64 {
     let units: u64 = 0
-    for b in text {
+    let i: u64 = 0
+    while text.len() - i >= 32 {
+        let v = std.simd.u8x32.load(text, i)
+        let inner = (v & std.simd.u8x32.splat(0xC0)) == std.simd.u8x32.splat(0x80)
+        let pairs = (v & std.simd.u8x32.splat(0xF0)) == std.simd.u8x32.splat(0xF0)
+        units += (32 - std.simd.boolx32.bitmask(inner).popcount().to_u64()) + std.simd.boolx32.bitmask(pairs).popcount().to_u64()
+        i += 32
+    }
+    for b in text[i..] {
         if b & 0xC0 != 0x80 { units += 1 }
         if b >= 0xF0 { units += 1 }
     }
