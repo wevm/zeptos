@@ -269,8 +269,13 @@ harness, in place of `session`. The node resumes on that provider. If the host n
 node's requests fail and no other provider reads its history. A version that knows one provider for
 each tree finds no `session` in such a row and refuses the tree.
 
-An unread message lives in memory. A crash loses it, and also a completion that a running turn had
-accepted and not read.
+The row of a message's target keeps the message until the turn that read it ends. The root has no row, so the
+sender's row keeps a message to the root. A restart posts each message that the target's journal does
+not hold, in the order they were sent.
+
+A running turn can hold a message or a completion as a steer that it has not read. The engine takes
+that steer up again from its journal. If the turn then fails, the tree sends the prompt again under a
+new request ID. A version that knows no unread messages ignores them in a row.
 
 ### Children the host creates
 
@@ -304,7 +309,7 @@ Code cites these choices by ID.
 transition that manages or messages a node. E3 joins an invariant, at most one delivery, with progress.
 
 - **E1. Structure, across restores: a node's parent and depth never change, and depth is the parent's plus one and at most `max_depth`. No cycle exists, and no id repeats.** Inv `Structure`. Mutation `spec:ignore_depth`, `code:ignore_depth`. Test `sim:tree`.
-- **E2. Delivery: a target admits a message at most once and reads its deferred messages in the order they were sent. An urgent message to a running node joins the turn ahead of them. A refusal reaches the sender, and a message that a close drops is dropped without a notice. A node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
+- **E2. Delivery: a target admits a message at most once and reads its deferred messages in the order they were sent. An urgent message to a running node joins the turn ahead of them. A refusal reaches the sender, and a message that a close drops is dropped without a notice. An open target reads each other message exactly once, across restores. A node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
 - **E3. Completion: each finished revision of a node reaches its parent exactly once, across restores of either.** Inv `CompletionOnce`, and Property `CompletionArrives` under weak fairness of delivering, confirming, recovering, and stopping. Mutation `spec:admit_again`, `code:admit_again`. Test `sim:tree`.
 - **E4. Authority: only the host, or a node the policy allows per action at relation `(up, down)` to the target with `down >= 1`, interrupts, closes, delegates, or sets a budget. Every message goes to a started node that is not closing, and the default policy allows only `up = 0`, a strict ancestor.** Inv `Authority`. Mutation `spec:any_caller`, `code:any_caller`. Test `scenario:agents-list`.
 - **E5. Close: closing a node closes its descendants first. A closed node holds no unread message and receives no child.** Inv `CloseOrder`. Mutation `spec:parent_first`, `code:parent_first`. Test `sim:tree`.
