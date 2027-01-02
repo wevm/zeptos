@@ -1,0 +1,237 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_claude1\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_claude\", \"name\": \"weather\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"claude\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Ask on claude.",
+  "unless": "call_claude"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_claude2\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"submit_claude\", \"name\": \"submit_result\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"output\\\": \\\"Told claude.\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "call_claude",
+  "unless": "submit_claude"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_claude3\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Submitted.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "submit_claude"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_codex1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_codex1\", \"call_id\": \"call_codex\", \"name\": \"weather\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_codex1\", \"delta\": \"{\\\"city\\\": \\\"codex\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_codex1\", \"arguments\": \"{\\\"city\\\": \\\"codex\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_codex1\", \"call_id\": \"call_codex\", \"name\": \"weather\", \"arguments\": \"{\\\"city\\\": \\\"codex\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_codex1\", \"status\": \"completed\", \"model\": \"acme-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "Ask on codex.",
+  "unless": "call_codex"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_codex2\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_codex2\", \"call_id\": \"submit_codex\", \"name\": \"submit_result\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_codex2\", \"delta\": \"{\\\"output\\\": \\\"Told codex.\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_codex2\", \"arguments\": \"{\\\"output\\\": \\\"Told codex.\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_codex2\", \"call_id\": \"submit_codex\", \"name\": \"submit_result\", \"arguments\": \"{\\\"output\\\": \\\"Told codex.\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_codex2\", \"status\": \"completed\", \"model\": \"acme-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "call_codex",
+  "unless": "submit_codex"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_codex3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_codex3\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_codex3\", \"content_index\": 0, \"delta\": \"Submitted.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_codex3\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Submitted.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_codex3\", \"status\": \"completed\", \"model\": \"acme-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "submit_codex"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grok1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grok1\", \"call_id\": \"call_grok\", \"name\": \"weather\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_grok1\", \"delta\": \"{\\\"city\\\": \\\"grok\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_grok1\", \"arguments\": \"{\\\"city\\\": \\\"grok\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grok1\", \"call_id\": \"call_grok\", \"name\": \"weather\", \"arguments\": \"{\\\"city\\\": \\\"grok\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grok1\", \"status\": \"completed\", \"model\": \"grok-4.7\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "Ask on grok.",
+  "unless": "call_grok"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grok2\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grok2\", \"call_id\": \"submit_grok\", \"name\": \"submit_result\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_grok2\", \"delta\": \"{\\\"output\\\": \\\"Told grok.\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_grok2\", \"arguments\": \"{\\\"output\\\": \\\"Told grok.\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grok2\", \"call_id\": \"submit_grok\", \"name\": \"submit_result\", \"arguments\": \"{\\\"output\\\": \\\"Told grok.\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grok2\", \"status\": \"completed\", \"model\": \"grok-4.7\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "call_grok",
+  "unless": "submit_grok"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grok3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_grok3\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_grok3\", \"content_index\": 0, \"delta\": \"Submitted.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_grok3\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Submitted.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grok3\", \"status\": \"completed\", \"model\": \"grok-4.7\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "submit_grok"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-generic1\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"index\": 0, \"id\": \"call_generic\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": \"{\\\"city\\\": \\\"generic\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-generic1\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-generic1\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "Ask on generic.",
+  "unless": "call_generic"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-generic2\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"index\": 0, \"id\": \"submit_generic\", \"type\": \"function\", \"function\": {\"name\": \"submit_result\", \"arguments\": \"{\\\"output\\\": \\\"Told generic.\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-generic2\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-generic2\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call_generic",
+  "unless": "submit_generic"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-generic3\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"Submitted.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-generic3\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-generic3\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"acme-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "submit_generic"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-gemini1\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"status\": \"in_progress\"}, \"event_type\": \"interaction.created\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"function_call\", \"id\": \"call_gemini\", \"name\": \"weather\", \"arguments\": {}}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"{\\\"city\\\": \\\"gemini\\\"}\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-gemini1\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"status\": \"requires_action\", \"usage\": {\"total_tokens\": 35, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 0}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "Ask on gemini.",
+  "unless": "call_gemini"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-gemini2\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"status\": \"in_progress\"}, \"event_type\": \"interaction.created\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"function_call\", \"id\": \"submit_gemini\", \"name\": \"submit_result\", \"arguments\": {}}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"{\\\"output\\\": \\\"Told gemini.\\\"}\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-gemini2\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"status\": \"requires_action\", \"usage\": {\"total_tokens\": 35, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 0}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "call_gemini",
+  "unless": "submit_gemini"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-gemini3\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"status\": \"in_progress\"}, \"event_type\": \"interaction.created\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"model_output\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"text\", \"text\": \"Submitted.\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-gemini3\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"status\": \"completed\", \"usage\": {\"total_tokens\": 35, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 0}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "submit_gemini"
+ }
+]

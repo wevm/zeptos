@@ -2989,6 +2989,27 @@
     ]
   },
   {
+    "name": "agents-host-tool",
+    "note": "An agent calls a tool of the host as its own session, with the result in its own log and journal.",
+    "fixture": "zeptos/agents-host-tool-spawn.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": { "README.md": "# demo\n" },
+    "session": { "id": "s", "model": "custom-claude", "maxDepth": 1 },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": { "type": "object", "properties": { "city": { "type": "string" } } },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "agents-contract-empty",
     "note": "A model asks for an object without fields, and the agent submits one.",
     "fixture": "zeptos/agents-contract-empty.json",

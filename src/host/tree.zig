@@ -144,6 +144,8 @@ pub const Config = struct {
     named: ?NamedHands = null,
     /// The hands that the children's `run_on_hand` calls reach. The settings then offer the tool.
     offload: ?drive.Remote.Named = null,
+    /// The host tools that the children's loops run. The settings then offer them.
+    host_tools: ?drive.HostTools = null,
 };
 
 /// What a host knows of a model: its context window in tokens, or 0, and its price
@@ -963,6 +965,7 @@ pub const Tree = struct {
         live.host.queue.permit = t.config.permit;
         live.host.queue.hooks = t.config.hooks;
         live.host.queue.offload = t.config.offload;
+        live.host.queue.host_tools = t.config.host_tools;
         if (live.host.queue.offload) |*named| named.agent = true;
         if (t.config.hand) |h| {
             live.host.queue.hand = h.hand;

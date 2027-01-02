@@ -1371,7 +1371,9 @@
     // 16 KiB (2026-12-30, hook listeners).
     // Agents' calls to a second hand: 2,741,840 bytes on an orb, +1,024 against main (2,740,816),
     // plus 16 KiB (2027-01-01, a second hand).
-    .zeptos_chat_bytes = 2_758_224,
+    // Host tools that agents call: 2,763,472 bytes on CI at 97d17930, +7,680 against main, plus 16 KiB
+    // (2027-01-02, agents' host tools).
+    .zeptos_chat_bytes = 2_779_856,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -1512,7 +1514,9 @@
     // 16 KiB (2026-12-30, hook listeners).
     // Agents' calls to a second hand: 2,663,120 bytes on an orb, +1,024 against main (2,662,096),
     // plus 16 KiB (2027-01-01, a second hand).
-    .zeptos_gemini_bytes = 2_679_504,
+    // Host tools that agents call: 2,684,752 bytes on CI at 97d17930, +7,680 against main, plus 16 KiB
+    // (2027-01-02, agents' host tools).
+    .zeptos_gemini_bytes = 2_701_136,
     // The provider field of `spawn_agent`: 217,827 bytes, from 214,504 at 2324ff21, plus 256
     // (2026-12-30, lead providers).
     // Hooks on the gemini harness, which this build left out before: 222,768 bytes on an orb, from

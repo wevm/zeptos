@@ -79,6 +79,8 @@ pub const Queue = struct {
     hand_context: HandContext = .{},
     /// The hands that a `run_on_hand` call of this loop reaches. The loop needs `hand` too.
     offload: ?Remote.Named = null,
+    /// The host tools that this loop runs, before the hand or the workspace.
+    host_tools: ?HostTools = null,
     remote: Remote = .{},
     /// Where Code Mode cells run. Without it every cell fails.
     cells: ?*Cells = null,
@@ -242,10 +244,10 @@ pub const Queue = struct {
                     continue;
                 }
                 if (try self.timers.fireDue(e, net.io)) continue;
-                if (comptime engine.serves(.codex)) if (self.remote.busy()) {
-                    try self.remote.finish(e, callDeadline(net.io, &self.timers, self.listens()));
+                if (self.remote.busy()) {
+                    try self.awaitRemote(e, net.io, workspace);
                     continue;
-                };
+                }
                 if (self.held) |id| {
                     const ws = workspace.?;
                     if (try pushNotices(e, ws) > 0 or !ws.busy()) {
@@ -275,6 +277,12 @@ pub const Queue = struct {
             }
             if (self.listens() and !self.model.ready(net, &self.items, self.head)) continue;
             const op = self.items.items[self.head];
+            if (try self.full(op)) {
+                // The call keeps its place, and the loop goes on reading mail and cancels.
+                if (!try self.timers.fireDue(e, net.io))
+                    try self.awaitRemote(e, net.io, workspace);
+                continue;
+            }
             self.head += 1;
             defer op.free(self.gpa);
             switch (op.header.kind) {
@@ -311,6 +319,7 @@ pub const Queue = struct {
                         try e.complete(op.header.id, @intFromBool(reply.err), reply.text);
                         continue;
                     };
+                    if (self.host_tools) |tools| if (try self.hostCall(tools, op)) continue;
                     if (comptime engine.serves_mcp) if (self.mcp) |m| if (try self.mcpCall(
                         e,
                         m,
@@ -388,6 +397,53 @@ pub const Queue = struct {
         }
         self.items.clearRetainingCapacity();
         self.head = 0;
+    }
+
+    /// Answers the calls of `remote` and `calls` that ended, or waits for one of `remote`, for the
+    /// earliest timer, or for the next look at the mail.
+    fn awaitRemote(
+        self: *Queue,
+        e: *engine.Engine,
+        io: std.Io,
+        workspace: ?*Workspace,
+    ) engine.Error!void {
+        // A host tool runs beside the workspace's calls.
+        if (self.calls.len > 0 and try self.calls.finishEnded(e, workspace.?)) return;
+        try self.remote.finish(e, callDeadline(io, &self.timers, self.listens()));
+    }
+
+    /// Whether `op`, the next operation, calls a hand or a host tool while `remote` has no room.
+    fn full(self: *Queue, op: Pending) error{OutOfMemory}!bool {
+        if (op.header.kind != .tool or self.remote.calls() < max_running) return false;
+        if (cancelled(self.items.items[self.head + 1 ..], op.header.id)) return false;
+        if (self.agent != null and agentTool(op.payload)) return false;
+        if (self.hand != null) return true;
+        const tools = self.host_tools orelse return false;
+        return self.offers(tools, op);
+    }
+
+    /// Whether `op` calls one of `tools`.
+    fn offers(self: *Queue, tools: HostTools, op: Pending) error{OutOfMemory}!bool {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const call = parseCall(arena.allocator(), op.payload) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => false,
+        };
+        return tools.offers(tools.ctx, call.name);
+    }
+
+    /// Starts tool operation `op` beside the loop when it calls one of `tools`, and returns whether
+    /// it did. `full` left room.
+    fn hostCall(
+        self: *Queue,
+        tools: HostTools,
+        op: Pending,
+    ) engine.Error!bool {
+        if (!try self.offers(tools, op)) return false;
+        std.debug.assert(self.remote.calls() < max_running);
+        try self.remote.launch(.{ .host = tools }, self.hand_context, op.header.id, op.payload, .{});
+        return true;
     }
 
     /// Performs cell operation `op`. Only the claude and codex harnesses run cells, so a build
@@ -514,10 +570,11 @@ pub const Queue = struct {
         const call = parseCall(arena.allocator(), payload) catch |err|
             return e.complete(id, 1, try callText(err));
         std.debug.assert(call.name.len > 0);
-        const U = union(enum) { done: bool, tick: std.Io.Cancelable!void };
+        const U = union(enum) { done: ?[]const u8, tick: std.Io.Cancelable!void };
         var buffer: [2]U = undefined;
         var select: std.Io.Select(U) = .init(permit.io, &buffer);
-        select.concurrent(.done, Permit.answer, .{ permit, call }) catch
+        const session_id = self.hand_context.session_id;
+        select.concurrent(.done, Permit.answer, .{ permit, arena.allocator(), session_id, call }) catch
             return e.complete(id, 1, "zeptos has no thread to ask on, so this call was denied.");
         defer select.cancelDiscard();
         while (true) {
@@ -525,10 +582,8 @@ pub const Queue = struct {
             select.concurrent(.tick, std.Io.sleep, .{ permit.io, tick, .awake }) catch {};
             // A cancelation of the wait leaves the question unanswered and is passed on.
             const first = select.await() catch return permit.io.recancel();
-            if (first == .done) {
-                const text = if (first.done) "" else "The user denied this tool call.";
-                return e.complete(id, @intFromBool(!first.done), text);
-            }
+            if (first == .done)
+                return e.complete(id, @intFromBool(first.done != null), first.done orelse "");
             // A cancel, a steer, or a yield reaches the engine during the question, also from the
             // agent that started this one.
             try self.checkYield(e, permit.io);
@@ -615,15 +670,46 @@ pub const Hooks = struct {
     ) error{OutOfMemory}![]const u8,
 };
 
-/// Asks a person whether each call that `ask` mode gates may run.
+/// The tools of an SDK client that the agents of a tree call from their own threads.
+pub const HostTools = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    ctx: *anyopaque,
+    /// Whether an agent can call the tool `name`.
+    offers: *const fn (ctx: *anyopaque, name: []const u8) bool,
+    /// Runs the call `payload` of the agent whose session is `session_id`. The result borrows
+    /// `arena`. Called on a task of its own, which a cancel cancels.
+    run: *const fn (
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        payload: []const u8,
+    ) error{ OutOfMemory, Canceled }!Result,
+
+    pub const Result = struct { text: []const u8, failed: bool };
+};
+
+/// Asks whether each call that `ask` mode gates may run.
 pub const Permit = struct {
     io: std.Io,
     ctx: *anyopaque,
-    /// Agent threads call it too, so it must be safe to call from several threads at once.
-    call: *const fn (ctx: *anyopaque, call: Call) bool,
+    /// Returns null to allow the call of the session `session_id`, or the reason it is denied,
+    /// which the model reads and which may borrow `arena`. Agent threads call it too, so it must
+    /// be safe to call from several threads at once.
+    call: *const fn (
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        call: Call,
+    ) ?[]const u8,
 
-    fn answer(permit: Permit, call: Call) bool {
-        return permit.call(permit.ctx, call);
+    fn answer(
+        permit: Permit,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        call: Call,
+    ) ?[]const u8 {
+        return permit.call(permit.ctx, arena, session_id, call);
     }
 };
 
@@ -777,13 +863,14 @@ fn lostCellText(
 
 const RemoteResult = struct { status: u32 = 1, text: []const u8 };
 
-/// The calls of one session that run on its hand, side by side. Each waits for its reply on a task
-/// of its own, off the engine thread, so a cell can yield, wait or terminate during a long action.
+/// The calls of one session that run on its hand or in its host's tools, side by side. Each waits
+/// for its reply on a task of its own, off the engine thread, so a cell can yield, wait or terminate
+/// during a long action.
 pub const Remote = struct {
     const Job = struct {
         arena: std.heap.ArenaAllocator,
         remote: *Remote,
-        hand: *Hand,
+        where: Where,
         context: HandContext,
         id: u64,
         /// A cell's call, whose ack waits until the journal holds the result.
@@ -800,20 +887,58 @@ pub const Remote = struct {
         fn run(job: *Job) engine.Error!RemoteResult {
             defer {
                 job.done.store(true, .release);
-                job.remote.ended.set(job.hand.io);
+                job.remote.ended.set(job.where.io());
             }
-            if (job.named) |named| return offload(job, named);
-            if (job.cell) |limits| return cellStep(job, limits);
-            return handTool(job.arena.allocator(), job.hand, job.context, job.payload, .{
-                .ack = if (job.nested) &job.ack else null,
-                .lease = &job.remote.lease,
-            });
+            switch (job.where) {
+                .host => |tools| return hostTool(job, tools),
+                .hand => |h| {
+                    if (comptime !engine.serves(.codex)) unreachable;
+                    if (job.named) |named| return offload(job, h, named);
+                    if (job.cell) |limits| return cellStep(job, h, limits);
+                    return handTool(job.arena.allocator(), h, job.context, job.payload, .{
+                        .ack = if (job.nested) &job.ack else null,
+                        .lease = &job.remote.lease,
+                    });
+                },
+            }
+        }
+
+        fn hostTool(job: *Job, tools: HostTools) engine.Error!RemoteResult {
+            const result = tools.run(
+                tools.ctx,
+                job.arena.allocator(),
+                job.context.session_id,
+                job.payload,
+            ) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                // A cancel drops the answer. Without one, the tool failed by itself.
+                error.Canceled => .{ .text = @errorName(err) },
+            };
+            return .{ .status = @intFromBool(result.failed), .text = result.text };
         }
 
         fn free(job: *Job) void {
-            if (job.task) |*task| _ = task.cancel(job.hand.io) catch {};
+            if (job.task) |*task| _ = task.cancel(job.where.io()) catch {};
             job.arena.deinit();
-            job.hand.gpa.destroy(job);
+            job.where.gpa().destroy(job);
+        }
+    };
+
+    /// What runs a call.
+    const Where = union(enum) {
+        hand: *Hand,
+        host: HostTools,
+
+        fn io(self: Where) std.Io {
+            return switch (self) {
+                inline else => |w| w.io,
+            };
+        }
+
+        fn gpa(self: Where) std.mem.Allocator {
+            return switch (self) {
+                inline else => |w| w.gpa,
+            };
         }
     };
 
@@ -876,7 +1001,7 @@ pub const Remote = struct {
         } else &self.cells[0];
         entry.* = .{ .slot = slot, .op = id };
         self.reached = true;
-        try self.launch(h, context, id, payload, .{ .cell = limits });
+        try self.launch(.{ .hand = h }, context, id, payload, .{ .cell = limits });
     }
 
     /// Forgets the cell that operation `op` last drove, and returns whether one was.
@@ -914,7 +1039,7 @@ pub const Remote = struct {
         named: ?Named,
     ) !void {
         std.debug.assert(self.calls() < max_running);
-        return self.launch(h, context, header.id, payload, .{
+        return self.launch(.{ .hand = h }, context, header.id, payload, .{
             .nested = header.flags == engine.nested_flag,
             .named = named,
         });
@@ -922,17 +1047,19 @@ pub const Remote = struct {
 
     fn launch(
         self: *Remote,
-        h: *Hand,
+        where: Where,
         context: HandContext,
         id: u64,
         payload: []const u8,
         kind: struct { nested: bool = false, named: ?Named = null, cell: ?Cells.Limits = null },
     ) error{OutOfMemory}!void {
-        const job = try h.gpa.create(Job);
+        const gpa = where.gpa();
+        const io = where.io();
+        const job = try gpa.create(Job);
         job.* = .{
-            .arena = .init(h.gpa),
+            .arena = .init(gpa),
             .remote = self,
-            .hand = h,
+            .where = where,
             .context = context,
             .id = id,
             .nested = kind.nested,
@@ -941,10 +1068,10 @@ pub const Remote = struct {
         };
         errdefer job.free();
         job.payload = try job.arena.allocator().dupe(u8, payload);
-        try self.jobs.append(h.gpa, job);
+        try self.jobs.append(gpa, job);
         // `async` runs the call on this thread once the process has more busy tasks than processors,
         // and the loop then reads no steer and no cancel until the call ends.
-        job.task = h.io.concurrent(Job.run, .{job}) catch h.io.async(Job.run, .{job});
+        job.task = io.concurrent(Job.run, .{job}) catch io.async(Job.run, .{job});
     }
 
     /// Answers every call that ended, and waits for one to end first when none has. The results
@@ -955,7 +1082,7 @@ pub const Remote = struct {
         until: ?std.Io.Clock.Timestamp,
     ) engine.Error!void {
         std.debug.assert(self.busy());
-        const io = self.jobs.items[0].hand.io;
+        const io = self.jobs.items[0].where.io();
         self.ended.reset();
         if (try self.finishEnded(e)) return;
         const timeout: std.Io.Timeout = if (until) |t| .{ .deadline = t } else .none;
@@ -978,12 +1105,12 @@ pub const Remote = struct {
             }
             any = true;
             defer self.stop(job.id);
-            const result = try job.task.?.await(job.hand.io);
+            const result = try job.task.?.await(job.where.io());
             job.task = null;
             const ack = job.ack;
             if (job.cell != null and result.status != 0) _ = self.forgetCell(job.id);
             if (ack) |a| if (e.journal_on) try self.pending.append(
-                job.hand.gpa,
+                job.where.gpa(),
                 .{ .op = job.id, .ack = a },
             );
             try e.complete(job.id, result.status, result.text);
@@ -1007,7 +1134,7 @@ pub const Remote = struct {
         for (self.jobs.items, 0..) |job, i| {
             if (job.id != id) continue;
             _ = self.jobs.orderedRemove(i);
-            if (!self.busy()) self.jobs.clearAndFree(job.hand.gpa);
+            if (!self.busy()) self.jobs.clearAndFree(job.where.gpa());
             return job.free();
         }
     }
@@ -1021,7 +1148,7 @@ pub const Remote = struct {
 
 /// Runs a `run_on_hand` call: `core.offload` decides each step, and each is an `sh.command` on the
 /// turn's hand or on the named one. The reply borrows the job's arena.
-fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
+fn offload(job: *Remote.Job, own: *Hand, named: Remote.Named) engine.Error!RemoteResult {
     const steps = core.offload;
     const arena = job.arena.allocator();
     const call = parseCall(arena, job.payload) catch |err| return .{ .text = try callText(err) };
@@ -1030,28 +1157,28 @@ fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
     if (std.mem.eql(u8, input.hand, named.own)) return .{ .text = steps.own_hand };
     const there = try named.resolve(named.ctx, input.hand) orelse
         return .{ .text = steps.unknown_hand };
-    std.debug.assert(there != job.hand);
+    std.debug.assert(there != own);
     if (named.agent) there.beginCall() else there.beginTurn();
     defer if (named.agent) there.endCall();
     var key: u64 = undefined;
-    job.hand.io.random(std.mem.asBytes(&key));
+    own.io.random(std.mem.asBytes(&key));
     var run: steps.Call = .init(arena, .{
         .command = input.command,
         .hand = input.hand,
-        .here = job.hand.workspace orelse "",
+        .here = own.workspace orelse "",
         .there = there.workspace orelse "",
         .key = key,
     });
     // Each holds one piece of a pack at a time: a step's input, and the reply to it.
-    var asked: std.heap.ArenaAllocator = .init(job.hand.gpa);
+    var asked: std.heap.ArenaAllocator = .init(own.gpa);
     defer asked.deinit();
-    var answered: std.heap.ArenaAllocator = .init(job.hand.gpa);
+    var answered: std.heap.ArenaAllocator = .init(own.gpa);
     defer answered.deinit();
     var step = try run.next(asked.allocator(), "", false);
     var count: u32 = 0;
     while (step == .call) : (count += 1) {
         _ = answered.reset(.retain_capacity);
-        const hand = if (step.call.side == .here) job.hand else there;
+        const hand = if (step.call.side == .here) own else there;
         const reply = try handCall(answered.allocator(), hand, job.context, .{
             .id = try answered.allocator().print("{s}-{d}", .{ call.id, count }),
             .name = "sh.command",
@@ -1068,11 +1195,10 @@ fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
 
 /// Runs one cell operation in the hand's sandbox: its payload goes out in pieces, and its report
 /// comes back in pieces. A hand that fails ends the cell, since the sandbox held its state.
-fn cellStep(job: *Remote.Job, limits: Cells.Limits) engine.Error!RemoteResult {
-    const h = job.hand;
+fn cellStep(job: *Remote.Job, h: *Hand, limits: Cells.Limits) engine.Error!RemoteResult {
     const arena = job.arena.allocator();
     var message: []const u8 = "";
-    const report = cellReport(job, limits, &message) catch |err| {
+    const report = cellReport(job, h, limits, &message) catch |err| {
         const text = switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => interrupted: {
@@ -1097,10 +1223,10 @@ const max_resends = 8;
 /// The report of a cell operation, as the hand's sandbox wrote it.
 fn cellReport(
     job: *Remote.Job,
+    h: *Hand,
     limits: Cells.Limits,
     message: *[]const u8,
 ) hand_mod.Error!struct { status: u32, bytes: []const u8 } {
-    const h = job.hand;
     const standard = std.base64.standard;
     // Each holds one piece at a time.
     var scratch: std.heap.ArenaAllocator = .init(h.gpa);

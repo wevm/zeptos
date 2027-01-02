@@ -71,7 +71,8 @@ public struct Plugin: Sendable {
     public var stream: Stream?
     /// The MCP servers whose tools the plugin declares.
     public var servers: [McpServer]?
-    /// The tools the plugin declares, which `ops.tool` runs.
+    /// The tools the plugin declares, which `ops.tool` runs. Agents can call them too. In the Zig
+    /// SDK a tool opts in with `agents`, since its agents run on threads of their own.
     public var tools: [Tool]?
     /// The workspace that runs the harness's tools.
     public var workspace: Workspace?

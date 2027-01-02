@@ -100,6 +100,11 @@ pub const Tool = struct {
     /// Code Mode script that awaits the call does not yield. Without it, a call holds the session
     /// until it returns.
     waits: bool = false,
+    /// Whether the session's agents can call the tool too. An agent runs it from its own thread,
+    /// beside its other calls and those of other agents, so `run` must be safe to call from several
+    /// threads at once. A cancel cancels the task, as with `waits`. `ToolCall.session_id` then
+    /// names the agent. TypeScript and Swift offer agents every tool, since one thread runs them.
+    agents: bool = false,
     /// The MCP server in `Plugin.servers` that serves the tool, or empty. An MCP tool is named
     /// `mcp__<server>__<tool>`, and its call returns the server's `CallToolResult` as JSON in
     /// `Result.text`, which the harness frames as Claude Code or Codex CLI frames it.
@@ -131,7 +136,7 @@ pub const ToolCall = struct {
     /// The JSON the model wrote, without the whitespace it streamed between tokens, matching the
     /// tool's `input_schema`.
     input: []const u8,
-    /// The request the call belongs to.
+    /// The request the call belongs to, or empty for an agent's call.
     request_id: []const u8,
     /// The session whose agent made the call.
     session_id: []const u8,
