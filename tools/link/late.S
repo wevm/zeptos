@@ -1,5 +1,6 @@
 // The system functions that a library finds at their first call, on Apple silicon. tools/library.sh sends Blood's calls
-// of the names below here. A name belongs here if a plain turn does not call it and Zig's own code does not name it.
+// of the names below here, and tools/zembed.sh those of Zembed's library. A name belongs here if a plain turn does not
+// call it and Zig's own code does not name it.
 // The handler of a trap runs on a signal, where a lookup could block, so `_longjmp`, `write` and `_exit` stay out.
 #define LATE(name) l_zeptoscore.late.name
 #include "late.h"

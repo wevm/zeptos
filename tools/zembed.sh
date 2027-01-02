@@ -12,7 +12,9 @@ set -eu
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 commit=$(sed -n 's|.*wevm/zembed/archive/\([0-9a-f]\{40\}\)\.tar\.gz.*|\1|p' "$root/build.zig.zon")
 [ -n "$commit" ] || { echo "zembed: build.zig.zon pins no commit" >&2; exit 1; }
-home=${XDG_CACHE_HOME:-$HOME/.cache}/zeptos/zembed-$commit
+# A new compiler or step below builds them again.
+version=$(cd "$root/tools" && cat toolchain.sh zembed.sh link/late.h link/late.S | cksum | cut -d' ' -f1)
+home=${XDG_CACHE_HOME:-$HOME/.cache}/zeptos/zembed-$commit-$version
 out=$1
 shift
 mkdir -p "$home/libraries" "$out"
@@ -27,6 +29,23 @@ if [ -n "$missing" ] && [ -z "${ZEPTOS_ZEMBED:-}" ]; then
   exec lockf -k "$home/lock" "$0" "$out" "$@"
 fi
 
+# A Mac looks up each system function that a library names before a program starts. Those that a turn does not call
+# wait for their first call, as in tools/library.sh, until a release of Zembed does this itself.
+find_late() {
+  bin=${ZEPTOS_LLVM_BIN:-/usr/lib/llvm-22/bin}
+  work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-zembed.XXXXXX")
+  mkdir "$work/objects"
+  (cd "$work/objects" && "$bin/llvm-ar" x "$1" && chmod u+rw ./*)
+  [ "$(ls "$work/objects" | wc -l)" -eq "$("$bin/llvm-ar" t "$1" | wc -l)" ] || { echo "zembed: two objects share a name" >&2; exit 1; }
+  sed 's/l_zeptoscore\./l_zembedcore./' "$root/tools/link/late.S" >"$work/late.S"
+  sed -n 's/^late \(.*\)/_\1 l_zembedcore.late._\1/p' "$work/late.S" >"$work/names"
+  for object in "$work"/objects/*; do "$bin/llvm-objcopy" --redefine-syms="$work/names" "$object"; done
+  "$bin/clang" --target=arm64-apple-macosx14.0.0 -I "$root/tools/link" -c "$work/late.S" -o "$work/objects/late.o"
+  rm "$1"
+  "$bin/llvm-ar" rcsD "$1" "$work"/objects/*
+  rm -rf "$work"
+}
+
 for target; do
   for image in esnext web; do
     library=$home/libraries/zembedcore-$target-$image.a
@@ -40,6 +59,7 @@ for target; do
     if [ ! -f "$library" ]; then
       built=$("$home/source/tools/host.sh" lib "$target" "$image")
       cp "$built" "$library.partial"
+      [ "$target" != aarch64-apple-darwin ] || find_late "$library.partial"
       mv "$library.partial" "$library"
     fi
     ln -f "$library" "$out/" 2>/dev/null || cp "$library" "$out/"

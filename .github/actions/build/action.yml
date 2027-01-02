@@ -18,7 +18,7 @@ runs:
   using: composite
 
   steps:
-    # Zembed's libraries depend on its pinned commit alone, and the others on the kernel and its scripts.
+    # Zembed's libraries depend on its pinned commit and their scripts, and the others on the kernel and its scripts.
     - name: Hash sources
       id: sources
       env:
@@ -29,7 +29,7 @@ runs:
           git ls-files -s tools/ci/install.sh tools/toolchain.sh
           if [[ $OUTPUTS == zembed* ]]; then
             grep wevm/zembed build.zig.zon
-            git ls-files -s tools/zembed.sh
+            git ls-files -s tools/zembed.sh tools/link/late.h tools/link/late.S
           else
             git ls-files -s src workspace.blood package.lock tools/built.sh tools/library.sh tools/link tools/wasm |
               grep -v '_tests\.blood$'
