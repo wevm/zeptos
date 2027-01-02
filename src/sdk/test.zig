@@ -11796,10 +11796,12 @@ fn refuse(opened: []const u8) void {
 /// A tool that waits for `ms`, and notes a cancel.
 const Waiter = struct {
     ms: u32,
+    started: std.atomic.Value(bool) = .init(false),
     cancelled: bool = false,
 
     fn run(ctx: ?*anyopaque, _: zeptos.plugin.ToolCall) anyerror!zeptos.plugin.Result { // tidy: vtable
         const self: *Waiter = @ptrCast(@alignCast(ctx.?));
+        self.started.store(true, .release);
         io.sleep(.fromMilliseconds(self.ms), .awake) catch |err| {
             self.cancelled = true;
             return err;
@@ -11912,4 +11914,217 @@ test "a host tool that waits stops with the script that started it" {
         answered = true;
     };
     try testing.expect(answered);
+}
+
+/// A host tool for agents. It notes who called, and holds each call until `together` calls run.
+const AgentTool = struct {
+    together: u32 = 1,
+    /// Each call then waits for this file of `dir` too.
+    after: ?[]const u8 = null,
+    dir: std.Io.Dir = .cwd(),
+    mutex: std.Io.Mutex = .init,
+    arrived: std.Io.Condition = .init,
+    running: u32 = 0,
+    /// Each call as `<session id> <input>`.
+    calls: std.ArrayList([]const u8) = .empty,
+    arena: std.mem.Allocator,
+
+    fn run(
+        ctx: ?*anyopaque,
+        call: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *AgentTool = @ptrCast(@alignCast(ctx.?));
+        {
+            try self.mutex.lock(io);
+            defer self.mutex.unlock(io);
+            if (call.request_id.len != 0) return error.NamesARequest;
+            const line = try self.arena.print("{s} {s}", .{ call.session_id, call.input });
+            try self.calls.append(self.arena, line);
+            self.running += 1;
+            self.arrived.broadcast(io);
+            while (self.running < self.together) try self.arrived.wait(io, &self.mutex);
+        }
+        if (self.after) |name| for (0..1000) |_| {
+            if (self.dir.access(io, name, .{})) break else |_| {}
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.TestTimeout;
+        return .{ .text = "Sunny, 21C" };
+    }
+
+    fn plugin(self: *AgentTool) zeptos.Plugin {
+        return zeptos.plugins.tool(.{
+            .name = "weather",
+            .description = "Returns the weather in a city.",
+            .run = .{ .ctx = self, .call = run },
+            .agents = true,
+        });
+    }
+};
+
+test "agents on every harness call a marked host tool at once, each as its own session" {
+    // `agents-host-tool.json`: an agent for each harness calls `weather`, then submits.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "record" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-tool.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const url = mock.url();
+    const base = try arena.print("{s}/v1", .{url});
+    // No call returns before all five run, so a loop that held another's agent would never end.
+    var shared: AgentTool = .{ .arena = arena, .together = 5 };
+    var own: Waiter = .{ .ms = 0 };
+    var hidden = own.plugin();
+    hidden.id = "root_only";
+    hidden.tool.?.name = "root_only";
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(.{ .api_key = "k", .base_url = url }),
+            zeptos.providers.openai(.{ .api_key = "k", .base_url = url }),
+            zeptos.providers.xai(.{ .api_key = "k", .base_url = base }),
+            zeptos.providers.google(.{ .api_key = "k", .base_url = url }),
+            zeptos.providers.from(.{
+                .id = "gateway",
+                .base_url = base,
+                .api_key = "k",
+                .protocol = .@"openai-chat-completions",
+            }),
+        },
+        .plugins = &.{ zeptos.plugins.workspace(.{ .root = work }), shared.plugin(), hidden },
+    });
+    defer client.deinit();
+    // The google provider names no `gemini` harness, so its agent takes the session's.
+    const session = try client.session(.{
+        .harness = .gemini,
+        .model = "gemini-3.8-flash",
+        .provider = "google",
+        .max_depth = 1,
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    const child = session.child();
+    const Row = struct { harness: zeptos.Session.Harness, provider: ?[]const u8, model: ?[]const u8 };
+    const rows = [_]Row{
+        .{ .harness = .claude, .provider = "anthropic", .model = "custom-claude" },
+        .{ .harness = .codex, .provider = "openai", .model = "acme-gpt" },
+        .{ .harness = .grok, .provider = "xai", .model = "grok-4.7" },
+        .{ .harness = .gemini, .provider = null, .model = null },
+        .{ .harness = .generic, .provider = "gateway", .model = "acme-chat" },
+    };
+    for (rows) |row| {
+        const node = try child.create(arena, .{
+            .request_id = @tagName(row.harness),
+            .prompt = try arena.print("Ask on {t}.", .{row.harness}),
+            .completion = .host,
+            .model = row.model,
+            .provider = row.provider,
+        });
+        try testing.expectEqual(row.harness, node.harness);
+    }
+    while (try session.next()) |_| {}
+    try testing.expectEqual(5, shared.calls.items.len);
+    const nodes = try child.list(arena, .{});
+    for (rows, nodes) |row, node| {
+        try testing.expectEqual(.completed, node.status);
+        const city = try arena.print("\"{t}\"", .{row.harness});
+        for (shared.calls.items) |call| {
+            if (!std.mem.startsWith(u8, call, node.session_id)) continue;
+            try testing.expect(std.mem.indexOf(u8, call, city) != null);
+            break;
+        } else return error.TestUnexpectedCaller;
+    }
+    var told: u32 = 0;
+    for (0..15) |i| {
+        const path = try arena.print("record/req-{d}.json", .{i});
+        const request = try tmp.dir.readFileAlloc(io, path, arena, .limited(1 << 22));
+        try testing.expect(std.mem.indexOf(u8, request, "Returns the weather in a city.") != null);
+        try testing.expect(std.mem.indexOf(u8, request, "root_only") == null);
+        if (std.mem.indexOf(u8, request, "Sunny, 21C") != null) told += 1;
+    }
+    // The second and the third request of each agent hold the result.
+    try testing.expectEqual(10, told);
+}
+
+test "an agent's script runs Bash to its end while a marked host tool still waits" {
+    // `agents-host-tool-cell.json`: the script starts `weather`, awaits `echo quick`, then makes the
+    // file `quick`, which the tool waits for.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "record" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    const command = try arena.print("{s} hand --stdio -C {s} 2>/dev/null", .{ zeptos_bin, work });
+    const places = [_]zeptos.Plugin{
+        zeptos.plugins.workspace(.{ .root = work }),
+        zeptos.plugins.hand(.{ .command = command, .root = work }),
+        zeptos.plugins.hand(.{ .cells = .hand, .command = command, .root = work }),
+    };
+    for (places, 0..) |place, i| {
+        const record = try arena.print("{s}/../record/{d}", .{ work, i });
+        try std.Io.Dir.cwd().createDirPath(io, record);
+        var mock: Mock = try .startIn("script", "zeptos/agents-host-tool-cell.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var work_dir = try tmp.dir.openDir(io, "work", .{});
+        defer work_dir.close(io);
+        work_dir.deleteFile(io, "quick") catch |err| try testing.expectEqual(error.FileNotFound, err);
+        var tool: AgentTool = .{ .arena = arena, .after = "quick", .dir = work_dir };
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{ place, tool.plugin(), zeptos.plugins.codeMode() },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .model = "custom-claude", .max_depth = 1 });
+        defer session.deinit();
+        const child = session.child();
+        _ = try child.create(arena, .{
+            .prompt = "Ask.",
+            .completion = .host,
+        });
+        while (try session.next()) |_| {}
+        try testing.expectEqual(.completed, (try child.list(arena, .{}))[0].status);
+        const second = (try bodiesNamed(arena, record))[1];
+        try testing.expect(std.mem.indexOf(u8, second, "quick then Sunny, 21C") != null);
+    }
+}
+
+test "a close stops an agent while it waits for a marked host tool" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    // Far longer than the test may take.
+    var tool: Waiter = .{ .ms = 60_000 };
+    var plugin = tool.plugin();
+    plugin.tool.?.agents = true;
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{ zeptos.plugins.workspace(.{ .root = work }), plugin },
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .model = "custom-claude",
+        .max_depth = 1,
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    _ = try session.child().create(arena, .{ .prompt = "Ask on claude.", .completion = .host });
+    for (0..1000) |_| {
+        if (tool.started.load(.acquire)) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+    const stopped: std.Io.Timestamp = .now(io, .awake);
+    try session.child().close(1);
+    try testing.expect(stopped.untilNow(io, .awake).toMilliseconds() < 10_000);
+    try testing.expect(tool.cancelled);
 }

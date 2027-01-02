@@ -1503,6 +1503,13 @@ pub const Session = struct {
                 .context = &self.hand_context,
             } else null,
             .offload = if (client.offload != null) .{ .ctx = self, .resolve = resolveHand } else null,
+            .host_tools = .{
+                .gpa = gpa,
+                .io = io,
+                .ctx = self,
+                .offers = offersAgent,
+                .run = runAgentTool,
+            },
         });
         errdefer if (self.agents) |t| t.destroy();
         if (self.agents) |t| if (self.workspace) |*w| t.watchRoot(w);
@@ -3165,8 +3172,8 @@ pub const Session = struct {
     }
 
     /// Sends the session's settings, and returns those an agent's session shares: without the
-    /// closing brace, the session id, the journal flag, or the plugin tools, which only this
-    /// session's host runs. They live as long as the session.
+    /// closing brace, the session id, the journal flag, or the plugin tools that agents cannot call.
+    /// They live as long as the session.
     fn openSettings(
         self: *Session,
         options: Options,
@@ -3190,15 +3197,14 @@ pub const Session = struct {
         return self.agentSettings(prefix);
     }
 
-    /// `shared` with the one client tool that an agent's own loop runs, `run_on_hand`.
+    /// `shared` with the plugin tools that an agent's own loop runs: those that `agents` marks, and
+    /// `run_on_hand`.
     fn agentSettings(self: *Session, shared: []const u8) error{OutOfMemory}![]const u8 {
-        const o = self.client.offload orelse return shared;
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
-        bytes.writer.print("{s},\"tools\":[", .{shared}) catch return error.OutOfMemory;
-        var json: std.json.Stringify = .{ .writer = &bytes.writer };
-        writeTool(&json, o.tool.name, &o.tool) catch return error.OutOfMemory;
-        bytes.writer.writeByte(']') catch return error.OutOfMemory;
+        bytes.writer.writeAll(shared) catch return error.OutOfMemory;
+        writeTools(&bytes.writer, self.client, .agents) catch return error.OutOfMemory;
+        if (bytes.written().len == shared.len) return shared;
         return self.data.allocator().dupe(u8, bytes.written());
     }
 
@@ -3260,21 +3266,37 @@ pub const Session = struct {
         try w.writeAll(",\"session_id\":");
         try std.json.Stringify.value(self.id, .{}, w);
         if (self.client.options.store != null) try w.writeAll(",\"journal\":true");
-        if (self.client.tools.count() != 0) {
-            try w.writeAll(",\"tools\":");
+        try writeTools(w, self.client, .session);
+        try w.writeByte('}');
+    }
+
+    const Callers = enum { session, agents };
+
+    /// Writes the plugin tools that `callers` can call and the MCP servers that serve them, each
+    /// after a comma. Nothing without one.
+    fn writeTools(
+        w: *std.Io.Writer,
+        client: *const Client,
+        callers: Callers,
+    ) std.Io.Writer.Error!void {
+        var tools = false;
+        // In plugin order, then the defaults that joined, as the model sees them.
+        for (client.routes.items) |r| {
+            if (callers == .agents and !client.sharesTool(r)) continue;
+            try w.writeAll(if (tools) "," else ",\"tools\":[");
+            tools = true;
             var json: std.json.Stringify = .{ .writer = w };
-            try json.beginArray();
-            // In plugin order, then the defaults that joined, as the model sees them.
-            for (self.client.routes.items) |r| {
-                try writeTool(&json, r.name, r.tool);
-            }
-            try json.endArray();
+            try writeTool(&json, r.name, r.tool);
         }
+        if (tools) try w.writeByte(']');
         var servers = false;
         for ([_][]const plugin.Plugin{
-            self.client.options.plugins,
-            self.client.options.defaults,
+            client.options.plugins,
+            client.options.defaults,
         }) |list| for (list) |p| for (p.servers) |server| {
+            if (callers == .agents) for (p.tools) |tool| {
+                if (tool.agents and std.mem.eql(u8, tool.server, server.name)) break;
+            } else continue;
             try w.writeAll(if (servers) "," else ",\"servers\":[");
             servers = true;
             var json: std.json.Stringify = .{ .writer = w };
@@ -3286,7 +3308,6 @@ pub const Session = struct {
             try json.endObject();
         };
         if (servers) try w.writeByte(']');
-        try w.writeByte('}');
     }
 
     /// Writes `tool` as the model sees it, under `name`.
@@ -4004,6 +4025,27 @@ pub const Session = struct {
             },
             error.OutOfMemory => |e| return e,
         };
+        return .{ .text = result.text, .failed = result.is_error };
+    }
+
+    /// `host.drive.HostTools.offers`. `run_on_hand` runs on the hands instead.
+    fn offersAgent(ctx: *anyopaque, name: []const u8) bool {
+        const self: *const Session = @ptrCast(@alignCast(ctx));
+        const r = self.client.route(name) orelse return false;
+        return r.tool.agents;
+    }
+
+    /// `host.drive.HostTools.run`, on a task of the agent's loop.
+    fn runAgentTool(
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        payload: []const u8,
+    ) error{ OutOfMemory, Canceled }!host.drive.HostTools.Result {
+        const self: *Session = @ptrCast(@alignCast(ctx));
+        // The agent's loop read the same payload, so only memory can run out here.
+        const call = parseCall(arena, payload, "", session_id) catch return error.OutOfMemory;
+        const result = try self.runPluginTool(self.client.route(call.name).?, call);
         return .{ .text = result.text, .failed = result.is_error };
     }
 

@@ -58,7 +58,11 @@ export type Configuration = {
   stream?: Stream | undefined
   /** The MCP servers whose tools `tools` holds. A tool names its server in `server`. */
   servers?: readonly McpServer[] | undefined
-  /** Tools the model can call, after the harness's own. The plugin's `ops.tool` runs them. */
+  /**
+   * Tools the model can call, after the harness's own. The plugin's `ops.tool` runs them. Agents
+   * can call them too. In the Zig SDK a tool opts in with `agents`, since its agents run on threads
+   * of their own.
+   */
   tools?: readonly Tool[] | undefined
   /**
    * The workspace that runs the harness's own tools, such as the claude harness's Read and Bash,

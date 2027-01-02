@@ -935,6 +935,8 @@ fn run(
         ) orelse return error.UnknownEffect,
         .server = spec.server,
         .waits = spec.waits,
+        // TypeScript and Swift offer agents every tool.
+        .agents = true,
     };
     var plugins: std.ArrayList(zeptos.Plugin) = .empty;
     // A hand serves the workspace itself, so the root's files reach it through the hand.

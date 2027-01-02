@@ -279,6 +279,11 @@ pub const Client = struct {
         return r.plugin == &o.plugin;
     }
 
+    /// Whether the agents of a session can call the tool of `r`.
+    pub fn sharesTool(self: *const Client, r: Route) bool {
+        return r.tool.agents or self.offloads(r.name);
+    }
+
     /// Routes `tool` of `p`, by its own name or, for a namespaced plugin, `<id>__<name>`.
     fn addTool(self: *Client, p: *const plugin.Plugin, tool: *const plugin.Tool) InitError!void {
         if (tool.run == null and p.run == null) return error.MissingRun;

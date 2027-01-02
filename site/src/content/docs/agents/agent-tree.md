@@ -47,6 +47,10 @@ Claude uses the same tools directly and in [Code Mode](/docs/tools/code-mode). `
 
 For existing integrations, replace `role` and `task` with `prompt`. Host-created [child sessions](/docs/agents/child-sessions) use `background` and `foreground` in place of `assignment` and `conversation`.
 
+## Share the host's tools
+
+An agent can also call the plugins' tools, and `sessionId` then names the agent. In Zig, agents run on threads of their own, so each tool opts in with `agents = true`. See [host tools](/docs/tools/host-tools-and-permissions).
+
 ## Limit concurrent work
 
 Set [maxDrives](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/drives.ts) to cap concurrent agents. Enable [relativeAddressing](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/relatives.ts) to message `"parent"` or list agents by kinship. The [CLI](/docs/reference/command-line) runs the same tree.

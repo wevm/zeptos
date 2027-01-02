@@ -148,6 +148,8 @@ pub const ToolOptions = struct {
     effect: plugin.Effect = .external,
     /// Whether a call lasts until its work ends, without `actions`, as `plugin.Tool.waits`.
     waits: bool = false,
+    /// Whether agents can call the tool too, as `plugin.Tool.agents`.
+    agents: bool = false,
     /// Runs each call of the tool, needed without `actions`.
     run: ?plugin.Run = null,
 };
@@ -171,6 +173,7 @@ pub fn tool(options: ToolOptions) plugin.Plugin {
         .input_schema = options.input_schema,
         .effect = options.effect,
         .waits = options.waits,
+        .agents = options.agents,
         .run = options.run,
     } };
 }

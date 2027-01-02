@@ -1592,6 +1592,8 @@ for (const child of session.child.list()) {
 
 `agentLabels` lists the labels that the model may give an agent it starts, and `child.label` returns the one it chose, so a host can tell kinds of agents apart ([`labels.ts`](./bindings/ts/examples/labels.ts), [`labels.zig`](./examples/labels.zig), [`Labels`](./bindings/swift/Examples/Labels/main.swift)).
 
+An agent can also call the plugins' tools, and `sessionId` then names the agent. In Zig, agents run on threads of their own, so each tool opts in with `agents = true`.
+
 `relativeAddressing` lets an agent message `"parent"` and list agents by kinship, `maxDrives` caps the number of agents that run at once, and `session.child.send` sends one agent a prompt. `zeptos exec --max-depth N` runs the same tree. Examples: [`agents.ts`](./bindings/ts/examples/agents.ts), [`relatives.ts`](./bindings/ts/examples/relatives.ts), [`drives.ts`](./bindings/ts/examples/drives.ts), [`messages.ts`](./bindings/ts/examples/messages.ts), their `.zig` twins in [`examples/`](./examples), and the Swift [`Agents`](./bindings/swift/Examples/Agents/main.swift), [`Relatives`](./bindings/swift/Examples/Relatives/main.swift), [`Drives`](./bindings/swift/Examples/Drives/main.swift), and [`Messages`](./bindings/swift/Examples/Messages/main.swift).
 
 ### Agents on other providers
