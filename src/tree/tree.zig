@@ -58,6 +58,9 @@
 //!   message id, as the bare prompt. A delegate message to the root is refused, since nothing
 //!   manages it. `list_agents` lists the root first, as foreground agent 0, and lists the
 //!   caller under `include_self` whatever its status.
+//! - The log holds each message until the turn that read it ends. A restart posts the ones that the
+//!   target's journal does not hold. A message that a failed turn did not read goes out again under
+//!   `agent-message-N~M`, where M counts the attempts.
 const std = @import("std");
 const core = @import("core");
 
@@ -164,6 +167,38 @@ pub const Mail = union(enum) {
     }
 };
 
+/// A message whose target has not read it, as the log keeps it. The target's row holds it, and the
+/// sender's holds one to the root, which has no row.
+const Unread = struct {
+    id: u64,
+    to: Id,
+    prompt: []u8,
+    peer: bool,
+    /// It joins a running turn, also after a restart.
+    urgent: bool,
+    state: enum {
+        /// It waits in the mail or behind the running turn.
+        waiting,
+        /// The running turn took it as a steer. A turn that ends without reading it drops it.
+        steered,
+        /// The running turn read it. The engine reports that before its journal holds it, so the
+        /// log keeps the message until the turn ends.
+        read,
+    } = .waiting,
+    /// How many turns dropped it. Each new attempt needs a request id of its own.
+    tries: u32 = 0,
+
+    /// The request id of the current attempt.
+    fn request(u: Unread, buf: *[48]u8) []const u8 {
+        return (if (u.tries == 0)
+            std.fmt.bufPrint(buf, message_prefix ++ "{d}", .{u.id})
+        else
+            std.fmt.bufPrint(buf, message_prefix ++ "{d}~{d}", .{ u.id, u.tries })) catch unreachable;
+    }
+};
+
+const message_prefix = "agent-message-";
+
 /// The record of a node beside its `core.tree.Node`.
 pub const Agent = struct {
     role: []u8 = &.{},
@@ -189,6 +224,7 @@ pub const Agent = struct {
     thinking: []u8 = &.{},
     session: [32]u8 = @splat('0'),
     mail: std.ArrayList(Mail) = .empty,
+    unread: std.ArrayList(Unread) = .empty,
     /// The output accepted in the current turn.
     output: ?[]u8 = null,
     /// The output or error of the last finished revision.
@@ -213,6 +249,9 @@ pub const Agent = struct {
     /// turn has not read yet. A turn that fails or is cancelled drops its unread steers, so they
     /// go back to the mail.
     steered: std.ArrayList([2]u32) = .empty,
+    /// The suffix of the last request id that named this node's completion, or 0 for none. The
+    /// parent's journal can still name an earlier one, whose turn ended without reading it.
+    attempt: u32 = 0,
     /// The running turn is a host conversation (`hostMessage`): its result stays with the node.
     chat: bool = false,
     /// The turn running is a peer's follow-up to a completed result, which stands if the turn
@@ -228,6 +267,8 @@ pub const Agent = struct {
         }) |s| gpa.free(s);
         for (a.mail.items) |m| m.free(gpa);
         a.mail.deinit(gpa);
+        for (a.unread.items) |u| gpa.free(u.prompt);
+        a.unread.deinit(gpa);
         gpa.free(a.initial);
         for (a.reports.items) |report| report.free(gpa);
         a.reports.deinit(gpa);
@@ -621,6 +662,100 @@ pub const Table = struct {
         for (targets.slice()) |to| try t.deliverReport(id, index, to);
     }
 
+    const UnreadAt = struct { holder: Id, index: u32 };
+
+    /// Where the log keeps the unread message `message_id` to `to`, or null once `to` read it.
+    fn unreadAt(t: *const Table, to: Id, message_id: u64) ?UnreadAt {
+        const first: Id = if (to == 0) 1 else to;
+        const end: Id = if (to == 0) t.state.count else to + 1;
+        for (t.agents[first..end], first..) |*a, holder| for (a.unread.items, 0..) |u, i| {
+            if (u.id == message_id and u.to == to)
+                return .{ .holder = @intCast(holder), .index = @intCast(i) };
+        };
+        return null;
+    }
+
+    /// The unread message to `to` that `request` names, or null for another request.
+    fn unreadOf(t: *Table, to: Id, request: []const u8) ?*Unread {
+        if (!std.mem.startsWith(u8, request, message_prefix)) return null;
+        const digits = request[message_prefix.len .. std.mem.indexOfScalar(u8, request, '~') orelse
+            request.len];
+        const message_id = std.fmt.parseUnsigned(u64, digits, 10) catch return null;
+        const at = t.unreadAt(to, message_id) orelse return null;
+        return &t.agents[at.holder].unread.items[at.index];
+    }
+
+    /// The running turn of `to` ended, and its journal holds what it read. The log drops those
+    /// messages, and the ones that the turn took and did not read go back to the mail.
+    fn endMessages(t: *Table, to: Id) void {
+        const first: Id = if (to == 0) 1 else to;
+        const end: Id = if (to == 0) t.state.count else to + 1;
+        for (t.agents[first..end], first..) |*a, holder| {
+            var changed = false;
+            var kept: u32 = 0;
+            for (a.unread.items) |held| {
+                var u = held;
+                if (u.to == to and u.state != .waiting) {
+                    changed = true;
+                    if (u.state == .read) {
+                        t.gpa.free(u.prompt);
+                        continue;
+                    }
+                    u.state = .waiting;
+                    u.tries += 1;
+                    t.postUnread(u, false) catch {};
+                }
+                a.unread.items[kept] = u;
+                kept += 1;
+            }
+            a.unread.items.len = kept;
+            if (changed) t.save(@intCast(holder));
+        }
+        // E2: each sender's row holds its own messages to the root, so they came back by sender, and
+        // behind a later message that waits.
+        const mail = t.agents[to].mail.items;
+        for (mail, 1..) |*m, next| if (m.* == .message) for (mail[next..]) |*n| {
+            if (n.* == .message and n.message.id < m.message.id) std.mem.swap(Mail, m, n);
+        };
+    }
+
+    /// Puts a message that its target has not read into the target's mail. With `joins` it goes into
+    /// the target's running turn, with the reminder of a completion.
+    fn postUnread(t: *Table, u: Unread, joins: bool) Error!void {
+        const gpa = t.gpa;
+        if (!joins) {
+            const prompt = try gpa.dupe(u8, u.prompt);
+            errdefer gpa.free(prompt);
+            _ = try t.post(u.to, .{ .message = .{ .prompt = prompt, .id = u.id, .peer = u.peer } });
+            return;
+        }
+        const target = &t.agents[u.to];
+        const context = try agentContext(gpa, target.model, target.thinking);
+        defer gpa.free(context);
+        const text = try gpa.print("{s}\n\n{s}{s}", .{ u.prompt, completion_reminder, context });
+        defer gpa.free(text);
+        var buf: [48]u8 = undefined;
+        const command = try std.json.Stringify.valueAlloc(
+            gpa,
+            .{ .type = "send", .request_id = u.request(&buf), .text = text, .steer = true },
+            .{},
+        );
+        errdefer gpa.free(command);
+        _ = try t.post(u.to, .{ .command = command });
+    }
+
+    /// The running turn of `to` took the steer that `request` names.
+    fn takeSteer(t: *Table, to: Id, request: []const u8) void {
+        if (t.unreadOf(to, request)) |u| {
+            if (u.state == .waiting) u.state = .steered;
+            return;
+        }
+        for (t.nodes[1..t.state.count], 1..) |n, child| {
+            if (n.parent != to or !holdsCompletion(request, @intCast(child), n.revision, 0)) continue;
+            t.agents[to].steered.append(t.gpa, .{ @intCast(child), n.revision }) catch {};
+        }
+    }
+
     /// Node `id`'s state as a log row.
     fn save(t: *Table, id: Id) void {
         t.saveRow(id) catch return;
@@ -707,6 +842,10 @@ pub const Table = struct {
                         try j.write(true);
                     }
                 }
+                if (ag.attempt != 0) {
+                    try j.objectField("attempt");
+                    try j.write(ag.attempt);
+                }
                 if (ag.reports.items.len != 0) {
                     try j.objectField("reports");
                     try j.beginArray();
@@ -715,6 +854,19 @@ pub const Table = struct {
                         .key = notice.key,
                         .targets = notice.targets.slice(),
                         .text = notice.text,
+                    });
+                    try j.endArray();
+                }
+                if (ag.unread.items.len != 0) {
+                    try j.objectField("unread");
+                    try j.beginArray();
+                    for (ag.unread.items) |u| try j.write(.{
+                        .id = u.id,
+                        .to = u.to,
+                        .prompt = @as([]const u8, u.prompt),
+                        .peer = u.peer,
+                        .urgent = u.urgent,
+                        .tries = u.tries,
                     });
                     try j.endArray();
                 }
@@ -774,6 +926,91 @@ pub const Table = struct {
             notice.* = .{ .serial = serial, .targets = route, .key = "" };
             notice.key = try t.gpa.dupe(u8, key);
             if (stringField(fields, "text")) |text| notice.text = try t.gpa.dupe(u8, text);
+        }
+    }
+
+    fn readUnread(t: *Table, id: Id, row: std.json.ObjectMap) error{ Corrupt, OutOfMemory }!void {
+        const saved = row.get("unread") orelse return;
+        if (saved != .array) return error.Corrupt;
+        for (saved.array.items) |item| {
+            if (item != .object) return error.Corrupt;
+            const fields = item.object;
+            const message_id = wideField(fields, "id");
+            const to = intField(fields, "to") orelse return error.Corrupt;
+            if (message_id == 0 or message_id > t.messages or (to != 0 and to != id))
+                return error.Corrupt;
+            const prompt = stringField(fields, "prompt") orelse return error.Corrupt;
+            const u = try t.agents[id].unread.addOne(t.gpa);
+            u.* = .{
+                .id = message_id,
+                .to = to,
+                .prompt = &.{},
+                .peer = boolField(fields, "peer"),
+                .urgent = boolField(fields, "urgent"),
+                .tries = intField(fields, "tries") orelse 0,
+            };
+            u.prompt = try t.gpa.dupe(u8, prompt);
+        }
+    }
+
+    /// Posts each message that its target's journal does not hold or whose turn dropped it, in the
+    /// order they were sent (E2).
+    fn restoreUnread(
+        t: *Table,
+        ctx: anytype,
+        comptime journal: fn (@TypeOf(ctx), Id, *std.ArrayList([]u8)) void,
+    ) Error!void {
+        const gpa = t.gpa;
+        var waiting: std.ArrayList(Unread) = .empty;
+        defer waiting.deinit(gpa);
+        for (t.agents[1..t.state.count]) |a| try waiting.appendSlice(gpa, a.unread.items);
+        std.sort.insertion(Unread, waiting.items, {}, struct {
+            fn before(_: void, a: Unread, b: Unread) bool {
+                return if (a.to == b.to) a.id < b.id else a.to < b.to;
+            }
+        }.before);
+        var entries: std.ArrayList([]u8) = .empty;
+        defer {
+            for (entries.items) |e| gpa.free(e);
+            entries.deinit(gpa);
+        }
+        var loaded: Id = tree.none;
+        for (waiting.items) |u| {
+            if (loaded != u.to) {
+                for (entries.items) |e| gpa.free(e);
+                entries.clearRetainingCapacity();
+                journal(ctx, u.to, &entries);
+                loaded = u.to;
+            }
+            var buf: [48]u8 = undefined;
+            const request = u.request(&buf);
+            const at = t.unreadAt(u.to, u.id).?;
+            const saved = &t.agents[at.holder].unread.items[at.index];
+            const taken: Taken = if (t.nodes[u.to].status == .closed)
+                .held
+            else
+                takenBy(@ptrCast(entries.items), RequestKey{ .request = request });
+            switch (taken) {
+                .held => {
+                    gpa.free(t.agents[at.holder].unread.orderedRemove(at.index).prompt);
+                    t.save(at.holder);
+                    continue;
+                },
+                // The engine takes the steer up again, and its turn can still drop it.
+                .steered => {
+                    saved.state = .steered;
+                    continue;
+                },
+                .dropped => {
+                    saved.tries += 1;
+                    t.save(at.holder);
+                },
+                .absent => {},
+            }
+            const joins = u.urgent and u.to != 0 and t.nodes[u.to].status == .running;
+            // The core counts a message that waits for a turn of its own.
+            if (!joins) _ = tree.step(&t.state, .{ .message = .{ .from = tree.host, .to = u.to } });
+            try t.postUnread(saved.*, joins);
         }
     }
 
@@ -858,7 +1095,10 @@ pub const Table = struct {
                 ) orelse return error.Corrupt;
                 a.provider = try gpa.dupe(u8, provider);
             }
+            a.attempt = intField(row, "attempt") orelse 0;
+            t.retries = @max(t.retries, a.attempt);
             try t.readReports(id, parent, row);
+            try t.readUnread(id, row);
             if (stringField(row, "result")) |r| a.result = try gpa.dupe(u8, r);
             if (stringField(row, "output")) |o| a.output = try gpa.dupe(u8, o);
             // E1: a node keeps its parent and depth, and the counter never goes back.
@@ -937,21 +1177,35 @@ pub const Table = struct {
                 journal(ctx, n.parent, &entries);
                 loaded = n.parent;
             }
+            const key: CompletionKey = .{ .node = id, .revision = revision, .attempt = a.attempt };
+            const taken = takenBy(@ptrCast(entries.items), key);
+            // The turn that took it ended without reading it, so the next prompt needs a new id.
+            if (taken == .dropped) {
+                t.retries += 1;
+                a.attempt = t.retries;
+                t.save(id);
+            }
             switch (tree.step(
                 &t.state,
                 .{
                     .deliver = .{
                         .node = id,
-                        .known = holdsCompletion(@ptrCast(entries.items), id, revision),
+                        .known = taken == .steered or taken == .held,
                     },
                 },
             )) {
                 .admit => _ = try t.post(n.parent, .{ .completion = id }),
-                .existing => a.received = revision,
+                .existing => {
+                    a.received = revision;
+                    // The engine takes the steer up again, and its turn can still drop it.
+                    if (taken == .steered)
+                        try t.agents[n.parent].steered.append(gpa, .{ id, revision });
+                },
                 else => continue,
             }
             _ = tree.step(&t.state, .{ .routed = .{ .node = id, .revision = revision } });
         }
+        try t.restoreUnread(ctx, journal);
     }
 
     /// Closes `node`'s subtree for `caller`, leaves first (E5), stopping each node's session
@@ -1001,6 +1255,12 @@ pub const Table = struct {
                 for (a.mail.items) |m| m.free(t.gpa);
                 a.mail.clearAndFree(t.gpa);
                 a.steered.clearAndFree(t.gpa);
+                // The log drops its own unread messages too. One that it sent to the root stays.
+                var i: u32 = @intCast(a.unread.items.len);
+                while (i > 0) {
+                    i -= 1;
+                    if (a.unread.items[i].to == id) t.gpa.free(a.unread.orderedRemove(i).prompt);
+                }
                 assert(a.mail.items.len == 0);
                 _ = tree.step(&t.state, .{ .stopped = id });
                 t.save(id);
@@ -1149,9 +1409,10 @@ pub const Table = struct {
         t.reportEvent(id, event) catch {};
         // The type follows the request id and the seq, and only a run's start and end matter.
         const head = event[0..@min(event.len, 512)];
-        const started = std.mem.indexOf(u8, head, "\"type\":\"run.started\"") != null;
-        const completed = std.mem.indexOf(u8, head, "\"type\":\"run.completed\"") != null;
-        const failed = std.mem.indexOf(u8, head, "\"type\":\"run.failed\"") != null;
+        const kind = eventKind(event);
+        const started = std.mem.eql(u8, kind, "run.started");
+        const completed = std.mem.eql(u8, kind, "run.completed");
+        const failed = std.mem.eql(u8, kind, "run.failed");
         if (!started and !completed and !failed) return;
         defer t.resumeReports();
         const a = &t.agents[id];
@@ -1237,25 +1498,48 @@ pub const Table = struct {
         if (id == 0) t.resumeReports();
         const a = &t.agents[id];
         const head = event[0..@min(event.len, 256)];
+        const kind = eventKind(event);
+        const completed = std.mem.eql(u8, kind, "run.completed");
+        const failed = std.mem.eql(u8, kind, "run.failed");
         const prefix = "\"request_id\":\"" ++ report_prefix;
-        if (std.mem.indexOf(u8, head, "\"type\":\"run.started\"") != null) {
+        if (std.mem.eql(u8, kind, "run.started")) {
             if (std.mem.indexOf(u8, head, prefix)) |start| {
                 const key = head[start + prefix.len - report_prefix.len ..];
                 t.acknowledge(id, key[0 .. std.mem.indexOfScalar(u8, key, '"') orelse return]);
             }
+            const message_key = "\"request_id\":\"" ++ message_prefix;
+            if (std.mem.indexOf(u8, head, message_key)) |start| {
+                const key = head[start + message_key.len - message_prefix.len ..];
+                if (t.unreadOf(id, key[0 .. std.mem.indexOfScalar(u8, key, '"') orelse return])) |u|
+                    u.state = .read;
+            }
         }
-        if (a.steered.items.len == 0) return;
-        if (std.mem.indexOf(u8, head, "\"type\":\"run.steered\"") != null) {
+        if (completed or failed) t.endMessages(id);
+        // A turn that takes no more steers queues the request instead, which then has no `result`.
+        if (std.mem.eql(u8, kind, "result")) {
+            if (std.mem.indexOf(u8, event, "\"steered\":true") == null) return;
+            const key = "\"request_id\":\"";
+            const start = (std.mem.indexOf(u8, event, key) orelse return) + key.len;
+            const end = std.mem.indexOfScalarPos(u8, event, start, '"') orelse return;
+            return t.takeSteer(id, event[start..end]);
+        }
+        // A hook that blocks a steer settles it as a read does, so it never goes out again.
+        const settled = std.mem.eql(u8, kind, "run.steered") or std.mem.eql(u8, kind, "input.blocked");
+        if (a.steered.items.len == 0 and !settled) return;
+        if (settled) {
             var scratch: [1024]u8 = undefined;
             var fba: std.heap.FixedBufferAllocator = .init(&scratch);
-            const Steered = struct { payload: struct { message_id: core.json.String } };
+            const String = core.json.String;
+            const Steered = struct { payload: struct { message_id: ?String = null, request_id: ?String = null } };
             const steered = core.json.parse(Steered, fba.allocator(), event) catch return;
-            const request = steered.payload.message_id.value;
+            const prompt_id: String = steered.payload.message_id orelse (steered.payload.request_id orelse return);
+            const request = prompt_id.value;
+            if (t.unreadOf(id, request)) |u| u.state = .read;
             // The steers the turn has not read move down over the ones it read.
             const before = a.steered.items.len;
             var kept: [][2]u32 = a.steered.items[0..0];
             for (a.steered.items) |key| {
-                if (holdsCompletion(&.{request}, key[0], key[1])) continue;
+                if (holdsCompletion(request, key[0], key[1], 0)) continue;
                 kept.len += 1;
                 kept[kept.len - 1] = key;
             }
@@ -1263,15 +1547,13 @@ pub const Table = struct {
             assert(a.steered.items.len <= before);
             return;
         }
-        if (std.mem.indexOf(
-            u8,
-            head,
-            "\"type\":\"run.completed\"",
-        ) != null) return a.steered.clearRetainingCapacity();
-        if (std.mem.indexOf(u8, head, "\"type\":\"run.failed\"") == null) return;
+        if (completed) return a.steered.clearRetainingCapacity();
+        if (!failed) return;
         t.retries += 1;
         // A child that finished again since went to the mail then, with its latest result.
         for (a.steered.items) |key| if (t.nodes[key[0]].revision == key[1]) {
+            t.agents[key[0]].attempt = t.retries;
+            t.save(key[0]);
             _ = t.post(id, .{ .completion = key[0] }) catch {};
         };
         a.steered.clearRetainingCapacity();
@@ -1328,12 +1610,9 @@ pub const Table = struct {
             .message => |msg| if (id == 0 and (idle or !a.cancel_sent)) {
                 defer gpa.free(msg.prompt);
                 _ = tree.step(&t.state, .{ .read = .{ .node = 0, .pending = &.{msg.id} } });
-                var request_buffer: [32]u8 = undefined;
-                const request = std.fmt.bufPrint(
-                    &request_buffer,
-                    "agent-message-{d}",
-                    .{msg.id},
-                ) catch unreachable;
+                var request_buffer: [48]u8 = undefined;
+                const at = t.unreadAt(0, msg.id).?;
+                const request = t.agents[at.holder].unread.items[at.index].request(&request_buffer);
                 try out.commands.append(
                     gpa,
                     try std.json.Stringify.valueAlloc(
@@ -1364,12 +1643,9 @@ pub const Table = struct {
                     },
                 );
                 defer gpa.free(text);
-                var request_buffer: [32]u8 = undefined;
-                const request = std.fmt.bufPrint(
-                    &request_buffer,
-                    "agent-message-{d}",
-                    .{msg.id},
-                ) catch unreachable;
+                var request_buffer: [48]u8 = undefined;
+                const at = t.unreadAt(id, msg.id).?;
+                const request = t.agents[at.holder].unread.items[at.index].request(&request_buffer);
                 try out.commands.append(
                     gpa,
                     try std.json.Stringify.valueAlloc(
@@ -1406,6 +1682,7 @@ pub const Table = struct {
                     "{s}{d}.{d}",
                     .{ if (i == 0) "" else "+", child, t.nodes[child].revision },
                 ) catch return error.OutOfMemory;
+                t.agents[child].attempt = t.retries;
                 t.save(child);
             }
             if (t.retries > 0) request.writer.print(
@@ -1428,10 +1705,6 @@ pub const Table = struct {
                     },
                     .{},
                 ),
-            );
-            if (steer) for (ids) |child| try a.steered.append(
-                gpa,
-                .{ child, t.nodes[child].revision },
             );
         };
         if (out.cancel) assert(a.cancel_sent);
@@ -2035,8 +2308,6 @@ pub const Table = struct {
             else => unreachable,
         }
         t.messages += 1;
-        // The log keeps no row for the root, so the sender's row records the message count.
-        t.save(if (to == 0) caller else to);
         const pair: [2]Id = .{ @min(caller, to), @max(caller, to) };
         assert(pair[0] <= pair[1]);
         const thread = for (t.threads.items, 1..) |p, n| {
@@ -2048,7 +2319,6 @@ pub const Table = struct {
         // Threads count from 1.
         assert(thread >= 1);
         assert(thread <= t.threads.items.len);
-        const target = &t.agents[to];
         const sender = if (caller == 0) "the root agent" else try arena.print(
             "agent {d}",
             .{caller},
@@ -2071,44 +2341,29 @@ pub const Table = struct {
             "body:\n{s}", .{
             sender, t.messages, thread, purpose, if (urgent) "urgent" else "deferred", authority, guidance, body,
         });
+        // The log holds the message before the target can read it (E2), so a restart delivers it.
+        // It keeps no row for the root, so the sender's row holds one to the root.
+        const holder = if (to == 0) caller else to;
+        const unread: Unread = .{
+            .id = t.messages,
+            .to = to,
+            .prompt = prompt,
+            .peer = caller != 0 and kind != .delegate,
+            .urgent = urgent,
+        };
+        {
+            errdefer gpa.free(prompt);
+            try t.agents[holder].unread.append(gpa, unread);
+        }
+        t.save(holder);
         // The root's turns are its host's, so its messages wait in its mail, which `serve` steers
         // into a running turn or sends as a new one, as it does completions.
         const running = to != 0 and t.nodes[to].status == .running;
-        if (urgent and running) {
-            // An urgent message joins the running turn with the completion reminder, so it is
-            // read now. Any other is read when the turn it
-            // starts begins.
-            defer gpa.free(prompt);
-            _ = tree.step(&t.state, .{ .read = .{ .node = to, .pending = &.{t.messages} } });
-            const text = try arena.print(
-                "{s}\n\n{s}{s}",
-                .{
-                    prompt,
-                    completion_reminder,
-                    try agentContext(arena, target.model, target.thinking),
-                },
-            );
-            const request = try arena.print("agent-message-{d}", .{t.messages});
-            _ = try t.post(
-                to,
-                .{
-                    .command = try std.json.Stringify.valueAlloc(
-                        gpa,
-                        .{ .type = "send", .request_id = request, .text = text, .steer = true },
-                        .{},
-                    ),
-                },
-            );
-        } else _ = try t.post(
-            to,
-            .{
-                .message = .{
-                    .prompt = prompt,
-                    .id = t.messages,
-                    .peer = caller != 0 and kind != .delegate,
-                },
-            },
-        );
+        const joins = urgent and running;
+        // An urgent message joins the running turn, so it is read now. Any other is read when the
+        // turn it starts begins.
+        if (joins) _ = tree.step(&t.state, .{ .read = .{ .node = to, .pending = &.{t.messages} } });
+        try t.postUnread(unread, joins);
         var s: std.json.Stringify = .{ .writer = w };
         (struct {
             fn write(
@@ -2513,27 +2768,107 @@ fn refusalText(r: tree.Refusal) []const u8 {
     };
 }
 
+/// The type of an event. It follows the request id, which names each child of a batch and has no
+/// bound.
+fn eventKind(event: []const u8) []const u8 {
+    const marker = ",\"type\":\"";
+    const start = (std.mem.indexOf(u8, event, marker) orelse return "") + marker.len;
+    return event[start .. std.mem.indexOfScalarPos(u8, event, start, '"') orelse return ""];
+}
+
+/// What a node's journal says of a prompt that the tree sent to the node.
+const Taken = enum {
+    /// The journal does not hold it.
+    absent,
+    /// The open turn holds it as a steer and has not read it.
+    steered,
+    /// The turn that held it as a steer ended without reading it.
+    dropped,
+    /// The model read it, or the engine holds it for a turn of its own.
+    held,
+};
+
+/// Reads the records of a node's journal in order for the prompt that `key` finds. A restarted
+/// engine reads them by the same rule (`Engine.restore`).
+fn takenBy(entries: []const []const u8, key: anytype) Taken {
+    const Type = core.journal.Type;
+    var taken: Taken = .absent;
+    for (entries) |entry| {
+        const kind = if (entry.len < 16) 0xff else entry[12];
+        switch (kind) {
+            // The text of a model or a tool can name any request.
+            @backingInt(Type.result), @backingInt(Type.interrupted) => continue,
+            @backingInt(Type.finished), @backingInt(Type.cancelling) => {
+                if (taken == .steered) taken = .dropped;
+                continue;
+            },
+            // The first model call names the turn's own request, and a later one reads the steers.
+            @backingInt(Type.intent) => if (std.mem.readInt(u32, entry[8..12], .little) != 0) {
+                if (entry[13] == @backingInt(core.journal.Kind.model) and taken == .steered)
+                    taken = .held;
+                continue;
+            },
+            else => {},
+        }
+        if (!key.in(entry)) continue;
+        const steered = kind == core.journal.request_record and entry[13] == 0;
+        taken = if (steered) .steered else .held;
+    }
+    return taken;
+}
+
+/// Finds a request id in a journal entry. The entry holds it as a field, its length and its bytes, so
+/// a prompt that names the same id does not match.
+const RequestKey = struct {
+    request: []const u8,
+
+    fn in(key: RequestKey, entry: []const u8) bool {
+        var at: usize = 0;
+        while (std.mem.indexOfPos(u8, entry, at, key.request)) |start| {
+            at = start + key.request.len;
+            if (start >= 4 and std.mem.readInt(u32, entry[start - 4 ..][0..4], .little) == key.request.len)
+                return true;
+        }
+        return false;
+    }
+};
+
+/// Finds a completion's key in a journal entry (E3's `known`).
+const CompletionKey = struct {
+    node: Id,
+    revision: u32,
+    /// 0 finds any attempt, as a log written before rows held one needs.
+    attempt: u32,
+
+    fn in(key: CompletionKey, entry: []const u8) bool {
+        return holdsCompletion(entry, key.node, key.revision, key.attempt);
+    }
+};
+
 /// A journal entry holds the key (`node`, `revision`) in a completion prompt's request id, so the
 /// parent's turn that reads it began (E3's `known`).
-fn holdsCompletion(entries: []const []const u8, node: Id, revision: u32) bool {
+fn holdsCompletion(entry: []const u8, node: Id, revision: u32, attempt: u32) bool {
     const prefix = "agent-completion-";
-    for (entries) |entry| {
-        // The bytes after the last key read.
-        var rest = entry;
-        while (std.mem.indexOf(u8, rest, prefix)) |start| {
-            var end = start + prefix.len;
-            while (end < rest.len and (std.ascii.isDigit(
-                rest[end],
-            ) or rest[end] == '.' or rest[end] == '+')) end += 1;
-            assert(end <= rest.len);
-            var keys = std.mem.splitScalar(u8, rest[start + prefix.len .. end], '+');
-            while (keys.next()) |key| {
-                const dot = std.mem.indexOfScalar(u8, key, '.') orelse continue;
-                const n = std.fmt.parseInt(Id, key[0..dot], 10) catch continue;
-                const r = std.fmt.parseInt(u32, key[dot + 1 ..], 10) catch continue;
-                if (n == node and r == revision) return true;
-            }
-            rest = rest[end..];
+    // The bytes after the last key read.
+    var rest = entry;
+    while (std.mem.indexOf(u8, rest, prefix)) |start| {
+        var end = start + prefix.len;
+        while (end < rest.len and (std.ascii.isDigit(
+            rest[end],
+        ) or rest[end] == '.' or rest[end] == '+')) end += 1;
+        assert(end <= rest.len);
+        var keys = std.mem.splitScalar(u8, rest[start + prefix.len .. end], '+');
+        rest = rest[end..];
+        if (attempt != 0) {
+            if (rest.len == 0 or rest[0] != '~') continue;
+            const last = std.mem.indexOfNonePos(u8, rest, 1, "0123456789") orelse rest.len;
+            if ((std.fmt.parseInt(u32, rest[1..last], 10) catch 0) != attempt) continue;
+        }
+        while (keys.next()) |key| {
+            const dot = std.mem.indexOfScalar(u8, key, '.') orelse continue;
+            const n = std.fmt.parseInt(Id, key[0..dot], 10) catch continue;
+            const r = std.fmt.parseInt(u32, key[dot + 1 ..], 10) catch continue;
+            if (n == node and r == revision) return true;
         }
     }
     return false;
