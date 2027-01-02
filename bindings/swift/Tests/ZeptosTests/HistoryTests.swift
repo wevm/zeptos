@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import Zeptos
@@ -300,6 +301,39 @@ import Testing
     #expect(recording.refused == 1)
     #expect(events.isEmpty)
     #expect(!recording.scopes.contains { $0.hasPrefix("journal/") })
+    await client.dispose()
+    #expect(mock.refused.isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func aResultThatACancelledTurnHadNotReadStartsAnother() async throws {
+    let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: work) }
+    let mock = try Scenario.Mock(fixture: "zeptos/agents-labels.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let client = try Client.create(.init(
+      plugins: [try workspace(.init(root: work.path))],
+      providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))]))
+    let session = try await client.session.create(.init(
+      id: "root", maxDepth: 1, model: "custom-claude", orchestration: "direct"))
+    // An agent's result steers into the root's `sleep 5`, which the cancel ends.
+    var messages: [String] = []
+    let steered = Future<Void>()
+    session.on(.events) { events in
+      for event in events {
+        switch event.payload {
+        case .result(steered: true): steered.resolve(())
+        case let .assistantMessage(text): messages.append(text.text)
+        default: break
+        }
+      }
+    }
+    _ = try await session.send(.init(prompt: "ping", requestId: "go"))
+    await steered.value
+    _ = try await session.cancel(requestId: "go")
+    try await session.settle()
+    #expect(messages == ["Done."])
     await client.dispose()
     #expect(mock.refused.isEmpty)
   }
