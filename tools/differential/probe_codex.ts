@@ -119,7 +119,9 @@ export function* calls(random: Random.Random): Iterable<Module.Call> {
       '<skills_instructions>\\nread \\"a\\"\\n</skills_instructions>',
       '<skills_instructions>\\n## Host skills update\\nNo host skills are currently available.\\n</skills_instructions>',
     ])
-  const long = () => (flag(9) ? 'word é😀 '.repeat(random.pick([700, 3000, 9000])) : '')
+  // A repeat is 9 UTF-16 units, so about 8,870 stand on the edge of the 20,000 tokens that a summary keeps.
+  const long = () =>
+    flag(9) ? 'word é😀 '.repeat(random.pick([700, 3000, 8855 + random.below(25), 9000])) : ''
   const item = (): string => {
     const kind = random.below(13)
     if (kind < 4) return message('user', quoted() + long())

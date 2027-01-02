@@ -38,8 +38,14 @@
   {
     "name": "units-of-emoji",
     "file": "src/core/harness/items.blood",
-    "find": "if b >= 0xF0 { units += 1 }",
+    "find": " + std.simd.boolx32.bitmask(pairs).popcount().to_u64()",
     "replace": ""
+  },
+  {
+    "name": "units-of-tail",
+    "file": "src/core/harness/items.blood",
+    "find": "for b in text[i..] {",
+    "replace": "for b in text[text.len()..] {"
   },
   {
     "name": "generic-instructions-order",
