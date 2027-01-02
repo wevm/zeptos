@@ -574,7 +574,10 @@ import Foundation
 
   func emit(_ node: UInt32, _ json: String, type: String) {
     if closed { return }
-    let observeOnly = type == "run.steered" || (node != 0 && type == "assistant.message")
+    // A steer's events acknowledge it and a child message supplies report text. None ends a turn.
+    let observeOnly =
+      type == "run.steered" || type == "result" || type == "input.blocked"
+      || (node != 0 && type == "assistant.message")
     if type == "run.started" {
       busy.insert(node)
     } else if type == "run.completed" || type == "run.failed" {

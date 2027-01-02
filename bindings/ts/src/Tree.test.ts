@@ -1233,6 +1233,35 @@ describe('sendChild', () => {
     }
   })
 
+  test('starts another turn for a result that a cancelled turn had not read', async () => {
+    const server = await Replay.start({ fixture: 'zeptos/agents-labels.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [workspace({ root: await directory('zeptos-tree-work-') })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+    })
+    const session = await client.session.create({
+      maxDepth: 1,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    // An agent's result steers into the root's `sleep 5`, which the cancel ends.
+    const messages: string[] = []
+    const steered = new Promise<void>((resolve) => {
+      session.on('events', (events) => {
+        for (const event of events) {
+          if (event.type === 'assistant.message') messages.push(event.payload.text)
+          if (event.type === 'result' && event.payload.steered) resolve()
+        }
+      })
+    })
+    await session.send({ prompt: 'ping', requestId: 'go' })
+    await steered
+    await session.cancel({ requestId: 'go' })
+    await session.settle()
+    expect(messages).toStrictEqual(['Done.'])
+    await client.dispose()
+  })
+
   test('keeps an assigned turn on a steer and omits only live deltas from history', async () => {
     const server = await Replay.start({
       fixture: 'zeptos/agents-host-message.json',
