@@ -45,37 +45,39 @@ pub const Terminal = struct {
         return .{ .io = t.io, .ctx = t, .call = ask };
     }
 
-    /// Whether the person allows `call`. An unreadable terminal and any answer but yes deny it.
-    fn ask(ctx: *anyopaque, call: Call) bool {
+    const denied = "The user denied this tool call.";
+
+    /// Null if the person allows `call`. An unreadable terminal and any answer but yes deny it.
+    fn ask(ctx: *anyopaque, _: std.mem.Allocator, _: []const u8, call: Call) ?[]const u8 {
         const t: *Terminal = @ptrCast(@alignCast(ctx));
         std.debug.assert(call.name.len > 0);
         const name = std.hash.Wyhash.hash(0, call.name);
         // An allowed tool does not wait for another agent's question.
-        if (t.allows(name)) return true;
+        if (t.allows(name)) return null;
         t.mutex.lock(t.io) catch {
             t.io.recancel();
-            return false;
+            return denied;
         };
         defer t.mutex.unlock(t.io);
         // The question before this one may have allowed the tool.
-        if (t.allows(name)) return true;
+        if (t.allows(name)) return null;
         t.drop();
-        t.question(call) catch return false;
+        t.question(call) catch return denied;
         const answer = t.line() catch |err| {
             if (err == error.Canceled) t.io.recancel();
-            return false;
+            return denied;
         };
         switch (answer) {
-            'y', 'Y' => return true,
+            'y', 'Y' => return null,
             'a', 'A' => {
                 const count = t.allowed_count.load(.monotonic);
                 if (count < max_allowed) {
                     t.allowed[count] = name;
                     t.allowed_count.store(count + 1, .release);
                 }
-                return true;
+                return null;
             },
-            else => return false,
+            else => return denied,
         }
     }
 

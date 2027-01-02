@@ -1471,6 +1471,7 @@ pub const Session = struct {
             },
             .profiles = .{ .ctx = self, .of = profileOf, .place = placeChild },
             .deadlines = client.options.deadlines,
+            .permit = .{ .io = io, .ctx = self, .call = permitAgent },
             .hooks = .{ .ctx = self, .events = agentHooks, .ask = askAgent },
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
@@ -3829,11 +3830,7 @@ pub const Session = struct {
                     return self.engine.complete(op.header.id, 1, try host.drive.callText(err));
                 if (op.header.kind == .permit) {
                     const permit = self.client.options.permit orelse
-                        return self.engine.complete(
-                            op.header.id,
-                            1,
-                            "No permit handler is configured, so this call was denied.",
-                        );
+                        return self.engine.complete(op.header.id, 1, no_permit);
                     const reason = permit.call(
                         permit.ctx,
                         call,
@@ -4033,6 +4030,28 @@ pub const Session = struct {
         const self: *const Session = @ptrCast(@alignCast(ctx));
         const r = self.client.route(name) orelse return false;
         return r.tool.agents;
+    }
+
+    const no_permit = "No permit handler is configured, so this call was denied.";
+
+    /// `host.drive.Permit.call`, on a task of the agent's loop.
+    fn permitAgent(
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        call: host.drive.Call,
+    ) ?[]const u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx));
+        const permit = self.client.options.permit orelse return no_permit;
+        return permit.call(permit.ctx, .{
+            .call_id = call.id,
+            .operation_id = call.operation_id,
+            .name = call.name,
+            .input = call.input,
+            .request_id = "",
+            .session_id = session_id,
+            .arena = arena,
+        });
     }
 
     /// `host.drive.HostTools.run`, on a task of the agent's loop.

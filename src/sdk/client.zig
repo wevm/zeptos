@@ -137,7 +137,9 @@ pub const Client = struct {
     pub const Permit = struct {
         ctx: ?*anyopaque = null,
         /// Returns null to allow the call, or the reason it is denied, which the model reads.
-        /// The call's slices and the returned reason live until the answer is sent.
+        /// The call's slices and the returned reason live until the answer is sent. An agent's
+        /// call has its `session_id` and an empty `request_id`. Each agent asks on a thread of
+        /// its own, so with agents it must be safe to call from several threads at once.
         call: *const fn (ctx: ?*anyopaque, call: plugin.ToolCall) ?[]const u8,
     };
 

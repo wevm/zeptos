@@ -43,7 +43,8 @@ pub fn main(init: std.process.Init) !void {
                 .run = .{ .call = run },
                 // The call runs beside the session, which still reads a cancel, until `run` ends.
                 .waits = true,
-                // With `max_depth`, agents call it too. `run` holds no state, so any thread may run it.
+                // In a session with a workspace and `max_depth`, agents call it too. `run` holds no
+                // state, so any thread may run it.
                 .agents = true,
             }),
         },

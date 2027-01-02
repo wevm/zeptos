@@ -49,7 +49,7 @@ For existing integrations, replace `role` and `task` with `prompt`. Host-created
 
 ## Share the host's tools
 
-An agent can also call the plugins' tools, and `sessionId` then names the agent. In Zig, agents run on threads of their own, so each tool opts in with `agents = true`. See [host tools](/docs/tools/host-tools-and-permissions).
+An agent can also call the plugins' tools, and `sessionId` then names the agent. In Zig, agents run on threads of their own, so each tool opts in with `agents = true`. In ask mode, `permit` also answers for agents, and several of them can ask at once. See [host tools](/docs/tools/host-tools-and-permissions).
 
 ## Limit concurrent work
 

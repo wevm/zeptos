@@ -12136,6 +12136,70 @@ test "agents on every harness call a marked host tool at once, each as its own s
     try testing.expectEqual(10, told);
 }
 
+/// Denies the `weather` call for the city `codex`, with a reason that names the caller.
+fn permitAgents(_: ?*anyopaque, call: zeptos.plugin.ToolCall) ?[]const u8 {
+    if (call.request_id.len != 0) return "The call names a request.";
+    if (std.mem.indexOf(u8, call.input, "\"codex\"") == null) return null;
+    return call.arena.print("No weather for {s}.", .{call.session_id}) catch "No memory.";
+}
+
+test "in ask mode the client's permit allows one agent's host tool call and denies another's" {
+    // `agents-host-tool.json`: an agent for each harness calls `weather`, then submits.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "record" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-tool.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var tool: AgentTool = .{ .arena = arena };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(.{ .api_key = "k", .base_url = mock.url() }),
+            zeptos.providers.openai(.{ .api_key = "k", .base_url = mock.url() }),
+        },
+        .plugins = &.{ zeptos.plugins.workspace(.{ .root = work }), tool.plugin() },
+        .permission_mode = .ask,
+        .permit = .{ .call = permitAgents },
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .model = "custom-claude",
+        .max_depth = 1,
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    const child = session.child();
+    for ([_][]const u8{ "claude", "codex" }, [_][]const u8{ "anthropic", "openai" }, [_][]const u8{
+        "custom-claude",
+        "acme-gpt",
+    }) |harness, provider, model| _ = try child.create(arena, .{
+        .request_id = harness,
+        .prompt = try arena.print("Ask on {s}.", .{harness}),
+        .completion = .host,
+        .model = model,
+        .provider = provider,
+    });
+    while (try session.next()) |_| {}
+    const nodes = try child.list(arena, .{});
+    try testing.expectEqual(2, nodes.len);
+    for (nodes) |node| try testing.expectEqual(.completed, node.status);
+    // Only the allowed call ran, and the model of the other agent read why its call did not.
+    try testing.expectEqual(1, tool.calls.items.len);
+    try testing.expect(std.mem.startsWith(u8, tool.calls.items[0], nodes[0].session_id));
+    const reason = try arena.print("No weather for {s}.", .{nodes[1].session_id});
+    var told: u32 = 0;
+    for (0..6) |i| {
+        const path = try arena.print("record/req-{d}.json", .{i});
+        const request = try tmp.dir.readFileAlloc(io, path, arena, .limited(1 << 22));
+        if (std.mem.indexOf(u8, request, reason) != null) told += 1;
+    }
+    try testing.expectEqual(2, told);
+}
+
 test "an agent's script runs Bash to its end while a marked host tool still waits" {
     // `agents-host-tool-cell.json`: the script starts `weather`, awaits `echo quick`, then makes the
     // file `quick`, which the tool waits for.

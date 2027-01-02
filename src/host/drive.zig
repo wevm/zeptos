@@ -570,10 +570,11 @@ pub const Queue = struct {
         const call = parseCall(arena.allocator(), payload) catch |err|
             return e.complete(id, 1, try callText(err));
         std.debug.assert(call.name.len > 0);
-        const U = union(enum) { done: bool, tick: std.Io.Cancelable!void };
+        const U = union(enum) { done: ?[]const u8, tick: std.Io.Cancelable!void };
         var buffer: [2]U = undefined;
         var select: std.Io.Select(U) = .init(permit.io, &buffer);
-        select.concurrent(.done, Permit.answer, .{ permit, call }) catch
+        const session_id = self.hand_context.session_id;
+        select.concurrent(.done, Permit.answer, .{ permit, arena.allocator(), session_id, call }) catch
             return e.complete(id, 1, "zeptos has no thread to ask on, so this call was denied.");
         defer select.cancelDiscard();
         while (true) {
@@ -581,10 +582,8 @@ pub const Queue = struct {
             select.concurrent(.tick, std.Io.sleep, .{ permit.io, tick, .awake }) catch {};
             // A cancelation of the wait leaves the question unanswered and is passed on.
             const first = select.await() catch return permit.io.recancel();
-            if (first == .done) {
-                const text = if (first.done) "" else "The user denied this tool call.";
-                return e.complete(id, @intFromBool(!first.done), text);
-            }
+            if (first == .done)
+                return e.complete(id, @intFromBool(first.done != null), first.done orelse "");
             // A cancel, a steer, or a yield reaches the engine during the question, also from the
             // agent that started this one.
             try self.checkYield(e, permit.io);
@@ -690,15 +689,27 @@ pub const HostTools = struct {
     pub const Result = struct { text: []const u8, failed: bool };
 };
 
-/// Asks a person whether each call that `ask` mode gates may run.
+/// Asks whether each call that `ask` mode gates may run.
 pub const Permit = struct {
     io: std.Io,
     ctx: *anyopaque,
-    /// Agent threads call it too, so it must be safe to call from several threads at once.
-    call: *const fn (ctx: *anyopaque, call: Call) bool,
+    /// Returns null to allow the call of the session `session_id`, or the reason it is denied,
+    /// which the model reads and which may borrow `arena`. Agent threads call it too, so it must
+    /// be safe to call from several threads at once.
+    call: *const fn (
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        call: Call,
+    ) ?[]const u8,
 
-    fn answer(permit: Permit, call: Call) bool {
-        return permit.call(permit.ctx, call);
+    fn answer(
+        permit: Permit,
+        arena: std.mem.Allocator,
+        session_id: []const u8,
+        call: Call,
+    ) ?[]const u8 {
+        return permit.call(permit.ctx, arena, session_id, call);
     }
 };
 
