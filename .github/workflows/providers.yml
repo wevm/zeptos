@@ -23,12 +23,12 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Install Bun
-        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           bun-version: '1.4.4'
 
@@ -42,7 +42,7 @@ jobs:
           echo "revision=$(git -C "$list" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Upload list
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: list
           path: ${{ runner.temp }}/list.json
@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -68,7 +68,7 @@ jobs:
           cache: providers
 
       - name: Download list
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: list
           path: ${{ runner.temp }}
