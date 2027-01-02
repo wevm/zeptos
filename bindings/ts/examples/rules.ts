@@ -1,6 +1,7 @@
 /**
  * A session that follows a repository's own rules: `workspace({ rules: true })` reads its
- * `AGENTS.md`, `CLAUDE.md`, and skills, and the user's, as `zeptos exec` does.
+ * `AGENTS.md`, `CLAUDE.md`, and skills, and the user's, as `zeptos exec` does. `sharedSkills` lists
+ * the same skills for every model.
  *
  * Usage: `pnpm example examples/rules.ts PROMPT DIRECTORY`
  * @module
@@ -11,7 +12,7 @@ import { workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 
 const client = Client.create({
-  plugins: [workspace({ root: process.argv[3] ?? '.', rules: true })],
+  plugins: [workspace({ root: process.argv[3] ?? '.', rules: true, sharedSkills: true })],
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
 })
 

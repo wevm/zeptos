@@ -80,11 +80,13 @@
 //! - `zw_bash_environment(env_ptr, env_len) -> result`: the environment a command starts with,
 //!   from the host's. Both are `NAME=value` entries, each followed by a NUL byte. The result's
 //!   text holds the command's entries.
-//! - `zw_rules(workspace, harness, home_ptr, home_len, codex_home_ptr, codex_home_len) -> result`:
-//!   the user's and the repository's rules and skills for a session in the workspace
-//!   (`rules.zig`). `harness` is 0 for claude, 1 for codex, and 2 for generic, `home` the home
-//!   directory, and `codex_home` `$CODEX_HOME`, each empty when the host has none. The text is a
-//!   JSON object with the `instructions` and `skills` of the engine's `settings`.
+//! - `zw_rules(workspace, harness, shared_skills, home_ptr, home_len, codex_home_ptr,
+//!   codex_home_len) -> result`: the user's and the repository's rules and skills for a session in
+//!   the workspace (`rules.zig`). `harness` is 0 for claude, 1 for codex, and 2 for generic.
+//!   `shared_skills` is 1 for the skills list that every harness shares, and 0 for the harness's
+//!   own. `home` is the home directory, and `codex_home` `$CODEX_HOME`, each empty when the host
+//!   has none. The text is a JSON object with the `instructions` and `skills` of the engine's
+//!   `settings`.
 //! - Result accessors: `zw_result_text_ptr(result)` and `zw_result_text_len(result)` (the reply
 //!   text, or for a plan the script to run as `bash -c <script>`), `zw_result_is_error(result)`,
 //!   `zw_result_keep_output(result)`, `zw_result_kind(result)`, `zw_result_cwd_ptr(result)` and
@@ -613,6 +615,7 @@ fn idOf(ptr: ?[*]const u8) ?[9]u8 {
 export fn zw_rules(
     handle: ?*Handle,
     harness: u32,
+    shared_skills: u32,
     home_ptr: ?[*]const u8,
     home_len: u32,
     codex_home_ptr: ?[*]const u8,
@@ -629,6 +632,7 @@ export fn zw_rules(
         .home = if (std.mem.startsWith(u8, home, "/")) home else "",
         .codex_home = if (std.mem.startsWith(u8, codex_home, "/")) codex_home else "",
         .harness = std.enums.fromInt(workspace.rules.Harness, harness) orelse return null,
+        .shared_skills = shared_skills != 0,
     }) catch return null;
     const text = std.json.Stringify.valueAlloc(gpa, found, .{}) catch return null;
     return resultOf(text, false, null);

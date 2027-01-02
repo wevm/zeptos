@@ -68,7 +68,9 @@ export function workspace(options: workspace.Options): Plugin.Plugin<'workspace'
           notices: (sessionId) => host?.notices(sessionId) ?? [],
           reap: (sessionId) => host?.reap(sessionId),
           // Only a session that asks for rules opens the workspace before its first request.
-          rules: options.rules ? async (harness) => (await open()).rules(harness) : undefined,
+          rules: options.rules
+            ? async (harness) => (await open()).rules(harness, options.sharedSkills ?? false)
+            : undefined,
           run: async (call) => (await open()).run(call),
         },
       }
@@ -95,5 +97,12 @@ export declare namespace workspace {
      * @default false
      */
     rules?: boolean | undefined
+    /**
+     * Whether `rules` lists the same skills with their descriptions on every harness: those in the
+     * `skills` directories of `.agents`, `.claude`, and `.codex`. By default, each harness lists
+     * those its own client does. Without `rules`, it does nothing.
+     * @default false
+     */
+    sharedSkills?: boolean | undefined
   }
 }

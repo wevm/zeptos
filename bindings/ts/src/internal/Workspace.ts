@@ -124,9 +124,10 @@ export type Workspace = {
   reap(sessionId: string): void
   /**
    * Reads the rules and skills of the root and of the user's home directory, as `harness` sends
-   * them. `HOME` and `CODEX_HOME` name the user's files.
+   * them. With `sharedSkills`, the skills are the list that every harness shares. `HOME` and
+   * `CODEX_HOME` name the user's files.
    */
-  rules(harness: 'claude' | 'codex' | 'generic' | 'grok'): Plugin.Rules
+  rules(harness: 'claude' | 'codex' | 'generic' | 'grok', sharedSkills: boolean): Plugin.Rules
 }
 
 type Exports = {
@@ -209,6 +210,7 @@ type Exports = {
   zw_rules(
     handle: number,
     harness: number,
+    sharedSkills: number,
     homePtr: number,
     homeLen: number,
     codexHomePtr: number,
@@ -785,13 +787,21 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
         for (const task of tasks.values())
           if (task.sessionId === sessionId && !task.stopping) void stop(task)
       },
-      rules(harness) {
+      rules(harness, sharedSkills) {
         const home = encoder.encode(process.env.HOME ?? '')
         const codexHome = encoder.encode(process.env.CODEX_HOME ?? '')
         const text = take(
           withBytes(home, (homePtr, homeLen) =>
             withBytes(codexHome, (ptr, len) =>
-              module.zw_rules(handle, rulesHarness[harness], homePtr, homeLen, ptr, len),
+              module.zw_rules(
+                handle,
+                rulesHarness[harness],
+                sharedSkills ? 1 : 0,
+                homePtr,
+                homeLen,
+                ptr,
+                len,
+              ),
             ),
           ),
         )
