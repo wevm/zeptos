@@ -278,7 +278,9 @@
     // 16 KiB (2026-12-30, hook listeners).
     // Scripts on the hand: 16,923,344 bytes on CI at d0cc582e, +31,232 against main, plus 16 KiB
     // (2026-12-31, scripts on a hand).
-    .zeptos_bytes = 16_939_728,
+    // Unread messages in the tree's log: 16,948,176 bytes on CI at 28a65e15,
+    // plus 16 KiB (2027-01-02, unread messages).
+    .zeptos_bytes = 16_964_560,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -522,7 +524,9 @@
     // 147,995 bytes on an orb, plus 100 (2026-12-30, lead providers).
     // The label of each agent, in its row and the snapshot: 149,273 bytes on an orb, from 147,995,
     // plus 100 (2026-12-31, agent labels).
-    .tree_wasm_bytes = 149_373,
+    // Unread messages in the rows, and what a journal says of each: 156,341 bytes on an orb, from
+    // 149,273, plus 100 (2027-01-02, messages that outlive a restart).
+    .tree_wasm_bytes = 156_441,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
@@ -783,7 +787,9 @@
     // 16 KiB (2026-12-30, lead providers).
     // Hooks on every harness: 16,091,344 bytes on CI at 5d699251, +24,192 against main, plus
     // 16 KiB (2026-12-30, hook listeners).
-    .zeptos_anthropic_bytes = 16_107_728,
+    // Unread messages in the tree's log, as zeptos_bytes above: 16,115,536 bytes on CI at 28a65e15,
+    // plus 16 KiB (2027-01-02, unread messages).
+    .zeptos_anthropic_bytes = 16_131_920,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -968,7 +974,9 @@
     // 16 KiB (2026-12-30, hook listeners).
     // Scripts on the hand, as zeptos_bytes above: 16,387,792 bytes on CI at d0cc582e, +30,592
     // against main, plus 16 KiB (2026-12-31, scripts on a hand).
-    .zeptos_openai_bytes = 16_404_176,
+    // Unread messages in the tree's log, as zeptos_bytes above: 16,411,984 bytes on CI at 28a65e15,
+    // plus 16 KiB (2027-01-02, unread messages).
+    .zeptos_openai_bytes = 16_428_368,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

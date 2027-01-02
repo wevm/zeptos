@@ -4870,6 +4870,57 @@ test "an agent messages the root, which reads it as a turn of its own" {
     }) |id, message| try testing.expectEqualStrings(message, session.get(id).?.result.?.ok.message);
 }
 
+test "a message that the root had not read when its process stopped reaches it once after a restart" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var shared: Shared = .{
+        .memory = .init(testing.allocator),
+        .refuse_request = "agent-message-1",
+    };
+    defer shared.memory.deinit();
+    var mock: Mock = try .startIn("script", "zeptos/agents-root-message.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const config: zeptos.Session.Options = .{
+        .id = "parent",
+        .orchestration = .direct,
+        .model = "custom-claude",
+        .max_depth = 1,
+    };
+    {
+        // The store refuses the turn that reads the message, so the process stops before it.
+        const session = try client.session(config);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping" });
+        while (session.next() catch |err| switch (err) {
+            error.Closed => null,
+            else => return err,
+        }) |_| {}
+        try testing.expectEqual(0, shared.refuse_request.len);
+    }
+    // The second restart finds the message read.
+    for (0..2) |_| {
+        const session = try client.session(config);
+        defer session.deinit();
+        while (try session.next()) |_| {}
+        var heard: u32 = 0;
+        const page = try session.history(arena, .{});
+        for (page.events) |event| if (event.payload == .assistant_message) {
+            heard += @intFromBool(std.mem.eql(u8, event.payload.assistant_message.text, "Heard."));
+        };
+        try testing.expectEqual(1, heard);
+    }
+}
+
 test "a session's model starts an agent whose completion starts the next turn, and the host lists and closes it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -7552,6 +7603,8 @@ const Shared = struct {
     last_limit: u32 = 0,
     /// Refuses once an append to an agent's log whose row ends a request that this names.
     refuse: []const u8 = "",
+    /// Refuses once an append to a journal whose row names this request.
+    refuse_request: []const u8 = "",
 
     fn store(self: *Shared) zeptos.Store {
         return .{ .ctx = self, .append = append, .read = read };
@@ -7573,6 +7626,16 @@ const Shared = struct {
         {
             self.refuse = "";
             return error.Unavailable;
+        }
+        if (self.refuse_request.len > 0 and std.mem.startsWith(u8, scope, "journal/")) {
+            const decoder = std.base64.standard.Decoder;
+            const record = try testing.allocator.alloc(u8, decoder.calcSizeForSlice(rows[0]) catch unreachable);
+            defer testing.allocator.free(record);
+            decoder.decode(record, rows[0]) catch unreachable;
+            if (std.mem.indexOf(u8, record, self.refuse_request) != null) {
+                self.refuse_request = "";
+                return error.Unavailable;
+            }
         }
         const inner = self.memory.store();
         return inner.append(inner.ctx, scope, expected, rows);

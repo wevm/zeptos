@@ -84,6 +84,13 @@ pub const Type = enum(u8) {
     cancelling = 5,
 };
 
+/// The type byte of a record that names a request which waits or ended without a turn. Its
+/// payload is the request's id and text, then its files when it has some, and its kind byte is 0
+/// when the request was steered, 1 when dequeued, 2 when it waits, and 3 when it failed before its
+/// turn stored a record, which adds the reason after the files. A later record of the same id
+/// supersedes it. No turn holds one, so `fold` never reads it.
+pub const request_record: u8 = 4;
+
 /// One journal record of a turn. The engine stores the payload of a `result` with it.
 pub const Record = struct {
     input: Digest,

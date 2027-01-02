@@ -31,7 +31,8 @@
 //!   parent, status, revision, usage, and result.
 //! - **Delivery (E2) and authority (E4).** A message the table admits by id found its target
 //!   started, not closing, and under `unread`, which each world draws from 1 to 3, and no node
-//!   holds more unread messages than that.
+//!   holds more unread messages than that. Deferred messages wait in the order they were sent, and
+//!   after a crash an urgent one still joins the turn of a running node.
 //! - **Management authority (E4).** A close, an interrupt, or a delegate message goes through
 //!   exactly when the target hangs below a node that the policy lets the caller act for, found by
 //!   walking the parents, not by the relation the table computes.
@@ -71,6 +72,8 @@ const max_nodes = 25;
 const max_concurrent = 16;
 /// Tool calls in a world before it drains.
 const call_budget = 80;
+/// The most crashes in a world.
+const max_crashes = 6;
 /// Nested actions inside one stop before the sim calls it hung.
 const stop_limit = 20_000;
 /// Stops nested deeper than this let only the stopping node act.
@@ -79,6 +82,30 @@ const max_nest = 3;
 const Phase = enum { off, opening, idle, turn, interrupt, stopped };
 
 /// A node's session: the engine model and the durable journal it resumes from.
+const Type = core.journal.Type;
+
+/// The type byte of the engine's checkpoint record.
+const checkpoint_record = 6;
+
+/// A record's head and the length of the request id after it.
+const head_bytes = 20;
+
+/// The moments at which the engine stores a record that a restore reads.
+const Stored = enum {
+    /// A turn's first model call, which names its request.
+    start,
+    /// A later model call, which reads the steers before it.
+    read,
+    /// The turn took a request as a steer.
+    steer,
+    /// A request waits behind the turn.
+    queue,
+    /// The turn ended.
+    finish,
+    /// The requests so far, in place of their records.
+    checkpoint,
+};
+
 const Session = struct {
     phase: Phase = .off,
     /// Tool calls left in the running turn.
@@ -89,10 +116,9 @@ const Session = struct {
     request: ?[]u8 = null,
     /// Sends the engine holds behind the running turn, oldest first.
     queued: std.ArrayList([]u8) = .empty,
-    /// The request id of each turn that started, which survives a crash.
+    /// The engine's records, which survive a crash: a 16-byte head, then the request id it names and
+    /// its prompt as fields, each its length and its bytes.
     journal: std.ArrayList([]u8) = .empty,
-    /// The request id of each steer the engine took, which survives a crash.
-    journaled_steers: std.ArrayList([]u8) = .empty,
     /// The last journaled turn has not ended.
     open_turn: bool = false,
     /// Steers the running turn holds and has not read, oldest first.
@@ -122,8 +148,89 @@ const Session = struct {
         s.steers.deinit(gpa);
         for (s.journal.items) |j| gpa.free(j);
         s.journal.deinit(gpa);
-        for (s.journaled_steers.items) |j| gpa.free(j);
-        s.journaled_steers.deinit(gpa);
+    }
+
+    /// Appends the record that `Engine` stores at this point, with the bytes that a reader needs.
+    fn store(s: *Session, gpa: std.mem.Allocator, record: Stored, request: []const u8) !void {
+        // The prompt names a message, as a model's text can. It is not that message's record.
+        var buf: [40]u8 = undefined;
+        const text = if (request.len == 0) "" else std.fmt.bufPrint(
+            &buf,
+            "see agent-message-{d}",
+            .{s.journal.items.len % 8 + 1},
+        ) catch unreachable;
+        const bytes = try gpa.alloc(u8, head_bytes + request.len + 4 + text.len);
+        errdefer gpa.free(bytes);
+        @memset(bytes[0..16], 0);
+        std.mem.writeInt(u32, bytes[16..20], @intCast(request.len), .little);
+        bytes[12], bytes[13] = switch (record) {
+            .start, .read => .{ @backingInt(Type.intent), @backingInt(core.journal.Kind.model) },
+            .steer => .{ core.journal.request_record, 0 },
+            .queue => .{ core.journal.request_record, 2 },
+            .finish => .{ @backingInt(Type.finished), 0 },
+            .checkpoint => .{ checkpoint_record, 1 },
+        };
+        bytes[8] = @intFromBool(record == .read);
+        @memcpy(bytes[head_bytes..][0..request.len], request);
+        std.mem.writeInt(u32, bytes[head_bytes + request.len ..][0..4], @intCast(text.len), .little);
+        @memcpy(bytes[head_bytes + request.len + 4 ..], text);
+        try s.journal.append(gpa, bytes);
+    }
+
+    /// Whether the journal names `request`, whose resend the engine ignores.
+    fn knows(s: *const Session, request: []const u8) bool {
+        for (s.journal.items) |entry| {
+            var rest = entry[16..];
+            while (rest.len > 0) {
+                const len = std.mem.readInt(u32, rest[0..4], .little);
+                if (std.mem.eql(u8, rest[4..][0..len], request)) return true;
+                rest = rest[4 + len ..];
+            }
+        }
+        return false;
+    }
+
+    /// Replaces the journal with a checkpoint that names every request in it.
+    fn checkpoint(s: *Session, gpa: std.mem.Allocator) !void {
+        try s.store(gpa, .checkpoint, "");
+        var all: std.ArrayList(u8) = .empty;
+        errdefer all.deinit(gpa);
+        try all.appendSlice(gpa, s.journal.items[s.journal.items.len - 1][0..16]);
+        for (s.journal.items) |entry| try all.appendSlice(gpa, entry[16..]);
+        for (s.journal.items) |entry| gpa.free(entry);
+        s.journal.clearRetainingCapacity();
+        s.journal.appendAssumeCapacity(try all.toOwnedSlice(gpa));
+    }
+
+    /// Takes up what the journal holds after a crash, as `Engine.restore` does: the open turn, the
+    /// steers it had not read, and the requests that wait.
+    fn reload(s: *Session, gpa: std.mem.Allocator) !void {
+        assert(s.request == null);
+        for (s.journal.items) |entry| {
+            const request = entry[head_bytes..][0..std.mem.readInt(u32, entry[16..20], .little)];
+            switch (entry[12]) {
+                @backingInt(Type.intent), @backingInt(Type.finished) => {
+                    for (s.steers.items) |q| gpa.free(q);
+                    s.steers.clearRetainingCapacity();
+                    if (entry[12] == @backingInt(Type.finished) or entry[8] != 0) continue;
+                    if (s.request) |old| gpa.free(old);
+                    s.request = null;
+                    s.request = try gpa.dupe(u8, request);
+                    for (s.queued.items, 0..) |q, i| if (std.mem.eql(u8, q, request)) {
+                        gpa.free(s.queued.orderedRemove(i));
+                        break;
+                    };
+                },
+                core.journal.request_record => {
+                    const list = if (entry[13] == 0) &s.steers else &s.queued;
+                    try list.append(gpa, try gpa.dupe(u8, request));
+                },
+                else => {},
+            }
+        }
+        if (s.open_turn) return;
+        if (s.request) |old| gpa.free(old);
+        s.request = null;
     }
 };
 
@@ -150,9 +257,15 @@ const World = struct {
     frozen: [max_nodes]?Usage = @splat(null),
     /// Deliveries of each completion `(node, revision)` to the parent's model.
     deliveries: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    /// The target of each message the table admitted, by message id, and whether it is urgent.
+    admitted: std.AutoHashMapUnmanaged(u64, struct { to: Id, urgent: bool }) = .empty,
+    /// The messages that reached their target's model.
+    read: std.AutoHashMapUnmanaged(u64, void) = .empty,
     calls: u32 = 0,
     prompts: u32 = 0,
     crashes: u32 = 0,
+    /// A crash is rebuilding the world.
+    restoring: bool = false,
     draining: bool = false,
     /// The run reached an interleaving one stack cannot play (`hookStop`).
     skipped: bool = false,
@@ -259,13 +372,10 @@ const World = struct {
     fn journal(w: *World, id: Id, entries: *std.ArrayList([]u8)) void {
         assert(id < max_nodes);
         assert(entries.items.len == 0);
-        for ([_][]const []u8{
-            w.sessions[id].journal.items,
-            w.sessions[id].journaled_steers.items,
-        }) |list| for (list) |j| {
+        for (w.sessions[id].journal.items) |j| {
             const copy = w.gpa.dupe(u8, j) catch return;
             entries.append(w.gpa, copy) catch return w.gpa.free(copy);
-        };
+        }
     }
 
     fn count(w: *const World) Id {
@@ -320,7 +430,7 @@ const World = struct {
             return;
         }
         if (w.count() > 1) try out.append(w.gpa, .{ .kind = .host_close, .id = 0 });
-        if (w.crashes < 3) try out.append(w.gpa, .{ .kind = .crash, .id = 0 });
+        if (w.crashes < max_crashes) try out.append(w.gpa, .{ .kind = .crash, .id = 0 });
         if (w.prompts < 4 and w.sessions[0].busy == 0) try out.append(
             w.gpa,
             .{ .kind = .prompt, .id = 0 },
@@ -396,13 +506,16 @@ const World = struct {
             },
             .prompt => {
                 w.prompts += 1;
-                var buf: [32]u8 = undefined;
-                const request = std.fmt.bufPrint(&buf, "user-{d}", .{w.prompts}) catch unreachable;
+                // A host picks the id, and a batch of completions has one as long as this.
+                var buf: [400]u8 = undefined;
+                const long: []const u8 = if (w.prompts % 2 == 0) &@as([300]u8, @splat('x')) else "";
+                const request = std.fmt.bufPrint(&buf, "user-{d}{s}", .{ w.prompts, long }) catch
+                    unreachable;
                 w.note("user prompt {s} to the root", .{request});
                 if (s.phase == .idle) try w.startTurn(
                     0,
                     request,
-                ) else try s.queued.append(w.gpa, try w.gpa.dupe(u8, request));
+                ) else try w.queue(s, request);
             },
         }
     }
@@ -437,22 +550,56 @@ const World = struct {
             };
             defer parsed.deinit();
             if (s.phase == .stopped or s.phase == .off) continue;
-            if (s.phase != .idle) {
-                // A turn that was sent its cancel takes no more steers, so the send queues, as
-                // the engine's queue core refuses a steer once the turn stops accepting.
-                if (parsed.value.steer and !s.cancel) {
-                    w.note("{d} steers {s} into its turn", .{ id, parsed.value.request_id });
-                    try s.steers.append(w.gpa, try w.gpa.dupe(u8, parsed.value.request_id));
-                    // The engine journals a steered request under its id when it takes it.
-                    try s.journaled_steers.append(
-                        w.gpa,
-                        try w.gpa.dupe(u8, parsed.value.request_id),
-                    );
-                } else try s.queued.append(w.gpa, try w.gpa.dupe(u8, parsed.value.request_id));
+            if (s.knows(parsed.value.request_id)) {
+                w.note("{d} ignores {s}, which it knows", .{ id, parsed.value.request_id });
                 continue;
             }
+            if (s.phase != .idle) {
+                // A turn that was sent its cancel takes no more steers, so the send queues, as
+                // the engine's queue core refuses a steer once the turn stops accepting. A turn that
+                // took its last steer or is about to end does the same, which the table cannot see.
+                if (parsed.value.steer and !s.cancel and w.rand().uintLessThan(u8, 8) != 0) {
+                    w.note("{d} steers {s} into its turn", .{ id, parsed.value.request_id });
+                    try s.steers.append(w.gpa, try w.gpa.dupe(u8, parsed.value.request_id));
+                    try s.store(w.gpa, .steer, parsed.value.request_id);
+                    w.onRun(
+                        id,
+                        parsed.value.request_id,
+                        "{{\"request_id\":\"{s}\",\"seq\":1,\"type\":\"result\",\"payload\":{{\"" ++
+                            "status\":\"cancelled\",\"cancelled\":true,\"steered\":true}}}}",
+                        .{},
+                    );
+                } else try w.queue(s, parsed.value.request_id);
+                continue;
+            }
+            const crashes = w.crashes;
             try w.startTurn(id, parsed.value.request_id);
+            if (w.crashes != crashes) return;
         }
+        // A restart between a steer's record and the call that reads it takes the steer up again.
+        if (s.steers.items.len > 0) _ = try w.stopsHere(4);
+    }
+
+    /// Whether the process stops between two effects of one action, once in `odds`.
+    fn stopsHere(w: *World, odds: u8) error{OutOfMemory}!bool {
+        if (w.depth > 0 or w.draining or w.restoring or w.crashes == max_crashes) return false;
+        if (w.rand().uintLessThan(u8, odds) != 0) return false;
+        try w.crash();
+        return true;
+    }
+
+    fn queue(w: *World, s: *Session, request: []const u8) error{OutOfMemory}!void {
+        try s.queued.append(w.gpa, try w.gpa.dupe(u8, request));
+        try s.store(w.gpa, .queue, request);
+    }
+
+    /// The engine starts the oldest request that waits once no turn runs.
+    fn startNext(w: *World, id: Id) error{OutOfMemory}!void {
+        const s = &w.sessions[id];
+        if (s.phase != .idle or s.queued.items.len == 0) return;
+        const next = s.queued.orderedRemove(0);
+        defer w.gpa.free(next);
+        try w.startTurn(id, next);
     }
 
     fn startTurn(w: *World, id: Id, request: []const u8) error{OutOfMemory}!void {
@@ -462,25 +609,38 @@ const World = struct {
         s.steps = if (w.draining or w.calls >= call_budget) 0 else w.rand().uintLessThan(u8, 5);
         if (s.request) |r| w.gpa.free(r);
         s.request = try w.gpa.dupe(u8, request);
-        try s.journal.append(w.gpa, try w.gpa.dupe(u8, request));
-        s.open_turn = true;
         assert(s.request != null);
         assert(s.steps < 5);
         w.note("{d} starts turn {s} with {d} calls", .{ id, request, s.steps });
-        // A completion prompt reaches the parent's model when its turn starts.
-        try w.deliverAll(id, request, "prompt");
         w.onRun(
             id,
             request,
             "{{\"request_id\":\"{s}\",\"seq\":1,\"type\":\"run.started\",\"payload\":{{}}}}",
             .{},
         );
+        // The engine reports the start before its store holds the turn.
+        if (try w.stopsHere(40)) return;
+        try s.store(w.gpa, .start, request);
+        s.open_turn = true;
+        // A completion prompt reaches the parent's model when its turn starts.
+        try w.deliverAll(id, request, "prompt");
     }
 
-    /// Counts each completion key in a completion prompt's request id as delivered.
+    /// The model of node `id` read the message that `request` names, at most once (E2).
+    fn readMessage(w: *World, id: Id, request: []const u8) error{OutOfMemory}!void {
+        const prefix = "agent-message-";
+        if (!std.mem.startsWith(u8, request, prefix)) return;
+        const end = std.mem.indexOfScalar(u8, request, '~') orelse request.len;
+        const message = std.fmt.parseInt(u64, request[prefix.len..end], 10) catch unreachable;
+        const entry = try w.read.getOrPut(w.gpa, message);
+        if (entry.found_existing) w.fail("message {d} reached node {d} twice (E2)", .{ message, id });
+    }
+
+    /// Counts each completion key in a completion prompt's request id as delivered, or the message.
     fn deliverAll(w: *World, id: Id, request: []const u8, how: []const u8) error{OutOfMemory}!void {
         assert(id < max_nodes);
         assert(how.len > 0);
+        try w.readMessage(id, request);
         const prefix = "agent-completion-";
         if (!std.mem.startsWith(u8, request, prefix)) return;
         const end = std.mem.indexOfScalar(u8, request, '~') orelse request.len;
@@ -517,7 +677,7 @@ const World = struct {
     fn onRun(w: *World, id: Id, request: []const u8, comptime fmt: []const u8, args: anytype) void {
         assert(id < w.count());
         assert(request.len > 0);
-        var buf: [512]u8 = undefined;
+        var buf: [1024]u8 = undefined;
         const event = std.fmt.bufPrint(&buf, fmt, .{request} ++ args) catch unreachable;
         if (id == 0) w.table.onTurn(0, event) else w.table.onRun(id, event);
     }
@@ -530,17 +690,29 @@ const World = struct {
         assert(s.busy == 0);
         if (s.cancel) return w.endTurn(id, .cancelled);
         // The next model call reads every steer the turn holds, which a failure may still beat.
-        if (s.steers.items.len > 0 and w.rand().uintLessThan(u8, 10) != 0) {
+        if (s.steers.items.len > 0 and w.rand().uintLessThan(u8, 3) != 0) {
             for (s.steers.items) |request| {
-                defer w.gpa.free(request);
-                try w.deliverAll(id, request, "steer");
-                w.onRun(
+                // A hook may block a steer, which settles it as the model's read does.
+                if (w.rand().uintLessThan(u8, 8) == 0) w.onRun(
                     id,
-                    request,
+                    s.request.?,
+                    "{{\"request_id\":\"{s}\",\"seq\":3,\"type\":\"input.blocked\",\"payload\":{{" ++
+                        "\"request_id\":\"{s}\",\"reason\":\"no\"}}}}",
+                    .{request},
+                ) else w.onRun(
+                    id,
+                    s.request.?,
                     "{{\"request_id\":\"{s}\",\"seq\":3,\"type\":\"run.steered\",\"payload\":{{" ++
                         "\"steer_index\":1,\"instruction_bytes\":1,\"message_id\":\"{s}\"}}}}",
                     .{request},
                 );
+            }
+            // The engine reports the steers before its store holds the call that reads them.
+            if (try w.stopsHere(40)) return;
+            try s.store(w.gpa, .read, "");
+            for (s.steers.items) |request| {
+                defer w.gpa.free(request);
+                try w.deliverAll(id, request, "steer");
             }
             s.steers.clearRetainingCapacity();
             return;
@@ -577,6 +749,10 @@ const World = struct {
         s.steers.clearRetainingCapacity();
         assert(s.request == null);
         w.note("{d} ends turn {s}: {s}", .{ id, request, @tagName(end) });
+        try s.store(w.gpa, .finish, "");
+        // The process can stop after the engine stored the end and before the table heard of it.
+        if (try w.stopsHere(40)) return;
+        if (s.queued.items.len == 0 and w.rand().uintLessThan(u8, 4) == 0) try s.checkpoint(w.gpa);
         defer w.checkReposted(id, dropped.items);
         switch (end) {
             .completed => w.onRun(
@@ -602,12 +778,10 @@ const World = struct {
                 .{},
             ),
         }
+        // The dropped steers wait in the mail, and the journal still names them.
+        if (dropped.items.len > 0 and try w.stopsHere(10)) return;
         // The engine starts the next queued send once a turn ends.
-        if (s.phase == .idle and s.queued.items.len > 0) {
-            const next = s.queued.orderedRemove(0);
-            defer w.gpa.free(next);
-            try w.startTurn(id, next);
-        }
+        try w.startNext(id);
     }
 
     /// Each completion key in `dropped`, the request ids of steers node `id`'s ended turn did
@@ -752,6 +926,19 @@ const World = struct {
                 );
                 if (managed) |may| w.checkManaged(id, other, may, answer.err, answer.text);
                 if (addressed) |t| if (!answer.err) w.checkAdmitted(other, t);
+                if (tool == .send_agent_message and !answer.err) {
+                    const Receipt = struct { message_id: u64, to_agent_id: Id };
+                    const sent = std.json.parseFromSliceLeaky(
+                        Receipt,
+                        arena,
+                        answer.text,
+                        .{ .ignore_unknown_fields = true },
+                    ) catch return w.fail("a message's receipt is not JSON", .{});
+                    try w.admitted.put(w.gpa, sent.message_id, .{
+                        .to = sent.to_agent_id,
+                        .urgent = std.mem.indexOf(u8, input, "\"urgent\"") != null,
+                    });
+                }
                 if (tool == .spawn_agent and !answer.err) switch (spawner.status) {
                     .pending, .closing, .closed => w.fail(
                         "agent {d} spawned a child while {s} (E5)",
@@ -859,21 +1046,23 @@ const World = struct {
         if (s.open_turn) {
             s.phase = .turn;
             s.steps = if (w.draining) 0 else w.rand().uintLessThan(u8, 3);
-            s.request = try w.gpa.dupe(u8, s.journal.items[s.journal.items.len - 1]);
             w.note("{d} reopens and goes on with {s}", .{ id, s.request.? });
             return;
         }
         s.phase = .idle;
         w.note("{d} reopens idle", .{id});
+        if (s.queued.items.len > 0) return w.startNext(id);
         if (w.table.nodes[id].status == .running and
             w.table.agents[id].mail.items.len == 0) w.table.finish(id);
     }
 
     fn crash(w: *World) error{OutOfMemory}!void {
-        // The scheduler offers at most three crashes, and none inside a stop.
-        assert(w.crashes < 3);
+        // The scheduler offers at most `max_crashes`, and none inside a stop.
+        assert(w.crashes < max_crashes);
         assert(w.depth == 0);
         w.crashes += 1;
+        w.restoring = true;
+        defer w.restoring = false;
         w.note("crash {d}: restore from {d} rows", .{ w.crashes, w.rows.items.len });
         var next: Table = try .init(w.gpa, w.config, w.hooks());
         var restored = false;
@@ -915,16 +1104,28 @@ const World = struct {
         w.table.deinit();
         w.table = next;
         restored = true;
+        for (w.table.nodes[1..w.count()], w.table.agents[1..w.count()], 1..) |node, a, i| {
+            if (node.status != .running) continue;
+            for (a.mail.items) |m| if (m == .message) if (w.admitted.get(m.message.id)) |sent| {
+                if (sent.urgent) return w.fail(
+                    "urgent message {d} waits for the running turn of node {d} to end (E2)",
+                    .{ m.message.id, i },
+                );
+            };
+        }
         for (&w.sessions, 0..) |*s, i| {
             s.clearVolatile(w.gpa);
             if (i >= w.count()) continue;
             if (i == 0) {
-                s.phase = .idle;
-                if (s.open_turn) {
-                    s.phase = .turn;
-                    s.request = try w.gpa.dupe(u8, s.journal.items[s.journal.items.len - 1]);
-                }
-            } else s.phase = if (w.table.nodes[i].status == .closed) .stopped else .opening;
+                s.phase = if (s.open_turn) .turn else .idle;
+                try s.reload(w.gpa);
+                try w.startNext(0);
+            } else if (w.table.nodes[i].status == .closed) {
+                s.phase = .stopped;
+            } else {
+                s.phase = .opening;
+                try s.reload(w.gpa);
+            }
         }
     }
 
@@ -999,6 +1200,16 @@ const World = struct {
             );
         }
         full = @max(full, places[1], places[2]);
+        for (w.table.agents[0..n], 0..) |a, i| {
+            var last: u64 = 0;
+            for (a.mail.items) |m| if (m == .message) {
+                if (m.message.id < last) return w.fail(
+                    "message {d} waits at node {d} behind a later one (E2)",
+                    .{ m.message.id, i },
+                );
+                last = m.message.id;
+            };
+        }
         for (0..n) |i| if (w.table.nodes[i].live != live[i]) return w.fail(
             "node {d} counts {d} live children, not {d}",
             .{ i, w.table.nodes[i].live, live[i] },
@@ -1015,6 +1226,14 @@ const World = struct {
             .{},
         );
         if (w.failure != null) return;
+        var sent = w.admitted.iterator();
+        while (sent.next()) |message| {
+            const status = w.table.nodes[message.value_ptr.to].status;
+            if (status != .closed and !w.read.contains(message.key_ptr.*)) return w.fail(
+                "message {d} never reached open node {d} (E2)",
+                .{ message.key_ptr.*, message.value_ptr.to },
+            );
+        }
         for (0..w.count()) |i| {
             const s = &w.sessions[i];
             const node = w.table.nodes[i];
@@ -1049,6 +1268,8 @@ const World = struct {
         for (w.rows.items) |r| w.gpa.free(r);
         w.rows.deinit(w.gpa);
         w.deliveries.deinit(w.gpa);
+        w.admitted.deinit(w.gpa);
+        w.read.deinit(w.gpa);
     }
 };
 
