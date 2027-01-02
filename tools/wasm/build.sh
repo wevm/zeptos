@@ -97,7 +97,12 @@ cp "$linker" "$BLOOD_WASM_LD"
 
 # The flags include the SIMD that Blood's std uses. The stack comes first, so no object lies in the
 # lowest 1,024 bytes.
-"${WASM_OPT:-wasm-opt}" --flatten --rereloop -Oz -Oz --converge --strip-debug --strip-producers \
+# Bun interprets a function until it is hot, and then the calling thread pays to have it compiled. The whole
+# engine takes its small functions inline, which is 50 kB, so fewer of them get there. The request after a
+# compaction then leaves 5% sooner. The other modules keep their size.
+inline=
+[ "$1" != engine ] || inline='--always-inline-max-function-size 20'
+"${WASM_OPT:-wasm-opt}" --flatten --rereloop -Oz -Oz $inline --converge --strip-debug --strip-producers \
   --enable-bulk-memory-opt --enable-call-indirect-overlong --enable-extended-const --enable-multivalue \
   --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd \
   --reorder-functions --low-memory-unused "$work/raw.wasm" -o "$out"

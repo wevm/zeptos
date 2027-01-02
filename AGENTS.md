@@ -386,19 +386,22 @@ Each one cost a run. None is a compiler bug.
 - **Write `(try f()) is .Ok(x)` with its parentheses,** and bind a trailing closure with `let` before an `if` or `match` header.
 - **A `try` over two kinds of failure needs an annotation:** `let x: Option<T> = try f()`.
 - **Two calls of a `mut` method that each return a view cannot both live.** Copy the first text.
-- **`std.bytes.find` returns `to` when it finds nothing,** and `std.bytes.of_str` returns an owned `Vec`.
+- **`std.bytes.find` returns `to` when it finds nothing,** and `std.bytes.of_str` returns an owned `Vec`. A `str` passes as `[u8]` without a copy, and one `of_str` in a loop over the command members cost 200,000 instructions a turn.
 - **Write `$` in a string as `$$`.** `"$value"` prints an error as `Error.Name`.
+- **JavaScriptCore takes about 1 ms to return `memory.buffer` after a Wasm memory grew.** Blood's allocator grows it by a page at a time, which put a growth into the first request and a compaction. Each module now links with a heap of 1.5 MB (`tools/wasm/link.zig`), and untouched pages take no memory.
+- **Bun charges the calling thread for each Wasm function that gets hot,** 25 to 45 us to queue its compile. Blood ran 1 million operations of a turn where Zig ran 12.7 million, and was still slower after a compaction, since more small functions got hot. `tools/wasm/build.sh` inlines them in the engine. `BUN_JSC_verboseOSR=1` prints each one, and `BUN_JSC_useBBQJIT=0` shows the work without the compiler.
 - **Small helpers of std are large in Wasm.** `std.bytes.find_byte` costs 1.7 kB, `==` on bytes 0.9 kB (`core.text.same` compares short texts), and `try_box_take` 2.5 kB, and `core.digest` is 5 kB smaller than `std.crypto.Sha256`.
 - **`verify` has no implicit stuttering.** Add a `Rest` action that is always enabled, or liveness misses a system that stops.
 - **Plain `blood test` runs 8 cases of a fuzz test.** Pass `--fuzz 4s` for more.
 - **Rare states need tens of thousands of cases.** Three defects of the engine first showed after 1,500 to 11,700 cases. Run `blood test src/engine -k 'fuzz:' --release --seeds START:COUNT` with 40,000 after a change to a resume or a record.
-- **A Mac looks up each function that a program names before it starts, at 1.8 us each.** Blood's runtime names 38 that Zig's code does not, which took 7% of a start. `tools/link/late.S` finds the rare ones at their first call. After a compiler or Zembed bump, compare `dyld_info -fixups` with the last release.
+- **A Mac looks up each function that a program names before it starts, at 1.8 us each.** Blood's runtime names 38 that Zig's code does not, which took 7% of a start. `tools/link/late.S` finds the rare ones at their first call, also for Zembed's library. After a compiler or Zembed bump, compare `dyld_info -fixups` with the last release.
 - **Apple's linker loses a shared C string whose name starts with `l`.** It merges strings by content, so another object finds no such symbol. Zig's linker accepts it. `tools/library.sh` leaves the 22 of `__TEXT,__cstring` out. Run `swift test` on a Mac after a change to it.
-- **The shared examples can hang at their end in a Debug build on a Mac.** The allocator swallows a cancel. Under load, `shared_files` hung in 93 of 400 runs on the Zig engine, in 75 on Blood, and in none of 400 release runs.
+- **A Debug build on a Mac can hang at a cancel.** The stack trace of an allocation swallows it. Under load, `shared_files` hung in 87 of 400 runs, and in none with a `SafeAllocator` of `stack_trace_frames = 0` for both the program and its `std.Io.Threaded`. `tests/scenarios/scenarios.zig` has both, since `journal-fails-cell-two-4` hung in CI, and in 1 of 300 runs of the Zig engine.
 - **Zig's linker for macOS misreads `segment$start$__TEXT`.** The program links, and no Mac starts it. `tools/library.sh` renames the symbol, as Zembed does. Start a program on a Mac after a compiler bump.
 
 ### Blood performance
 
+- **Count instructions of a whole turn.** `valgrind --tool=callgrind` on an unstripped static `zeptos` (`-Dstrip=false`) names each function of both languages. CPU time can still differ: a resumed turn ran 13% fewer instructions than Zig's and took 3% longer, since the program woke and joined idle threads at its end.
 - **Profile first.** Use `blood profile ENTRY --lines`, then `--prove` for the bounds checks left (G:perf).
 - **Split a hot path from its slow path.** Mark the small one `@inline` and the other `@cold`, never both on one function (G:perf).
 - **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
